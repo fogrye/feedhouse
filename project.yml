@@ -1,0 +1,95 @@
+name: PodKnot
+options:
+  minimumXcodeGenVersion: 2.46.0
+  xcodeVersion: "27.0"
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+
+configFiles:
+  Debug: Config/Signing.xcconfig
+  Release: Config/Signing.xcconfig
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    CODE_SIGN_STYLE: Automatic
+
+packages:
+  PodKnotCore:
+    path: Packages/PodKnotCore
+
+targets:
+  PodKnot:
+    type: application
+    platform: iOS
+    sources:
+      - path: Apps/iOS/PodKnot
+        type: group
+        excludes:
+          - Resources/PrivacyInfo.xcprivacy
+      - path: Apps/iOS/PodKnot/Resources/PrivacyInfo.xcprivacy
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: xyz.kuvshynov.PodKnot.next
+        TARGETED_DEVICE_FAMILY: "1"
+      configs:
+        Release:
+          EXCLUDED_SOURCE_FILE_NAMES: UITestFixtureCatalog.swift
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: ""
+    info:
+      path: Apps/iOS/PodKnot/Supporting/Info.plist
+      properties:
+        CFBundleDisplayName: PodKnot
+        UILaunchScreen: {}
+        UIBackgroundModes: [audio]
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+    dependencies:
+      - package: PodKnotCore
+        product: PodKnotCore
+
+  PodKnotTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests/PodKnotTests
+        type: group
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: xyz.kuvshynov.PodKnot.next.tests
+        GENERATE_INFOPLIST_FILE: "YES"
+    dependencies:
+      - target: PodKnot
+      - package: PodKnotCore
+        product: PodKnotCore
+
+  PodKnotUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: Tests/PodKnotUITests
+        type: group
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: xyz.kuvshynov.PodKnot.next.uitests
+        GENERATE_INFOPLIST_FILE: "YES"
+    dependencies:
+      - target: PodKnot
+
+schemes:
+  PodKnot:
+    build:
+      targets:
+        PodKnot: all
+        PodKnotTests: [test]
+        PodKnotUITests: [test]
+    run:
+      config: Debug
+      executable: PodKnot
+    test:
+      config: Debug
+      targets:
+        - name: PodKnotTests
+        - name: PodKnotUITests

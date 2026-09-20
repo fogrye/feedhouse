@@ -1,0 +1,231 @@
+import XCTest
+
+final class PodcastDetailUITests: PodKnotUITestCase {
+    @MainActor
+    func testPodcastWithoutArtworkShowsSharedFallback() {
+        launch(scenario: "missingArtwork")
+
+        let podcast = app.descendants(matching: .any)["No Cover Stories, PodKnot"]
+        XCTAssertTrue(podcast.waitForExistence(timeout: 5))
+        podcast.tap()
+
+        let artwork = app.descendants(matching: .any)["podcast.detail.artwork"]
+        XCTAssertTrue(artwork.waitForExistence(timeout: 5))
+        XCTAssertEqual(artwork.label, "Artwork unavailable")
+        XCTAssertEqual(artwork.value as? String, "Unavailable")
+
+        XCTAssertTrue(app.staticTexts["Uncovered"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.descendants(matching: .any)["Artwork for Uncovered"].exists)
+    }
+
+    @MainActor
+    func testPopulatedPodcastShowsDetailsAndEpisodesInOrder() {
+        launch(scenario: "populated")
+
+        let podcast = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
+        XCTAssertTrue(podcast.waitForExistence(timeout: 5))
+        podcast.tap()
+
+        XCTAssertTrue(app.staticTexts["PodKnot"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["3 episodes · 0 played"].exists)
+        XCTAssertTrue(app.staticTexts["Following"].exists)
+        XCTAssertTrue(app.staticTexts["Episodes"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["podcast.detail.seeAllEpisodes"].exists)
+
+        let episodeTitles = ["First Coordinates", "Second Bearings", "Third Horizon"]
+        XCTAssertTrue(app.buttons["Third Horizon"].waitForExistence(timeout: 5))
+        XCTAssertEqual(
+            app.buttons
+                .matching(NSPredicate(format: "label IN %@", episodeTitles))
+                .allElementsBoundByIndex
+                .map(\.label),
+            episodeTitles
+        )
+    }
+
+    @MainActor
+    func testPodcastWithManyEpisodesShowsArchiveControls() {
+        app.launchArguments.append("--podknot-many-episodes")
+        launch(scenario: "populated")
+
+        let podcast = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
+        XCTAssertTrue(podcast.waitForExistence(timeout: 5))
+        podcast.tap()
+
+        let newestFirst = [
+            "First Coordinates",
+            "Second Bearings",
+            "Third Horizon",
+            "Fourth Meridian",
+            "Fifth Beacon",
+            "Sixth Signal"
+        ]
+        XCTAssertTrue(app.staticTexts["Latest episodes"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["First Coordinates"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Sixth Signal"].exists)
+
+        let fifth = app.buttons["Fifth Beacon"]
+        let seeAll = app.descendants(matching: .any)["podcast.detail.seeAllEpisodes"]
+        let detail = app.scrollViews.firstMatch
+        XCTAssertTrue(detail.waitForExistence(timeout: 5))
+        for _ in 0 ..< 5 where !fifth.isHittable || !seeAll.isHittable {
+            detail.swipeUp()
+        }
+        XCTAssertTrue(fifth.isHittable)
+        XCTAssertTrue(seeAll.isHittable)
+        XCTAssertEqual(seeAll.label, "See all 6 episodes")
+        seeAll.tap()
+
+        assertArchiveControls(newestFirst)
+    }
+
+    @MainActor
+    private func assertArchiveControls(_ newestFirst: [String]) {
+        XCTAssertTrue(app.navigationBars["Episodes"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Atlas Signals · 6 episodes"].exists)
+        let search = app.textFields["Search episodes"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+
+        let sort = app.descendants(matching: .any)["podcast.episodes.sort"]
+        XCTAssertTrue(sort.waitForExistence(timeout: 5))
+        XCTAssertEqual(sort.label, "Newest first")
+        let hidePlayed = app.switches["podcast.episodes.hidePlayed"]
+        XCTAssertTrue(hidePlayed.waitForExistence(timeout: 5))
+
+        sort.tap()
+        let oldest = app.buttons["Oldest first"]
+        XCTAssertTrue(oldest.waitForExistence(timeout: 5))
+        oldest.tap()
+        XCTAssertEqual(
+            app.buttons
+                .matching(NSPredicate(format: "label IN %@", newestFirst))
+                .allElementsBoundByIndex
+                .map(\.label),
+            Array(newestFirst.reversed())
+        )
+
+        let refreshedHidePlayed = app.switches["podcast.episodes.hidePlayed"]
+        XCTAssertTrue(refreshedHidePlayed.waitForExistence(timeout: 5))
+        refreshedHidePlayed.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).tap()
+        XCTAssertEqual(refreshedHidePlayed.value as? String, "1")
+        XCTAssertTrue(app.buttons["Third Horizon"].waitForNonExistence(timeout: 5))
+
+        search.tap()
+        search.typeText("Fifth Beacon")
+        XCTAssertEqual(
+            app.buttons
+                .matching(NSPredicate(format: "label IN %@", newestFirst))
+                .allElementsBoundByIndex
+                .map(\.label),
+            ["Fifth Beacon"]
+        )
+        app.buttons["Fifth Beacon"].tap()
+        assertEpisodeReturnsToArchive()
+        assertArchiveReturnsToPodcastDetail()
+    }
+
+    @MainActor
+    private func assertEpisodeReturnsToArchive() {
+        let episodeTitle = app.staticTexts["episode.detail.title"]
+        XCTAssertTrue(episodeTitle.waitForExistence(timeout: 5))
+        XCTAssertEqual(episodeTitle.label, "Fifth Beacon")
+
+        let episode = app.navigationBars["Episode Info"]
+        let backButton = episode.buttons["BackButton"].exists
+            ? episode.buttons["BackButton"]
+            : episode.buttons.firstMatch
+        XCTAssertTrue(backButton.waitForExistence(timeout: 5))
+        backButton.tap()
+        XCTAssertTrue(app.navigationBars["Episodes"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    private func assertArchiveReturnsToPodcastDetail() {
+        let keyboard = app.keyboards.firstMatch
+        if keyboard.exists, keyboard.buttons["Done"].exists {
+            keyboard.buttons["Done"].tap()
+        }
+
+        let episodes = app.navigationBars["Episodes"]
+        let backButton = episodes.buttons["BackButton"].exists
+            ? episodes.buttons["BackButton"]
+            : episodes.buttons.firstMatch
+        XCTAssertTrue(backButton.waitForExistence(timeout: 5))
+        backButton.tap()
+        XCTAssertTrue(app.staticTexts["Latest episodes"].waitForExistence(timeout: 5))
+        XCTAssertFalse(episodes.exists)
+    }
+
+    @MainActor
+    func testCollapsedTitleTracksDetailHeaderVisibility() {
+        app.launchArguments.append("--podknot-dock-scroll-fixture")
+        launch(scenario: "populated")
+
+        let podcast = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
+        XCTAssertTrue(podcast.waitForExistence(timeout: 5))
+        podcast.tap()
+
+        let detailTitle = app.staticTexts["podcast.detail.title"]
+        let collapsedTitle = app.staticTexts["podcast.detail.collapsedTitle"]
+        XCTAssertTrue(detailTitle.waitForExistence(timeout: 5))
+        XCTAssertFalse(collapsedTitle.exists)
+
+        let detail = app.scrollViews.firstMatch
+        XCTAssertTrue(detail.waitForExistence(timeout: 5))
+        for _ in 0 ..< 5 where !collapsedTitle.exists {
+            detail.swipeUp()
+        }
+        XCTAssertTrue(collapsedTitle.waitForExistence(timeout: 5))
+
+        for _ in 0 ..< 5 where collapsedTitle.exists {
+            detail.swipeDown()
+        }
+        XCTAssertTrue(collapsedTitle.waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testLongPodcastTitleUsesFullWidthIdentityHeader() {
+        let title = "Field Atlas: Stories of Nature, Science, and the Places We Call Home"
+        app.launchArguments.append("--podknot-detail-long-titles")
+        launch(scenario: "populated")
+
+        let podcast = app.descendants(matching: .any)["\(title), PodKnot"]
+        XCTAssertTrue(podcast.waitForExistence(timeout: 5))
+        podcast.tap()
+
+        let detailTitle = app.staticTexts["podcast.detail.title"]
+        XCTAssertTrue(detailTitle.waitForExistence(timeout: 5))
+        XCTAssertEqual(detailTitle.label, title)
+
+        let titleFrame = detailTitle.frame
+        XCTAssertGreaterThan(titleFrame.height, 80)
+        XCTAssertGreaterThan(titleFrame.width, app.frame.width * 0.75)
+        XCTAssertTrue(app.frame.contains(titleFrame))
+
+        let episodes = app.staticTexts["Episodes"]
+        XCTAssertTrue(episodes.waitForExistence(timeout: 5))
+        XCTAssertLessThan(titleFrame.maxY, episodes.frame.minY)
+    }
+
+    @MainActor
+    func testUnfollowReturnsToTheLibrary() {
+        launch(scenario: "populated")
+
+        let podcast = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
+        XCTAssertTrue(podcast.waitForExistence(timeout: 5))
+        podcast.tap()
+
+        let more = app.buttons["podcast.more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        more.tap()
+
+        let unfollow = app.buttons["podcast.unfollow"]
+        XCTAssertTrue(unfollow.waitForExistence(timeout: 5))
+        XCTAssertTrue(unfollow.isHittable)
+        XCTAssertEqual(unfollow.label, "Unfollow")
+        unfollow.tap()
+
+        XCTAssertTrue(app.buttons["library.addPodcast"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["podcast.unfollow"].exists)
+    }
+}

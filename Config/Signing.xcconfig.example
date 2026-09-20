@@ -1,0 +1,2 @@
+// Simulator builds need no team. For a device build or archive, add:
+// DEVELOPMENT_TEAM = ABCDE12345

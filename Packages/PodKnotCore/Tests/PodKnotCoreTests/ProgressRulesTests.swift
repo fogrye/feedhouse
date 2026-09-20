@@ -1,0 +1,25 @@
+import Foundation
+import XCTest
+@testable import PodKnotCore
+
+final class ProgressRulesTests: XCTestCase {
+    func testResumeAndCompletionThresholdsAreBounded() {
+        XCTAssertEqual(ProgressRules.normalizedPosition(-1), 0)
+        XCTAssertEqual(ProgressRules.normalizedPosition(.infinity), 0)
+        XCTAssertEqual(ProgressRules.clampedPosition(120, duration: 100), 100)
+        XCTAssertEqual(ProgressRules.clampedPosition(12, duration: nil), 12)
+        XCTAssertFalse(ProgressRules.canSeek(duration: nil))
+        XCTAssertFalse(ProgressRules.canSeek(duration: 0))
+        XCTAssertFalse(ProgressRules.canSeek(duration: .infinity))
+        XCTAssertTrue(ProgressRules.canSeek(duration: 1))
+
+        XCTAssertEqual(ProgressRules.restoredPosition(.nan, duration: 100), 0)
+        XCTAssertEqual(ProgressRules.restoredPosition(120, duration: 100), 100)
+        XCTAssertEqual(ProgressRules.restoredPosition(-5, duration: nil), 0)
+
+        XCTAssertFalse(ProgressRules.isComplete(position: 94.9, duration: 100))
+        XCTAssertTrue(ProgressRules.isComplete(position: 95, duration: 100))
+        XCTAssertFalse(ProgressRules.isComplete(position: 100, duration: 0))
+        XCTAssertFalse(ProgressRules.isComplete(position: .infinity, duration: 100))
+    }
+}

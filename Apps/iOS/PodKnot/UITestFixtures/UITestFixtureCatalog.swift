@@ -1,0 +1,387 @@
+#if DEBUG
+import Foundation
+import PodKnotCore
+
+// swiftlint:disable:next type_body_length
+enum UITestFixtureCatalog {
+    enum Scenario: String {
+        case emptyLibrary
+        case populated
+        case playerPaused
+        case playerChapters
+        case buffering
+        case playbackFailure
+        case unknownDuration
+        case directorySearch
+        case searchNoResults
+        case directoryFailure
+        case rssFailure
+        case alreadyFollowing
+        case missingArtwork
+        case downloadFailure
+        case storageFull
+        case offlineDownloaded
+        case offlineUnavailable
+    }
+
+    static var currentScenario: Scenario? {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["PODKNOT_UI_TESTING"] == "1" else {
+            return nil
+        }
+        return Scenario(rawValue: environment["PODKNOT_SCENARIO"] ?? "")
+    }
+
+    static var resetsState: Bool {
+        ProcessInfo.processInfo.environment["PODKNOT_RESET_STATE"] == "1"
+    }
+
+    private static var hasManyEpisodesFixture: Bool {
+        ProcessInfo.processInfo.arguments.contains("--podknot-many-episodes")
+    }
+
+    static let playerChapters: [Chapter] = [
+        Chapter(title: "Opening map", startTime: 0),
+        Chapter(title: "Designing for focus", startTime: 330),
+        Chapter(title: "Forest signals", startTime: 650),
+        Chapter(title: "Quiet infrastructure", startTime: 980),
+        Chapter(title: "Returning home", startTime: 1310),
+        Chapter(title: "Closing notes", startTime: 1640)
+    ]
+
+    @MainActor
+    static func makeLibraryStore(for scenario: Scenario) throws -> LibraryStore {
+        let directory = try fixtureDirectory(for: scenario)
+        if resetsState {
+            UserDefaults.standard.removeObject(forKey: "podknot.theme")
+        }
+        if resetsState, FileManager.default.fileExists(atPath: directory.path) {
+            try FileManager.default.removeItem(at: directory)
+        }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return try LibraryStore(storeURL: directory.appendingPathComponent("Library.store"))
+    }
+
+    static func downloadsDirectory(for scenario: Scenario) throws -> URL {
+        try fixtureDirectory(for: scenario).appendingPathComponent("Downloads", isDirectory: true)
+    }
+
+    static func fixtureDirectory(for scenario: Scenario) throws -> URL {
+        let directory = try FileManager.default
+            .url(
+                for: .applicationSupportDirectory,
+                in: .userDomainMask,
+                appropriateFor: nil,
+                create: true
+            )
+            .appendingPathComponent("PodKnotUITests", isDirectory: true)
+            .appendingPathComponent(scenario.rawValue, isDirectory: true)
+
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory
+    }
+
+    @MainActor
+    static func seed(_ scenario: Scenario, into store: LibraryStore) throws {
+        switch scenario {
+        case .populated, .playerPaused, .playerChapters, .buffering, .playbackFailure, .unknownDuration,
+                .alreadyFollowing, .downloadFailure, .storageFull, .offlineDownloaded, .offlineUnavailable:
+            let outcome = try store.follow(atlas(for: scenario))
+            let feedID: FeedID
+            switch outcome {
+            case .followed(let id), .alreadyFollowing(let id):
+                feedID = id
+            }
+            let current = EpisodeID(feedID: feedID, guid: "atlas-001")
+            if scenario == .populated || scenario == .playerPaused || scenario == .playerChapters ||
+                scenario == .buffering || scenario == .playbackFailure || scenario == .unknownDuration ||
+                scenario == .offlineDownloaded {
+                try store.setPlayback(
+                    current: current,
+                    position: scenario == .playerPaused || scenario == .playerChapters ||
+                        scenario == .offlineDownloaded ? 768 : 0
+                )
+            }
+            if scenario == .populated || scenario == .offlineDownloaded {
+                try store.setQueue([
+                    EpisodeID(feedID: feedID, guid: "atlas-002"),
+                    EpisodeID(feedID: feedID, guid: "atlas-003")
+                ])
+            }
+            if hasManyEpisodesFixture {
+                try store.setPlayed(EpisodeID(feedID: feedID, guid: "atlas-003"), isPlayed: true)
+            }
+
+        case .missingArtwork:
+            let outcome = try store.follow(missingArtworkPodcast)
+            let feedID: FeedID
+            switch outcome {
+            case .followed(let id), .alreadyFollowing(let id):
+                feedID = id
+            }
+            try store.setPlayback(
+                current: EpisodeID(feedID: feedID, guid: "no-art-001"),
+                position: 0
+            )
+        case .emptyLibrary, .directorySearch, .searchNoResults, .directoryFailure, .rssFailure:
+            break
+        }
+    }
+
+    @MainActor
+    static func configure(_ downloads: DownloadService, for scenario: Scenario, store: LibraryStore) throws {
+        guard let episode = store.snapshot.episodes.first(where: { $0.id.guid == "atlas-001" }) else {
+            return
+        }
+
+        switch scenario {
+        case .downloadFailure:
+            try downloads.applyFixture(.failed(.transport(message: "Offline")), to: episode)
+        case .storageFull:
+            try downloads.applyFixture(.failed(.storageFull), to: episode)
+        case .offlineDownloaded:
+            try downloads.applyFixture(.downloaded(Data("offline fixture audio".utf8)), to: episode)
+        case .offlineUnavailable:
+            try downloads.applyFixture(.failed(.transport(message: "Offline")), to: episode)
+        case .emptyLibrary, .populated, .playerPaused, .playerChapters, .buffering, .playbackFailure,
+                .unknownDuration, .directorySearch, .searchNoResults, .directoryFailure, .rssFailure,
+                .alreadyFollowing, .missingArtwork:
+            break
+        }
+    }
+
+    @MainActor
+    static func playbackEngine(for _: Scenario) -> ManualPlaybackEngine {
+        ManualPlaybackEngine(automaticallyPrepare: false)
+    }
+
+    @MainActor
+    static func configure(_ engine: ManualPlaybackEngine, for scenario: Scenario) {
+        switch scenario {
+        case .populated, .playerPaused, .playerChapters, .offlineDownloaded:
+            engine.emitPrepared(duration: 1979)
+            engine.emitTime(
+                scenario == .playerPaused || scenario == .playerChapters || scenario == .offlineDownloaded ? 768 : 0
+            )
+            engine.emitTransport(isPlaying: false)
+        case .buffering:
+            engine.emitPrepared(duration: 1979)
+            engine.emitBuffering()
+        case .playbackFailure:
+            engine.emitPrepared(duration: 1979)
+            engine.emitFailure()
+        case .unknownDuration:
+            engine.emitPrepared()
+            engine.emitTransport(isPlaying: false)
+        case .missingArtwork:
+            engine.emitPrepared(duration: 1200)
+            engine.emitTransport(isPlaying: false)
+        case .emptyLibrary, .directorySearch, .searchNoResults, .directoryFailure, .rssFailure, .alreadyFollowing,
+                .downloadFailure, .storageFull, .offlineUnavailable:
+            break
+        }
+    }
+
+    static func directoryClient(for scenario: Scenario) -> PodcastDirectoryClient {
+        PodcastDirectoryClient(session: session(for: scenario))
+    }
+
+    static func rssClient(for scenario: Scenario) -> RSSClient {
+        RSSClient(session: session(for: scenario))
+    }
+
+    static func downloadSessionConfiguration(for scenario: Scenario) -> URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpAdditionalHeaders = ["X-PodKnot-Fixture": scenario.rawValue]
+        configuration.protocolClasses = [FixtureURLProtocol.self]
+        return configuration
+    }
+
+    private static func session(for scenario: Scenario) -> URLSession {
+        URLSession(configuration: downloadSessionConfiguration(for: scenario))
+    }
+
+    private static let atlasDirectory = DirectoryPodcast(
+        title: "Atlas Signals",
+        author: "PodKnot",
+        feedURL: URL(string: "https://fixtures.podknot.example/atlas.xml")!
+    )
+
+    private struct AtlasEpisodeFixture {
+        let title: String
+        let date: TimeInterval
+        let duration: TimeInterval
+    }
+
+    private static let atlasEpisodeData = [
+        AtlasEpisodeFixture(title: "First Coordinates", date: 1_704_499_200, duration: 1979),
+        AtlasEpisodeFixture(title: "Second Bearings", date: 1_704_412_800, duration: 1400),
+        AtlasEpisodeFixture(title: "Third Horizon", date: 1_704_326_400, duration: 900),
+        AtlasEpisodeFixture(title: "Fourth Meridian", date: 1_704_240_000, duration: 1200),
+        AtlasEpisodeFixture(title: "Fifth Beacon", date: 1_704_153_600, duration: 1200),
+        AtlasEpisodeFixture(title: "Sixth Signal", date: 1_704_067_200, duration: 1200)
+    ]
+
+    private static let atlasFirstEpisodeDescription = #"""
+        <p>A <strong>first dispatch</strong> from the <em>edge of the map</em>.</p>
+        <p>This dispatch maps the trail beyond the familiar landmarks.</p>
+        <p>It records the weather, terrain, and signals found along the route.</p>
+        <p>The final coordinates point toward the next expedition.</p>
+        <p>Read the <a href="https://fixtures.podknot.example/atlas-001">Atlas field notes</a>.</p>
+        """#
+
+    private static func atlasEpisode(
+        number: Int,
+        data: AtlasEpisodeFixture,
+        scenario: Scenario
+    ) -> Episode {
+        Episode(
+            guid: String(format: "atlas-%03d", number),
+            title: number == 1 && ProcessInfo.processInfo.arguments.contains("--podknot-player-long-title")
+                ? "First Coordinates — an intentionally long fixture title that verifies the bottom player "
+                    + "remains usable when episode metadata exceeds the accessory's available width"
+                : data.title,
+            description: number == 1 ? atlasFirstEpisodeDescription : nil,
+            enclosureURL: URL(string: "https://fixtures.podknot.example/atlas-\(String(format: "%03d", number)).mp3")!,
+            publicationDate: hasManyEpisodesFixture ? Date(timeIntervalSince1970: data.date) : nil,
+            duration: data.duration,
+            chapters: number == 1 && scenario == .playerChapters ? playerChapters : []
+        )
+    }
+
+    private static func atlas(for scenario: Scenario) -> Podcast {
+        let episodeCount = hasManyEpisodesFixture ? atlasEpisodeData.count : 3
+        let episodes = atlasEpisodeData.prefix(episodeCount).enumerated().map {
+            atlasEpisode(number: $0.offset + 1, data: $0.element, scenario: scenario)
+        } + dockScrollEpisodes(for: scenario)
+
+        return Podcast(
+            requestedURL: atlasDirectory.feedURL,
+            effectiveURL: atlasDirectory.feedURL,
+            title: ProcessInfo.processInfo.arguments.contains("--podknot-detail-long-titles")
+                ? "Field Atlas: Stories of Nature, Science, and the Places We Call Home"
+                : atlasDirectory.title,
+            author: atlasDirectory.author,
+            description: "Dispatches from the edge of the map.",
+            artworkURL: atlasDirectory.artworkURL,
+            episodes: episodes
+        )
+    }
+
+    private static func dockScrollEpisodes(for scenario: Scenario) -> [Episode] {
+        guard scenario == .populated,
+              ProcessInfo.processInfo.arguments.contains("--podknot-dock-scroll-fixture")
+        else {
+            return []
+        }
+
+        return (4 ... 9).map {
+            Episode(
+                guid: "atlas-00\($0)",
+                title: "Fixture Episode \($0)",
+                enclosureURL: URL(string: "https://fixtures.podknot.example/atlas-00\($0).mp3")!,
+                duration: 1200
+            )
+        }
+    }
+
+    private static let missingArtworkPodcast = Podcast(
+        requestedURL: URL(string: "https://fixtures.podknot.example/no-art.xml")!,
+        effectiveURL: URL(string: "https://fixtures.podknot.example/no-art.xml")!,
+        title: "No Cover Stories",
+        author: "PodKnot",
+        description: "A podcast without cover art.",
+        episodes: [
+            Episode(
+                guid: "no-art-001",
+                title: "Uncovered",
+                enclosureURL: URL(string: "https://fixtures.podknot.example/no-art-001.mp3")!,
+                duration: 1200
+            )
+        ]
+    )
+}
+
+private final class FixtureURLProtocol: URLProtocol {
+    private struct FixtureResponse {
+        let status: Int
+        let contentType: String
+        let body: String
+    }
+
+    override static func canInit(with request: URLRequest) -> Bool {
+        guard request.value(forHTTPHeaderField: "X-PodKnot-Fixture") != nil else {
+            return false
+        }
+        return request.url?.host == "itunes.apple.com" || request.url?.host == "fixtures.podknot.example"
+    }
+
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
+    override func startLoading() {
+        guard let client,
+              let url = request.url,
+              let fixture = response(for: url),
+              let response = HTTPURLResponse(
+                  url: url,
+                  statusCode: fixture.status,
+                  httpVersion: nil,
+                  headerFields: ["Content-Type": fixture.contentType]
+              )
+        else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        client.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client.urlProtocol(self, didLoad: Data(fixture.body.utf8))
+        client.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+
+    private func response(for url: URL) -> FixtureResponse? {
+        guard let scenario = request.value(forHTTPHeaderField: "X-PodKnot-Fixture")
+            .flatMap(UITestFixtureCatalog.Scenario.init(rawValue:))
+        else {
+            return nil
+        }
+        switch (url.host, scenario) {
+        case ("itunes.apple.com", .directorySearch), ("itunes.apple.com", .alreadyFollowing):
+            return FixtureResponse(
+                status: 200,
+                contentType: "application/json",
+                body: "{\"results\":[{\"collectionName\":\"Atlas Signals\",\"artistName\":\"PodKnot\","
+                    + "\"feedUrl\":\"https://fixtures.podknot.example/atlas.xml\"}]}"
+            )
+        case ("itunes.apple.com", .searchNoResults):
+            return FixtureResponse(
+                status: 200,
+                contentType: "application/json",
+                body: #"{"results":[]}"#
+            )
+        case ("itunes.apple.com", .directoryFailure), ("fixtures.podknot.example", .rssFailure):
+            return FixtureResponse(status: 503, contentType: "text/plain", body: "")
+        case ("fixtures.podknot.example", .directorySearch),
+             ("fixtures.podknot.example", .alreadyFollowing):
+            return FixtureResponse(
+                status: 200,
+                contentType: "application/rss+xml",
+                body: "<rss version=\"2.0\"><channel><title>Atlas Signals</title>"
+                    + "<author>PodKnot</author><description>Dispatches from the edge of the map.</description>"
+                    + "<item><guid>atlas-001</guid><title>First Coordinates</title>"
+                    + "<enclosure url=\"https://fixtures.podknot.example/atlas-001.mp3\"/></item></channel></rss>"
+            )
+        case ("fixtures.podknot.example", .downloadFailure)
+            where url.pathExtension == "mp3":
+            return FixtureResponse(status: 200, contentType: "audio/mpeg", body: "fixture audio")
+        case ("fixtures.podknot.example", .storageFull)
+            where url.pathExtension == "mp3":
+            return FixtureResponse(status: 200, contentType: "audio/mpeg", body: "fixture audio")
+        default:
+            return nil
+        }
+    }
+}
+#endif

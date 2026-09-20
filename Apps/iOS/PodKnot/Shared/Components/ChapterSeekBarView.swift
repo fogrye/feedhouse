@@ -1,0 +1,346 @@
+import Foundation
+import PodKnotCore
+import UIKit
+
+final class ChapterSeekBarView: UISlider {
+    private struct Segment {
+        let start: TimeInterval
+        let end: TimeInterval
+        let frame: CGRect
+    }
+
+    private var accent = UIColor.clear
+    private static let remaining = UIColor(red: 199 / 255, green: 199 / 255, blue: 204 / 255, alpha: 1)
+    private static let trackHeight: CGFloat = 6
+    private static let segmentGap: CGFloat = 2
+    private static let thumbDiameter: CGFloat = 22
+    private static let accessibilityStep: TimeInterval = 15
+
+    private var duration: TimeInterval?
+    private var chapters: [Chapter] = []
+    private var dragStartPosition: TimeInterval = 0
+    private var dragStartX: CGFloat = 0
+
+    private(set) var position: TimeInterval = 0
+
+    override var intrinsicContentSize: CGSize {
+        CGSize(width: UIView.noIntrinsicMetric, height: 44)
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isAccessibilityElement = true
+        accessibilityIdentifier = "player.progress"
+        accessibilityLabel = "Playback progress"
+        let transparent = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1)).image { _ in }
+        for state in [UIControl.State.normal, .highlighted, .disabled] {
+            setMinimumTrackImage(transparent, for: state)
+            setMaximumTrackImage(transparent, for: state)
+            setThumbImage(transparent, for: state)
+        }
+        clipsToBounds = false
+        updateAccessibility()
+    }
+
+    required init?(coder: NSCoder) {
+        nil
+    }
+
+    func configure(
+        duration: TimeInterval?,
+        position: TimeInterval,
+        chapters: [Chapter],
+        isEnabled: Bool,
+        accent: UIColor
+    ) {
+        self.duration = duration
+        self.chapters = chapters
+        self.position = clamped(position)
+        self.isEnabled = isEnabled
+        self.accent = accent
+        minimumValue = 0
+        maximumValue = duration.map(Float.init) ?? 1
+        value = Float(self.position)
+        updateAccessibility()
+        setNeedsDisplay()
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard let context = UIGraphicsGetCurrentContext() else { return }
+
+        let track = trackFrame
+        if usesChapters {
+            drawChapterTrack(track)
+        } else {
+            drawPlainTrack(track)
+        }
+        drawThumb(in: context, center: CGPoint(x: trackX(for: position), y: track.midY))
+    }
+
+    override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+        guard canSeek else { return false }
+        let location = touch.location(in: self)
+        let thumbCenter = CGPoint(x: trackX(for: position), y: trackFrame.midY)
+        guard abs(location.x - thumbCenter.x) <= Self.thumbDiameter,
+              abs(location.y - thumbCenter.y) <= Self.thumbDiameter
+        else {
+            return false
+        }
+
+        dragStartPosition = position
+        dragStartX = location.x
+        sendActions(for: .editingDidBegin)
+        return true
+    }
+
+    override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+        updatePosition(for: touch)
+        return true
+    }
+
+    override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
+        if let touch {
+            updatePosition(for: touch)
+        }
+        sendActions(for: .editingDidEnd)
+    }
+
+    override func cancelTracking(with event: UIEvent?) {
+        sendActions(for: .editingDidEnd)
+    }
+
+    override func accessibilityIncrement() {
+        adjustAccessibility(by: Self.accessibilityStep)
+    }
+
+    override func accessibilityDecrement() {
+        adjustAccessibility(by: -Self.accessibilityStep)
+    }
+
+    private var canSeek: Bool {
+        guard let duration else { return false }
+        return duration.isFinite && duration > 0 && isEnabled
+    }
+
+    private var usesChapters: Bool {
+        chapters.count > 1
+    }
+
+    private var trackFrame: CGRect {
+        CGRect(
+            x: Self.thumbDiameter / 2,
+            y: usesChapters ? 30 : 10,
+            width: max(0, bounds.width - Self.thumbDiameter),
+            height: Self.trackHeight
+        )
+    }
+
+    private func chapterSegments(in track: CGRect) -> [Segment] {
+        guard let duration, duration > 0, chapters.count > 1 else { return [] }
+
+        let gapWidth = Self.segmentGap * CGFloat(chapters.count - 1)
+        let availableWidth = max(0, track.width - gapWidth)
+        var x = track.minX
+
+        return chapters.indices.map { index in
+            let start = chapters[index].startTime
+            let end = index + 1 < chapters.count ? chapters[index + 1].startTime : duration
+            let width = availableWidth * CGFloat((end - start) / duration)
+            defer { x += width + Self.segmentGap }
+            return Segment(start: start, end: end, frame: CGRect(x: x, y: track.minY, width: width, height: track.height))
+        }
+    }
+
+    private func drawPlainTrack(_ track: CGRect) {
+        fill(track, color: Self.remaining, corners: .allCorners)
+
+        guard let duration, duration > 0 else { return }
+        let completedWidth = track.width * CGFloat(position / duration)
+        guard completedWidth > 0 else { return }
+
+        var corners: UIRectCorner = [.topLeft, .bottomLeft]
+        if completedWidth >= track.width {
+            corners.formUnion([.topRight, .bottomRight])
+        }
+        fill(
+            CGRect(x: track.minX, y: track.minY, width: completedWidth, height: track.height),
+            color: accent,
+            corners: corners
+        )
+    }
+
+    private func drawChapterTrack(_ track: CGRect) {
+        let segments = chapterSegments(in: track)
+        guard !segments.isEmpty else {
+            drawPlainTrack(track)
+            return
+        }
+
+        for (index, segment) in segments.enumerated() {
+            fill(
+                segment.frame,
+                color: Self.remaining,
+                corners: corners(for: index, count: segments.count, completesSegment: true)
+            )
+        }
+
+        let activeIndex = segments.lastIndex(where: { $0.start <= position }) ?? 0
+        for index in 0 ..< activeIndex {
+            fill(
+                segments[index].frame,
+                color: accent,
+                corners: corners(for: index, count: segments.count, completesSegment: true)
+            )
+        }
+
+        let active = segments[activeIndex]
+        let interval = active.end - active.start
+        guard interval > 0 else { return }
+        let completedWidth = active.frame.width * CGFloat((position - active.start) / interval)
+        guard completedWidth > 0 else { return }
+
+        fill(
+            CGRect(
+                x: active.frame.minX,
+                y: active.frame.minY,
+                width: completedWidth,
+                height: active.frame.height
+            ),
+            color: accent,
+            corners: corners(for: activeIndex, count: segments.count, completesSegment: completedWidth >= active.frame.width)
+        )
+    }
+
+    private func drawThumb(in context: CGContext, center: CGPoint) {
+        let diameter = Self.thumbDiameter
+        let thumb = CGRect(
+            x: center.x - diameter / 2,
+            y: center.y - diameter / 2,
+            width: diameter,
+            height: diameter
+        )
+        let shadowOpacity: CGFloat = usesChapters ? 0.2 : 0.15
+
+        context.saveGState()
+        context.setShadow(offset: CGSize(width: 0, height: 2), blur: 5, color: UIColor.black.withAlphaComponent(shadowOpacity).cgColor)
+        UIColor.white.setFill()
+        UIBezierPath(ovalIn: thumb).fill()
+        context.restoreGState()
+    }
+
+    private func fill(_ rect: CGRect, color: UIColor, corners: UIRectCorner) {
+        guard rect.width > 0, rect.height > 0 else { return }
+        let radius = min(3, rect.width / 2, rect.height / 2)
+        color.setFill()
+        UIBezierPath(
+            roundedRect: rect,
+            byRoundingCorners: corners,
+            cornerRadii: CGSize(width: radius, height: radius)
+        ).fill()
+    }
+
+    private func corners(for index: Int, count: Int, completesSegment: Bool) -> UIRectCorner {
+        var corners: UIRectCorner = []
+        if index == 0 {
+            corners.formUnion([.topLeft, .bottomLeft])
+        }
+        if index == count - 1, completesSegment {
+            corners.formUnion([.topRight, .bottomRight])
+        }
+        return corners
+    }
+
+    private func trackX(for position: TimeInterval) -> CGFloat {
+        let track = trackFrame
+        guard let duration, duration > 0 else { return track.minX }
+
+        guard usesChapters else {
+            return track.minX + track.width * CGFloat(position / duration)
+        }
+
+        let segments = chapterSegments(in: track)
+        guard let segment = segments.last(where: { $0.start <= position }) else {
+            return track.minX
+        }
+        let interval = segment.end - segment.start
+        guard interval > 0 else { return segment.frame.minX }
+        let fraction = CGFloat((position - segment.start) / interval)
+        return segment.frame.minX + segment.frame.width * fraction
+    }
+
+    private func position(forTrackX x: CGFloat) -> TimeInterval {
+        guard let duration, duration > 0 else { return 0 }
+        let track = trackFrame
+        let x = min(max(x, track.minX), track.maxX)
+
+        guard usesChapters else {
+            return duration * TimeInterval((x - track.minX) / track.width)
+        }
+
+        let segments = chapterSegments(in: track)
+        guard let first = segments.first, let last = segments.last else { return 0 }
+        if x <= first.frame.minX { return first.start }
+        if x >= last.frame.maxX { return last.end }
+
+        for (index, segment) in segments.enumerated() {
+            if x <= segment.frame.maxX {
+                let interval = segment.end - segment.start
+                guard interval > 0 else { return segment.start }
+                return segment.start + interval * TimeInterval((x - segment.frame.minX) / segment.frame.width)
+            }
+
+            let next = segments[index + 1]
+            if x < next.frame.minX {
+                return x - segment.frame.maxX < next.frame.minX - x ? segment.end : next.start
+            }
+        }
+
+        return duration
+    }
+
+    private func updatePosition(for touch: UITouch) {
+        let x = trackX(for: dragStartPosition) + touch.location(in: self).x - dragStartX
+        let nextPosition = clamped(position(forTrackX: x))
+        guard nextPosition != position else { return }
+
+        position = nextPosition
+        value = Float(position)
+        updateAccessibility()
+        setNeedsDisplay()
+        sendActions(for: .valueChanged)
+    }
+
+    private func adjustAccessibility(by offset: TimeInterval) {
+        guard canSeek else { return }
+
+        sendActions(for: .editingDidBegin)
+        position = clamped(position + offset)
+        value = Float(position)
+        updateAccessibility()
+        setNeedsDisplay()
+        sendActions(for: .valueChanged)
+        sendActions(for: .editingDidEnd)
+    }
+
+    private func clamped(_ position: TimeInterval) -> TimeInterval {
+        guard let duration, duration.isFinite, duration > 0 else { return max(0, position) }
+        return min(max(0, position), duration)
+    }
+
+    private func updateAccessibility() {
+        let canSeek = canSeek
+        accessibilityTraits = canSeek ? [.adjustable] : [.adjustable, .notEnabled]
+        accessibilityValue = canSeek && duration != nil
+            ? "\(PlaybackProgressFormat.time(position)) of \(PlaybackProgressFormat.time(duration ?? 0))"
+            : "Duration unavailable"
+        accessibilityHint = canSeek ? "Adjusts in 15-second steps." : "Seeking is unavailable."
+    }
+}
+
+enum PlaybackProgressFormat {
+    static func time(_ interval: TimeInterval) -> String {
+        guard interval.isFinite else { return "—" }
+        let seconds = max(0, Int(interval.rounded(.down)))
+        return String(format: "%d:%02d", seconds / 60, seconds % 60)
+    }
+}

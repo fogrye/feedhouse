@@ -1,0 +1,110 @@
+import Foundation
+import XCTest
+@testable import PodKnot
+import PodKnotCore
+
+final class PlayerProxyTests: XCTestCase {
+    @MainActor
+    func testPreparedFallbackIsInstalledWithCurrentIdentityBeforeAnyPlayerSurfaceReadsIt() throws {
+        let fixture = try makeFixture()
+        let controller = PlaybackController(library: fixture.store, engine: ManualPlaybackEngine())
+        let proxy = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
+
+        proxy.playEpisode(fixture.a)
+        let prepared = try XCTUnwrap(proxy.prepared)
+        XCTAssertEqual(prepared.identity, proxy.playback.identity)
+        XCTAssertEqual(prepared.title, "A")
+        XCTAssertEqual(prepared.podcastTitle, "Test Podcast")
+        XCTAssertNil(prepared.artwork)
+        XCTAssertEqual(prepared.palette, .fallback)
+    }
+
+    @MainActor
+    func testPeriodicClockEventsOnlyReplaceClockProjection() throws {
+        let fixture = try makeFixture()
+        let engine = ManualPlaybackEngine()
+        let controller = PlaybackController(library: fixture.store, engine: engine)
+        let proxy = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
+
+        proxy.playEpisode(fixture.a)
+        proxy.addToQueue(fixture.b)
+        let preparedRevision = try XCTUnwrap(proxy.prepared?.revision)
+        let queue = proxy.queue
+        let identity = try XCTUnwrap(proxy.playback.identity)
+        let clockRevision = proxy.clock.revision
+
+        engine.emitTime(24, identity: identity)
+
+        XCTAssertEqual(proxy.clock.position, 24)
+        XCTAssertGreaterThan(proxy.clock.revision, clockRevision)
+        XCTAssertEqual(proxy.prepared?.revision, preparedRevision)
+        XCTAssertEqual(proxy.queue, queue)
+    }
+
+    @MainActor
+    func testRejectedDirectActionKeepsConfirmedProjectionsUntouched() throws {
+        let fixture = try makeFixture()
+        let controller = PlaybackController(library: fixture.store, engine: ManualPlaybackEngine())
+        let proxy = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
+
+        proxy.playEpisode(fixture.a)
+        let playback = proxy.playback
+        let queue = proxy.queue
+        let clock = proxy.clock
+        proxy.seek(to: .nan)
+
+        XCTAssertEqual(proxy.actionError, .invalidSeek)
+        XCTAssertEqual(proxy.playback, playback)
+        XCTAssertEqual(proxy.queue, queue)
+        XCTAssertEqual(proxy.clock, clock)
+    }
+
+    @MainActor
+    func testProxyCommandsUseSingleControllerQueueAuthority() throws {
+        let fixture = try makeFixture()
+        let engine = ManualPlaybackEngine()
+        let controller = PlaybackController(library: fixture.store, engine: engine)
+        let proxy = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
+
+        proxy.playEpisode(fixture.a)
+        proxy.playNext(fixture.b)
+        proxy.addToQueue(fixture.c)
+        proxy.removeQueue(fixture.b)
+        proxy.moveQueue(from: 0, to: 0)
+        XCTAssertEqual(proxy.queue.map(\.episodeID), [fixture.c])
+        proxy.clearQueue()
+        XCTAssertTrue(proxy.queue.isEmpty)
+        XCTAssertEqual(engine.commands.filter {
+            if case .replace = $0 { return true }
+            return false
+        }.count, 1)
+    }
+
+    @MainActor
+    private func makeFixture() throws -> (store: LibraryStore, a: EpisodeID, b: EpisodeID, c: EpisodeID) {
+        let store = try LibraryStore(inMemory: true)
+        let podcast = Podcast(
+            requestedURL: URL(string: "https://example.com/feed.xml")!,
+            effectiveURL: URL(string: "https://example.com/feed.xml")!,
+            title: "Test Podcast",
+            episodes: [
+                Episode(guid: "a", title: "A", enclosureURL: URL(string: "https://example.com/a.mp3")!, duration: 100),
+                Episode(guid: "b", title: "B", enclosureURL: URL(string: "https://example.com/b.mp3")!, duration: 100),
+                Episode(guid: "c", title: "C", enclosureURL: URL(string: "https://example.com/c.mp3")!, duration: 100),
+            ]
+        )
+        guard case let .followed(feedID) = try store.follow(podcast) else {
+            throw ProxyTestError.failedToFollow
+        }
+        return (
+            store,
+            EpisodeID(feedID: feedID, guid: "a"),
+            EpisodeID(feedID: feedID, guid: "b"),
+            EpisodeID(feedID: feedID, guid: "c")
+        )
+    }
+}
+
+private enum ProxyTestError: Error {
+    case failedToFollow
+}

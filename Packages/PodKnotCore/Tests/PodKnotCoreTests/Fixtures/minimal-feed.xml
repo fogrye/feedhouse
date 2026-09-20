@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+  <channel>
+    <title>Minimal Feed</title>
+    <link>https://example.com/podcast</link>
+    <description>A deterministic RSS fixture.</description>
+    <item>
+      <title>Episode One</title>
+      <link>https://example.com/podcast/episodes/one</link>
+      <description>First fixture episode.</description>
+      <guid isPermaLink="true">https://example.com/podcast/episodes/one</guid>
+      <itunes:duration>01:30</itunes:duration>
+      <enclosure url="https://example.com/podcast/episodes/one.mp3" type="audio/mpeg"/>
+    </item>
+  </channel>
+</rss>

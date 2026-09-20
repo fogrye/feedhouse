@@ -1,0 +1,8 @@
+/.build/
+/.omp/
+PodKnot.xcodeproj/
+Apps/iOS/PodKnot/Supporting/Info.plist
+Packages/PodKnotCore/.build/
+Config/Signing.xcconfig
+**/xcuserdata/
+*.xcuserstate
