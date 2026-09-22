@@ -81,10 +81,18 @@ struct LibraryView: View {
                         .tint(.red)
                         .accessibilityIdentifier("library.podcast.unfollow")
                     }
+                    .overlay(alignment: .bottom) {
+                        if podcast.feedID != podcasts.last?.feedID {
+                            Divider()
+                                .padding(.leading, 68)
+                        }
+                    }
+                    .listRowSeparator(.hidden)
                     .listRowInsets(.init(top: 0, leading: 20, bottom: 0, trailing: 20))
                     .accessibilityLabel([podcast.title, podcast.author].compactMap { $0 }.joined(separator: ", "))
                 }
                 .listStyle(.plain)
+                .listSectionSeparator(.hidden, edges: .top)
                 .scrollContentBackground(.hidden)
                 .playbackDockScrollBehavior(onDirection: onPlaybackDockScroll)
             }
