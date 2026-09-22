@@ -135,7 +135,7 @@ final class AddPodcastUITests: PodKnotUITestCase {
         XCTAssertTrue(preview.isEnabled)
         preview.tap()
 
-        let validation = app.staticTexts["Enter a valid HTTPS RSS address."]
+        let validation = app.staticTexts["Enter a valid HTTP or HTTPS RSS address."]
         XCTAssertTrue(validation.waitForExistence(timeout: 5))
         XCTAssertFalse(preview.isEnabled)
         XCTAssertEqual(address.value as? String, invalidAddress)

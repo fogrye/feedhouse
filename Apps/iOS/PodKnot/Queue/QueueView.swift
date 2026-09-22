@@ -12,44 +12,33 @@ struct QueueView: View {
     @Environment(LibraryStore.self) private var libraryStore
     @Environment(PlayerProxy.self) private var player
 
+    @State private var editMode: EditMode = .inactive
     @State private var confirmingClear = false
+    @State private var markingPlayedFailed = false
 
     var body: some View {
         Group {
-            if player.prepared == nil && player.queue.isEmpty {
+            if player.queue.isEmpty {
                 ContentUnavailableView(
                     "Up Next Is Empty",
                     systemImage: "text.line.first.and.arrowtriangle.forward",
-                    description: Text("Episodes you queue will appear here.")
+                    description: Text("Episodes you add to Up Next will appear here.")
                 )
                 .accessibilityIdentifier("queue.empty")
             } else {
                 List {
-                    Text(
-                        "\(player.queue.count) " +
-                            "\(player.queue.count == 1 ? "episode" : "episodes") queued"
-                    )
+                    Text(editMode.isEditing ? "Drag items to reorder" : queueCount)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
 
-                    if let prepared = player.prepared {
-                        EpisodeRow(
-                            title: prepared.title,
-                            subtitle: currentSubtitle(for: prepared),
-                            artworkURL: prepared.artworkURL,
-                            state: currentState(for: prepared)
-                        )
-                        .accessibilityIdentifier("queue.current")
-                        .listRowInsets(EdgeInsets())
-                        .listRowBackground(Color(uiColor: .secondarySystemGroupedBackground))
-                    }
-
                     ForEach(
                         Array(player.queue.enumerated()),
                         id: \.element.episodeID
                     ) { index, row in
+                        let isPlayed = isPlayed(row.episodeID)
+
                         Button {
                             player.playQueued(row.episodeID)
                         } label: {
@@ -57,7 +46,8 @@ struct QueueView: View {
                                 title: row.title,
                                 subtitle: queueSubtitle(for: row.episodeID),
                                 artworkURL: row.artworkURL,
-                                state: .queued
+                                state: .queued,
+                                showsAction: !editMode.isEditing
                             )
                         }
                         .accessibilityIdentifier(queueIdentifier(for: row.episodeID))
@@ -65,7 +55,14 @@ struct QueueView: View {
                         .accessibilityValue("Position \(index + 1) of \(player.queue.count)")
                         .accessibilityHint("Plays this episode.")
                         .accessibilityActions {
+                            Button("Play Now") {
+                                player.playQueued(row.episodeID)
+                            }
                             if index > 0 {
+                                Button("Move to Top") {
+                                    player.moveQueue(from: index, to: 0)
+                                }
+                                .accessibilityIdentifier("queue.moveToTop")
                                 Button("Move Up") {
                                     player.moveQueue(from: index, to: index - 1)
                                 }
@@ -75,20 +72,92 @@ struct QueueView: View {
                                     player.moveQueue(from: index, to: index + 1)
                                 }
                             }
+                            Button(isPlayed ? "Mark as Unplayed" : "Mark as Played") {
+                                setPlayed(row.episodeID, isPlayed: !isPlayed)
+                            }
+                            .accessibilityIdentifier(isPlayed ? "queue.markUnplayed" : "queue.markPlayed")
                             Button("Remove from Queue") {
                                 player.removeQueue(row.episodeID)
                             }
+                            .accessibilityIdentifier("queue.remove")
                         }
-                        .swipeActions {
-                            Button("Remove", role: .destructive) {
-                                player.removeQueue(row.episodeID)
+                        .contextMenu {
+                            Button {
+                                player.playQueued(row.episodeID)
+                            } label: {
+                                Label("Play Now", systemImage: "play.fill")
                             }
+                            if index > 0 {
+                                Button {
+                                    player.moveQueue(from: index, to: 0)
+                                } label: {
+                                    Label("Move to Top", systemImage: "arrow.up.to.line")
+                                }
+                                .accessibilityIdentifier("queue.moveToTop")
+                            }
+                            Button {
+                                setPlayed(row.episodeID, isPlayed: !isPlayed)
+                            } label: {
+                                Label(
+                                    isPlayed ? "Mark as Unplayed" : "Mark as Played",
+                                    systemImage: isPlayed ? "arrow.counterclockwise" : "checkmark.circle"
+                                )
+                            }
+                            .accessibilityIdentifier(isPlayed ? "queue.markUnplayed" : "queue.markPlayed")
+                            NavigationLink {
+                                EpisodeDetailView(
+                                    episodeID: row.episodeID,
+                                    onPlaybackDockScroll: onPlaybackDockScroll
+                                )
+                            } label: {
+                                Label("Episode Info", systemImage: "info.circle")
+                            }
+                            .accessibilityIdentifier("queue.episodeInfo")
+                            NavigationLink {
+                                PodcastDetailView(
+                                    feedID: row.episodeID.feedID,
+                                    onPlaybackDockScroll: onPlaybackDockScroll
+                                )
+                            } label: {
+                                Label("View Podcast", systemImage: "mic")
+                            }
+                            .accessibilityIdentifier("queue.viewPodcast")
+                            Divider()
+                            Button(role: .destructive) {
+                                player.removeQueue(row.episodeID)
+                            } label: {
+                                Label("Remove from Queue", systemImage: "text.badge.minus")
+                            }
+                            .tint(.red)
+                            .accessibilityIdentifier("queue.remove")
+                        }
+                        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                            Button {
+                                setPlayed(row.episodeID, isPlayed: !isPlayed)
+                            } label: {
+                                Label(
+                                    isPlayed ? "Mark as Unplayed" : "Mark as Played",
+                                    systemImage: isPlayed ? "arrow.counterclockwise" : "checkmark.circle"
+                                )
+                            }
+                            .accessibilityIdentifier(isPlayed ? "queue.markUnplayed" : "queue.markPlayed")
+                            .tint(isPlayed ? .orange : .green)
+                        }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                            Button(role: .destructive) {
+                                player.removeQueue(row.episodeID)
+                            } label: {
+                                Label("Remove from Queue", systemImage: "text.badge.minus")
+                            }
+                            .accessibilityIdentifier("queue.remove")
+                            .tint(.red)
                         }
                         .listRowInsets(EdgeInsets())
                         .listRowBackground(Color(uiColor: .secondarySystemGroupedBackground))
                     }
                     .onMove(perform: moveQueue)
                 }
+                .environment(\.editMode, $editMode)
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
                 .background(Color(uiColor: .systemGroupedBackground))
@@ -96,18 +165,45 @@ struct QueueView: View {
                 .playbackDockScrollBehavior(onDirection: onPlaybackDockScroll)
             }
         }
-        .navigationTitle("Up Next")
-        .navigationBarTitleDisplayMode(.large)
+        .navigationTitle(editMode.isEditing ? "Edit Up Next" : "Up Next")
+        .navigationBarTitleDisplayMode(editMode.isEditing ? .inline : .large)
         .toolbar {
-            if !player.queue.isEmpty {
+            if editMode.isEditing {
                 ToolbarItem(placement: .topBarLeading) {
-                    EditButton()
+                    Button("Cancel") {
+                        editMode = .inactive
+                    }
+                    .accessibilityIdentifier("queue.edit.cancel")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Clear", role: .destructive) {
-                        confirmingClear = true
+                    Button("Done") {
+                        editMode = .inactive
                     }
-                    .accessibilityIdentifier("queue.clear")
+                    .accessibilityIdentifier("queue.edit.done")
+                }
+            } else if !player.queue.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    HStack(spacing: 16) {
+                        Button {
+                            editMode = .active
+                        } label: {
+                            Image(systemName: "arrow.up.arrow.down")
+                        }
+                        .accessibilityIdentifier("queue.reorder")
+
+                        Menu {
+                            Button(role: .destructive) {
+                                confirmingClear = true
+                            } label: {
+                                Label("Clear Up Next", systemImage: "trash")
+                            }
+                            .tint(.red)
+                            .accessibilityIdentifier("queue.clear")
+                        } label: {
+                            Image(systemName: "ellipsis")
+                        }
+                        .accessibilityIdentifier("queue.more")
+                    }
                 }
             }
         }
@@ -116,72 +212,58 @@ struct QueueView: View {
             isPresented: $confirmingClear,
             titleVisibility: .visible
         ) {
-            Button("Clear Up Next", role: .destructive) {
+            Button(role: .destructive) {
                 player.clearQueue()
+            } label: {
+                Label("Clear Up Next", systemImage: "trash")
             }
             .accessibilityIdentifier("queue.clear.confirm")
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This removes every upcoming episode but keeps the current one.")
+            Text("This removes every episode from Up Next but keeps the current one.")
+        }
+        .alert("Couldn’t Update Episode", isPresented: $markingPlayedFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Try again.")
         }
     }
+}
 
-    private func currentState(for prepared: PreparedSnapshot) -> EpisodeRowState {
-        let progress = normalizedClockProgress(for: prepared)
-        return player.playback.state == .playing
-            ? .playing(progress: progress)
-            : .inProgress(progress: progress)
+private extension QueueView {
+    var queueCount: String {
+        "\(player.queue.count) \(player.queue.count == 1 ? "episode" : "episodes") in Up Next"
     }
 
-    private func currentSubtitle(for prepared: PreparedSnapshot) -> String {
-        let isPlaying = player.playback.state == .playing
-        guard let remaining = remainingTime(for: prepared) else {
-            return isPlaying ? "Playing" : "In progress"
-        }
-        if isPlaying {
-            return "Playing · \(durationText(remaining)) remaining"
-        }
-        let played = max(0, player.clock.position)
-        return "\(durationText(played)) played · \(durationText(remaining)) remaining"
-    }
-
-    private func normalizedClockProgress(for prepared: PreparedSnapshot) -> Double {
-        guard let duration = prepared.duration ?? player.playback.duration,
-              duration.isFinite,
-              duration > 0,
-              player.clock.identity == prepared.identity
-        else {
-            return 0
-        }
-        return min(max(player.clock.position / duration, 0), 1)
-    }
-
-    private func remainingTime(for prepared: PreparedSnapshot) -> TimeInterval? {
-        guard let duration = prepared.duration ?? player.playback.duration,
-              duration.isFinite,
-              duration > 0,
-              player.clock.identity == prepared.identity
-        else {
-            return nil
-        }
-        return max(0, duration - player.clock.position)
-    }
-
-    private func queueSubtitle(for episodeID: EpisodeID) -> String {
+    func queueSubtitle(for episodeID: EpisodeID) -> String {
         guard let duration = libraryStore.episode(id: episodeID)?.duration,
               duration.isFinite,
               duration > 0
         else {
-            return "Queued"
+            return "Up Next"
         }
-        return "Queued · \(durationText(duration))"
+        return "Up Next · \(PlaybackProgressFormat.time(duration))"
     }
 
-    private func durationText(_ seconds: TimeInterval) -> String {
-        Duration.seconds(seconds).formatted(.time(pattern: .minuteSecond))
+    func isPlayed(_ episodeID: EpisodeID) -> Bool {
+        guard let episode = libraryStore.episode(id: episodeID) else {
+            return false
+        }
+        return ProgressRules.isComplete(position: episode.progress, duration: episode.duration)
     }
 
-    private func moveQueue(from source: IndexSet, to destination: Int) {
+    func setPlayed(_ episodeID: EpisodeID, isPlayed: Bool) {
+        do {
+            try libraryStore.setPlayed(episodeID, isPlayed: isPlayed)
+            if isPlayed {
+                player.removeQueue(episodeID)
+            }
+        } catch {
+            markingPlayedFailed = true
+        }
+    }
+
+    func moveQueue(from source: IndexSet, to destination: Int) {
         guard let index = source.first else {
             return
         }
@@ -192,7 +274,7 @@ struct QueueView: View {
         player.moveQueue(from: index, to: target)
     }
 
-    private func queueIdentifier(for episodeID: EpisodeID) -> String {
+    func queueIdentifier(for episodeID: EpisodeID) -> String {
         "queue.row.\(episodeID.feedID.rawValue):\(episodeID.guid)"
     }
 }

@@ -41,6 +41,53 @@ final class PodcastDetailUITests: PodKnotUITestCase {
                 .map(\.label),
             episodeTitles
         )
+
+        let play = app.buttons["Play First Coordinates"]
+        XCTAssertTrue(play.waitForExistence(timeout: 5))
+        play.tap()
+        let miniPlayer = app.buttons["player.mini"]
+        XCTAssertTrue(miniPlayer.waitForExistence(timeout: 5))
+        XCTAssertEqual(miniPlayer.label, "First Coordinates, Atlas Signals")
+    }
+
+    @MainActor
+    func testPodcastMorePlaysLatestAndQueuesItNext() {
+        launch(scenario: "alreadyFollowing")
+        let podcast = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
+        XCTAssertTrue(podcast.waitForExistence(timeout: 5))
+        podcast.tap()
+
+        let more = app.buttons["podcast.more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        more.tap()
+        let playNext = app.buttons["podcast.playNext"]
+        XCTAssertTrue(playNext.waitForExistence(timeout: 5))
+        playNext.tap()
+
+        tab("Up Next").tap()
+        let queue = app.descendants(matching: .any)["queue.list"]
+        XCTAssertTrue(queue.waitForExistence(timeout: 5))
+        XCTAssertTrue(
+            queue.descendants(matching: .any)
+                .matching(NSPredicate(format: "label BEGINSWITH %@", "Third Horizon"))
+                .firstMatch
+                .waitForExistence(timeout: 5)
+        )
+
+        launch(scenario: "alreadyFollowing")
+        let refreshedPodcast = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
+        XCTAssertTrue(refreshedPodcast.waitForExistence(timeout: 5))
+        refreshedPodcast.tap()
+        let refreshedMore = app.buttons["podcast.more"]
+        XCTAssertTrue(refreshedMore.waitForExistence(timeout: 5))
+        refreshedMore.tap()
+        let playLatest = app.buttons["podcast.playLatest"]
+        XCTAssertTrue(playLatest.waitForExistence(timeout: 5))
+        playLatest.tap()
+
+        let miniPlayer = app.buttons["player.mini"]
+        XCTAssertTrue(miniPlayer.waitForExistence(timeout: 5))
+        XCTAssertEqual(miniPlayer.label, "Third Horizon, Atlas Signals")
     }
 
     @MainActor

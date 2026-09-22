@@ -2,68 +2,123 @@ import XCTest
 
 final class QueueUITests: PodKnotUITestCase {
     @MainActor
-    func testQueueTabAndPlayerQueueSurfaceUseSameProjection() {
+    func testPlayerQueueExpandsInlineAndClosesWithoutDismissingPlayer() {
         launch(scenario: "populated")
 
+        let player = openPlayer()
+        let playerQueue = app.buttons["player.queue"]
+        reveal(playerQueue, in: player)
+        playerQueue.tap()
+
+        let queue = app.descendants(matching: .any)["player.queue.expanded"]
+        XCTAssertTrue(queue.waitForExistence(timeout: 5))
+        XCTAssertTrue(player.exists)
+        XCTAssertFalse(app.sheets.element.exists)
+        for control in [
+            app.buttons["player.playPause"],
+            app.buttons["player.skipBackward"],
+            app.buttons["player.skipForward"],
+            playerQueue,
+            app.buttons["player.more"]
+        ] {
+            XCTAssertTrue(control.waitForExistence(timeout: 5))
+            XCTAssertTrue(control.isHittable)
+        }
+
+        playerQueue.tap()
+        XCTAssertTrue(queue.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(player.waitForExistence(timeout: 5))
+
+    }
+
+    @MainActor
+    func testExpandedPlayerQueueSwipesPlayedAndRemove() {
+        launch(scenario: "populated")
+
+        let player = openPlayer()
+        let playerQueue = app.buttons["player.queue"]
+        reveal(playerQueue, in: player)
+        playerQueue.tap()
+
+        XCTAssertTrue(app.descendants(matching: .any)["player.queue.expanded"].waitForExistence(timeout: 5))
+        let queue = app.descendants(matching: .any)["queue.list"]
+        XCTAssertTrue(queue.waitForExistence(timeout: 5))
+
+        let second = queueEpisode(named: "Second Bearings", in: queue)
+        let third = queueEpisode(named: "Third Horizon", in: queue)
+        reveal(second, in: queue)
+        second.swipeRight()
+        let played = app.buttons["queue.markPlayed"]
+        XCTAssertTrue(played.waitForExistence(timeout: 5))
+        played.tap()
+        XCTAssertTrue(second.waitForNonExistence(timeout: 5))
+
+        reveal(third, in: queue)
+        third.swipeLeft()
+        let remove = app.buttons["queue.remove"]
+        XCTAssertTrue(remove.waitForExistence(timeout: 5))
+        remove.tap()
+        XCTAssertTrue(third.waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testUpNextShowsOnlyUpcomingEpisodesAndSupportsEditing() {
+        launch(scenario: "populated")
+
+        tab("Up Next").tap()
+        let queue = app.descendants(matching: .any)["queue.list"]
+        XCTAssertTrue(queue.waitForExistence(timeout: 5))
+        XCTAssertTrue(queueEpisode(named: "Second Bearings", in: queue).waitForExistence(timeout: 5))
+        XCTAssertTrue(queueEpisode(named: "Third Horizon", in: queue).waitForExistence(timeout: 5))
+        XCTAssertTrue(queueEpisode(named: "First Coordinates", in: queue).waitForNonExistence(timeout: 5))
+
+        let reorder = app.buttons["queue.reorder"]
+        XCTAssertTrue(reorder.waitForExistence(timeout: 5))
+        reorder.tap()
+        XCTAssertTrue(app.buttons["queue.edit.cancel"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["queue.edit.done"].waitForExistence(timeout: 5))
+        app.buttons["queue.edit.cancel"].tap()
+    }
+
+    @MainActor
+    func testClearQueueRequiresConfirmationAndKeepsCurrentPlaybackInDock() {
+        launch(scenario: "populated")
+
+        tab("Up Next").tap()
+        let queue = app.descendants(matching: .any)["queue.list"]
+        XCTAssertTrue(queue.waitForExistence(timeout: 5))
+        let more = app.buttons["queue.more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        more.tap()
+
+        let clear = app.buttons["queue.clear"]
+        XCTAssertTrue(clear.waitForExistence(timeout: 5))
+        clear.tap()
+        let confirm = app.buttons["queue.clear.confirm"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
+
+        XCTAssertTrue(app.buttons["player.mini"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["player.mini"].label.contains("First Coordinates"))
+        XCTAssertTrue(queueEpisode(named: "First Coordinates", in: queue).waitForNonExistence(timeout: 5))
+        XCTAssertTrue(queueEpisode(named: "Second Bearings", in: queue).waitForNonExistence(timeout: 5))
+        XCTAssertTrue(queueEpisode(named: "Third Horizon", in: queue).waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor
+    private func openPlayer() -> XCUIElement {
         let miniPlayer = app.buttons["player.mini"]
         XCTAssertTrue(miniPlayer.waitForExistence(timeout: 5))
         miniPlayer.tap()
 
         let player = app.descendants(matching: .any)["player.nowPlaying"]
         XCTAssertTrue(player.waitForExistence(timeout: 5))
-        let playerQueue = app.buttons["player.queue"]
-        reveal(playerQueue, in: player)
-        playerQueue.tap()
-
-        let queue = app.descendants(matching: .any)["queue.list"]
-        XCTAssertTrue(queue.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.navigationBars["Up Next"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["2 episodes queued"].waitForExistence(timeout: 5))
-        XCTAssertTrue(episode(named: "First Coordinates").exists)
-        XCTAssertTrue(episode(named: "Second Bearings").exists)
-        let third = episode(named: "Third Horizon")
-        reveal(third, in: queue)
-
-        let close = app.buttons["queue.close"]
-        XCTAssertTrue(close.waitForExistence(timeout: 5))
-        close.tap()
-        XCTAssertTrue(queue.waitForNonExistence(timeout: 5))
-        dismiss(player)
-
-        tab("Up Next").tap()
-        XCTAssertTrue(queue.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.navigationBars["Up Next"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["2 episodes queued"].exists)
-        XCTAssertTrue(episode(named: "First Coordinates").exists)
-        XCTAssertTrue(episode(named: "Second Bearings").exists)
-        reveal(third, in: queue)
+        return player
     }
 
     @MainActor
-    func testClearQueueRequiresConfirmationAndKeepsCurrentEpisode() {
-        launch(scenario: "populated")
-
-        tab("Up Next").tap()
-        let queue = app.descendants(matching: .any)["queue.list"]
-        XCTAssertTrue(queue.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["2 episodes queued"].waitForExistence(timeout: 5))
-        let clear = app.buttons["queue.clear"]
-        XCTAssertTrue(clear.waitForExistence(timeout: 5))
-        clear.tap()
-
-        let confirm = app.buttons.matching(identifier: "queue.clear.confirm").firstMatch
-        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
-        confirm.tap()
-
-        XCTAssertTrue(app.staticTexts["0 episodes queued"].waitForExistence(timeout: 5))
-        XCTAssertTrue(episode(named: "First Coordinates").waitForExistence(timeout: 5))
-        XCTAssertFalse(episode(named: "Second Bearings").exists)
-        XCTAssertFalse(episode(named: "Third Horizon").exists)
-    }
-
-    @MainActor
-    private func episode(named title: String) -> XCUIElement {
-        app.descendants(matching: .any)
+    private func queueEpisode(named title: String, in queue: XCUIElement) -> XCUIElement {
+        queue.descendants(matching: .any)
             .matching(NSPredicate(format: "label BEGINSWITH %@", title))
             .firstMatch
     }
@@ -78,20 +133,5 @@ final class QueueUITests: PodKnotUITestCase {
             scrollable.swipeUp()
         }
         XCTAssertTrue(control.isHittable)
-    }
-
-    @MainActor
-    private func dismiss(_ player: XCUIElement) {
-        let minimize = app.buttons["Minimize player"]
-        XCTAssertTrue(minimize.waitForExistence(timeout: 5))
-        for _ in 0 ..< 3 {
-            if minimize.isHittable {
-                break
-            }
-            player.swipeDown()
-        }
-        XCTAssertTrue(minimize.isHittable)
-        minimize.tap()
-        XCTAssertTrue(player.waitForNonExistence(timeout: 5))
     }
 }

@@ -12,6 +12,8 @@ struct SettingsView: View {
     private let rates = [0.5, 1.0, 1.25, 1.5, 2.0]
 
     @AppStorage(AppTheme.storageKey) private var themeRawValue = AppTheme.petrol.rawValue
+    @AppStorage(DurationDisplayStyle.storageKey)
+    private var durationDisplayStyleRawValue = DurationDisplayStyle.minutes.rawValue
 
     var body: some View {
         Form {
@@ -36,6 +38,41 @@ struct SettingsView: View {
                     }
                 }
                 .accessibilityIdentifier("settings.theme.link")
+
+                Picker("Durations Over 1 Hour", selection: $durationDisplayStyleRawValue) {
+                    ForEach(DurationDisplayStyle.allCases) { style in
+                        Text(style.label).tag(style.rawValue)
+                    }
+                }
+                .accessibilityIdentifier("settings.durationFormat")
+            }
+
+            Section("SYNC & STORAGE") {
+                HStack {
+                    VStack(alignment: .leading) {
+                        Text("On this iPhone")
+                        Text("Primary")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+                .accessibilityIdentifier("settings.sync.local")
+
+                NavigationLink {
+                    GPodderSettingsView()
+                } label: {
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text("gPodder Sync Server")
+                            Text(gPodderServerStatus)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                    }
+                }
+                .accessibilityIdentifier("settings.sync.gpodder")
             }
 
             Section("Downloads") {
@@ -60,11 +97,27 @@ struct SettingsView: View {
         .navigationTitle("Settings")
     }
 
+    @Environment(GPodderSyncService.self) private var gPodderSync
+
     private var rate: Binding<Double> {
         Binding(
             get: { player.playback.rate },
             set: { player.setRate($0) }
         )
+    }
+
+    private var gPodderServerStatus: String {
+        if gPodderSync.isConnecting {
+            return "Connecting…"
+        }
+        guard gPodderSync.isConnected else { return "Not connected" }
+        if gPodderSync.isSyncing {
+            return "Syncing…"
+        }
+        if let message = gPodderSync.errorMessage {
+            return "Sync failed: \(message)"
+        }
+        return gPodderSync.configuration?.serverURL.host ?? "Not connected"
     }
 
     private func rateLabel(_ value: Double) -> String {

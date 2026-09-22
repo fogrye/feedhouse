@@ -25,10 +25,17 @@ struct AppShell: View {
     @State private var playerPresentation = PlayerMorphPresentationState()
     @State private var isPlaybackDockCompact = false
     var body: some View {
+        let dockHeight = PlaybackDock.contentHeight(
+            isCompact: isPlaybackDockCompact,
+            hasPlayer: player.prepared != nil
+        )
+
         ZStack {
             selectedTabContent
+                .contentMargins(.bottom, dockHeight, for: .scrollContent)
+                .contentMargins(.bottom, dockHeight, for: .scrollIndicators)
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+        .overlay(alignment: .bottom) {
             PlaybackDock(
                 player: player,
                 theme: theme,
@@ -55,7 +62,8 @@ struct AppShell: View {
                     .environment(player)
                     .environment(libraryStore)
                     .environment(artworkStore)
-                    .tint(theme.primary)
+                    .tint(AppTheme.petrol.primary)
+                    .environment(\.colorScheme, .light)
                 }
             }
         }

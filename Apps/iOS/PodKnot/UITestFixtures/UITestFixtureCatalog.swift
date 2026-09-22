@@ -2,6 +2,7 @@
 import Foundation
 import PodKnotCore
 
+// swiftlint:disable file_length
 // swiftlint:disable:next type_body_length
 enum UITestFixtureCatalog {
     enum Scenario: String {
@@ -40,20 +41,120 @@ enum UITestFixtureCatalog {
         ProcessInfo.processInfo.arguments.contains("--podknot-many-episodes")
     }
 
-    static let playerChapters: [Chapter] = [
-        Chapter(title: "Opening map", startTime: 0),
-        Chapter(title: "Designing for focus", startTime: 330),
-        Chapter(title: "Forest signals", startTime: 650),
-        Chapter(title: "Quiet infrastructure", startTime: 980),
-        Chapter(title: "Returning home", startTime: 1310),
-        Chapter(title: "Closing notes", startTime: 1640)
-    ]
+    static var usesConnectedGPodderFixture: Bool {
+        ProcessInfo.processInfo.arguments.contains("--podknot-gpodder-connected")
+    }
+
+    private static var requestServerURL: URL? {
+        ProcessInfo.processInfo.environment["PODKNOT_GPO_SERVER_URL"].flatMap(URL.init(string:))
+    }
+
+    @MainActor
+    static func makeGPodderSyncService(
+        for scenario: Scenario,
+        libraryStore: LibraryStore
+    ) throws -> GPodderSyncService {
+        let defaultsSuiteName = "xyz.kuvshynov.PodKnot.UITests.\(scenario.rawValue).gpodder"
+        let secretSuiteName = "\(defaultsSuiteName).secrets"
+        let defaults = UserDefaults(suiteName: defaultsSuiteName)
+        let secrets = FixtureGPodderSecrets(suiteName: secretSuiteName)
+        let directory = try fixtureDirectory(for: scenario).appendingPathComponent("GPodder", isDirectory: true)
+        if resetsState {
+            defaults?.removePersistentDomain(forName: defaultsSuiteName)
+            secrets.reset()
+            if FileManager.default.fileExists(atPath: directory.path) {
+                try FileManager.default.removeItem(at: directory)
+            }
+        }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        defaults?.set("podknot-ui-test-device", forKey: "gpodder.deviceID")
+        if let requestServerURL {
+            defaults?.set(requestServerURL.absoluteString, forKey: "gpodder.serverURL")
+            defaults?.set("ui-request-user", forKey: "gpodder.username")
+        }
+        if requestServerURL != nil || usesConnectedGPodderFixture {
+            try secrets.setIfMissing("ui-request-password", for: "password")
+        }
+        let stateStore = GPodderStateStore(
+            defaultsSuiteName: defaultsSuiteName,
+            secrets: secrets,
+            directory: directory
+        )
+        if requestServerURL != nil {
+            return GPodderSyncService(libraryStore: libraryStore, stateStore: stateStore)
+        }
+        guard usesConnectedGPodderFixture else {
+            return GPodderSyncService(libraryStore: libraryStore, stateStore: stateStore)
+        }
+        return GPodderSyncService(
+            fixtureConfiguration: GPodderConfiguration(
+                serverURL: URL(string: "https://podcasts.example.net")!,
+                username: "yurii",
+                deviceID: "podknot-ui-test-device"
+            ),
+            lastSuccessfulSync: Date(timeIntervalSince1970: 1_789_992_000),
+            libraryStore: libraryStore,
+            stateStore: stateStore
+        )
+    }
+
+    private final class FixtureGPodderSecrets: GPodderSecretStoring, @unchecked Sendable {
+        private let suiteName: String
+        private let defaults: UserDefaults
+
+        init(suiteName: String) {
+            self.suiteName = suiteName
+            defaults = UserDefaults(suiteName: suiteName)!
+        }
+
+        func value(for key: String) throws -> String? {
+            defaults.string(forKey: key)
+        }
+
+        func set(_ value: String, for key: String) throws {
+            defaults.set(value, forKey: key)
+        }
+
+        func removeValue(for key: String) throws {
+            defaults.removeObject(forKey: key)
+        }
+
+        func reset() {
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+
+        func setIfMissing(_ value: String, for key: String) throws {
+            if try self.value(for: key) == nil {
+                try set(value, for: key)
+            }
+        }
+    }
+
+    static var playerChapters: [Chapter] {
+        let longTimes = ProcessInfo.processInfo.arguments.contains("--podknot-long-chapter-times")
+        return [
+            Chapter(title: "Opening map", startTime: 0),
+            Chapter(title: "Designing for focus", startTime: 330),
+            Chapter(title: "Forest signals", startTime: 650),
+            Chapter(title: "Quiet infrastructure", startTime: 980),
+            Chapter(title: "Returning home", startTime: longTimes ? 4_271 : 1_310),
+            Chapter(title: "Closing notes", startTime: longTimes ? 36_660 : 1_640)
+        ]
+    }
 
     @MainActor
     static func makeLibraryStore(for scenario: Scenario) throws -> LibraryStore {
         let directory = try fixtureDirectory(for: scenario)
         if resetsState {
             UserDefaults.standard.removeObject(forKey: "podknot.theme")
+            UserDefaults.standard.removeObject(forKey: DurationDisplayStyle.storageKey)
+            if ProcessInfo.processInfo.arguments.contains("--podknot-hours-duration") {
+                UserDefaults.standard.set(
+                    DurationDisplayStyle.hoursMinutesSeconds.rawValue,
+                    forKey: DurationDisplayStyle.storageKey
+                )
+            }
         }
         if resetsState, FileManager.default.fileExists(atPath: directory.path) {
             try FileManager.default.removeItem(at: directory)
@@ -160,9 +261,9 @@ enum UITestFixtureCatalog {
         switch scenario {
         case .populated, .playerPaused, .playerChapters, .offlineDownloaded:
             engine.emitPrepared(duration: 1979)
-            engine.emitTime(
-                scenario == .playerPaused || scenario == .playerChapters || scenario == .offlineDownloaded ? 768 : 0
-            )
+            let defaultPosition = scenario == .playerPaused || scenario == .playerChapters ||
+                scenario == .offlineDownloaded ? 768.0 : 0
+            engine.emitTime(engine.currentPosition() ?? defaultPosition)
             engine.emitTransport(isPlaying: false)
         case .buffering:
             engine.emitPrepared(duration: 1979)
@@ -179,6 +280,10 @@ enum UITestFixtureCatalog {
         case .emptyLibrary, .directorySearch, .searchNoResults, .directoryFailure, .rssFailure, .alreadyFollowing,
                 .downloadFailure, .storageFull, .offlineUnavailable:
             break
+        }
+        if let rawPosition = ProcessInfo.processInfo.environment["PODKNOT_UI_BACKGROUND_POSITION"],
+           let position = TimeInterval(rawPosition) {
+            engine.setCurrentPositionForTesting(position)
         }
     }
 

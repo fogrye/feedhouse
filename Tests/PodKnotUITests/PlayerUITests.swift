@@ -106,6 +106,50 @@ final class PlayerUITests: PodKnotUITestCase {
     }
 
     @MainActor
+    func testPlayerMoreActionsMarkStateAndNavigate() {
+        launch(scenario: "playerPaused")
+
+        let player = openPlayer()
+        let more = app.buttons["player.more"]
+        reveal(more, in: player)
+        more.tap()
+
+        let markPlayed = app.buttons["player.markPlayed"]
+        XCTAssertTrue(markPlayed.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["player.episodeInfo"].exists)
+        XCTAssertTrue(app.buttons["player.viewPodcast"].exists)
+        XCTAssertFalse(app.buttons["Clear Up Next"].exists)
+        markPlayed.tap()
+
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        more.tap()
+        let markUnplayed = app.buttons["player.markUnplayed"]
+        XCTAssertTrue(markUnplayed.waitForExistence(timeout: 5))
+        markUnplayed.tap()
+
+        more.tap()
+        XCTAssertTrue(markPlayed.waitForExistence(timeout: 5))
+
+        launch(scenario: "playerPaused")
+        let infoPlayer = openPlayer()
+        let infoMore = app.buttons["player.more"]
+        reveal(infoMore, in: infoPlayer)
+        infoMore.tap()
+        app.buttons["player.episodeInfo"].tap()
+        XCTAssertTrue(app.navigationBars["Episode Info"].waitForExistence(timeout: 5))
+
+        launch(scenario: "playerPaused")
+        let podcastPlayer = openPlayer()
+        let podcastMore = app.buttons["player.more"]
+        reveal(podcastMore, in: podcastPlayer)
+        podcastMore.tap()
+        app.buttons["player.viewPodcast"].tap()
+        let podcastTitle = app.staticTexts["podcast.detail.title"]
+        XCTAssertTrue(podcastTitle.waitForExistence(timeout: 5))
+        XCTAssertEqual(podcastTitle.label, "Atlas Signals")
+    }
+
+    @MainActor
     func testChapterSeekbarDisplaysActiveChapterAndSeeks() {
         launch(scenario: "playerChapters")
 

@@ -1,0 +1,32 @@
+import UIKit
+import XCTest
+@testable import PodKnot
+
+final class PlayerAmbientTests: XCTestCase {
+    func testAmbientColorsStayPastelAndUseAnAnalogousSecondHue() {
+        let warm = ArtworkColor(red: 1, green: 0.45, blue: 0.15)
+        let warmSecondary = warm.ambientSecondary
+        XCTAssertGreaterThan(warmSecondary.blue, warmSecondary.green)
+
+        let cool = ArtworkColor(red: 0.15, green: 0.75, blue: 0.65)
+        let coolSecondary = cool.ambientSecondary
+        XCTAssertGreaterThan(coolSecondary.blue, coolSecondary.red)
+
+        let pastel = warm.mixed(withWhite: 0.8)
+        XCTAssertGreaterThan(pastel.green, warm.green)
+        XCTAssertGreaterThan(pastel.blue, warm.blue)
+    }
+
+    func testPalettePrefersAColorfulArtworkAccentOverDarkBackground() {
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).image { context in
+            UIColor(red: 0.02, green: 0.12, blue: 0.25, alpha: 1).setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+            UIColor(red: 1, green: 0.45, blue: 0.2, alpha: 1).setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
+        }
+
+        let accent = ArtworkStore.palette(for: image).background
+        XCTAssertGreaterThan(accent.red, accent.blue)
+        XCTAssertGreaterThan(accent.green, accent.blue)
+    }
+}

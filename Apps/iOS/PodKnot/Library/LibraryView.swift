@@ -10,9 +10,11 @@ struct LibraryView: View {
     }
 
     @Environment(LibraryStore.self) private var libraryStore
+    @Environment(PlayerProxy.self) private var player
 
     @State private var searchText = ""
     @State private var presentingAddPodcast = false
+    @State private var unfollowFailed = false
 
     private var podcasts: [StoredPodcast] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -48,6 +50,37 @@ struct LibraryView: View {
                             artworkURL: podcast.artworkURL
                         )
                     }
+                    .contextMenu {
+                        let episode = latestEpisode(for: podcast)
+
+                        Button {
+                            if let episode {
+                                player.playEpisode(episode.id)
+                            }
+                        } label: {
+                            Label("Play Latest", systemImage: "play.fill")
+                        }
+                        .disabled(episode == nil)
+                        .accessibilityIdentifier("library.podcast.playLatest")
+
+                        Button {
+                            if let episode {
+                                player.playNext(episode.id)
+                            }
+                        } label: {
+                            Label("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward")
+                        }
+                        .disabled(episode == nil)
+                        .accessibilityIdentifier("library.podcast.playNext")
+
+                        Divider()
+
+                        Button("Unfollow", systemImage: "minus.circle", role: .destructive) {
+                            unfollow(podcast)
+                        }
+                        .tint(.red)
+                        .accessibilityIdentifier("library.podcast.unfollow")
+                    }
                     .listRowInsets(.init(top: 0, leading: 20, bottom: 0, trailing: 20))
                     .accessibilityLabel([podcast.title, podcast.author].compactMap { $0 }.joined(separator: ", "))
                 }
@@ -80,8 +113,31 @@ struct LibraryView: View {
         .sheet(isPresented: $presentingAddPodcast) {
             AddPodcastSheet()
         }
+        .alert("Couldn’t Unfollow Podcast", isPresented: $unfollowFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Try again.")
+        }
         .navigationDestination(for: FeedID.self) { feedID in
             PodcastDetailView(feedID: feedID, onPlaybackDockScroll: onPlaybackDockScroll)
+        }
+    }
+
+    private func latestEpisode(for podcast: StoredPodcast) -> StoredEpisode? {
+        libraryStore.snapshot.episodes
+            .filter { $0.id.feedID == podcast.feedID }
+            .sorted {
+                ($0.publicationDate ?? .distantPast, $0.id.guid)
+                    > ($1.publicationDate ?? .distantPast, $1.id.guid)
+            }
+            .first
+    }
+
+    private func unfollow(_ podcast: StoredPodcast) {
+        do {
+            try libraryStore.unfollow(feedID: podcast.feedID)
+        } catch {
+            unfollowFailed = true
         }
     }
 }

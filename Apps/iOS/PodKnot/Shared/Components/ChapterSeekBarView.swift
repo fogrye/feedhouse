@@ -15,6 +15,7 @@ final class ChapterSeekBarView: UISlider {
     private static let segmentGap: CGFloat = 2
     private static let thumbDiameter: CGFloat = 22
     private static let accessibilityStep: TimeInterval = 15
+    nonisolated static let minimumChapterSegmentFraction: TimeInterval = 1 / 30
 
     private var duration: TimeInterval?
     private var chapters: [Chapter] = []
@@ -123,7 +124,8 @@ final class ChapterSeekBarView: UISlider {
     }
 
     private var usesChapters: Bool {
-        chapters.count > 1
+        guard let duration else { return false }
+        return Self.visualChapterStarts(chapters: chapters, duration: duration).count > 1
     }
 
     private var trackFrame: CGRect {
@@ -135,16 +137,40 @@ final class ChapterSeekBarView: UISlider {
         )
     }
 
-    private func chapterSegments(in track: CGRect) -> [Segment] {
-        guard let duration, duration > 0, chapters.count > 1 else { return [] }
+    nonisolated static func visualChapterStarts(
+        chapters: [Chapter],
+        duration: TimeInterval,
+        minimumFraction: TimeInterval = minimumChapterSegmentFraction
+    ) -> [TimeInterval] {
+        guard duration.isFinite, duration > 0 else { return [] }
+        let minimumDuration = duration * max(0, minimumFraction)
+        let candidates = chapters.map(\.startTime)
+            .filter { $0.isFinite && $0 > 0 && $0 < duration }
+            .sorted()
+        return candidates.reduce(into: [0]) { starts, candidate in
+            let previous = starts.last ?? 0
+            guard candidate > previous,
+                  candidate - previous >= minimumDuration,
+                  duration - candidate >= minimumDuration
+            else {
+                return
+            }
+            starts.append(candidate)
+        }
+    }
 
-        let gapWidth = Self.segmentGap * CGFloat(chapters.count - 1)
+    private func chapterSegments(in track: CGRect) -> [Segment] {
+        guard let duration else { return [] }
+        let starts = Self.visualChapterStarts(chapters: chapters, duration: duration)
+        guard starts.count > 1 else { return [] }
+
+        let gapWidth = Self.segmentGap * CGFloat(starts.count - 1)
         let availableWidth = max(0, track.width - gapWidth)
         var x = track.minX
 
-        return chapters.indices.map { index in
-            let start = chapters[index].startTime
-            let end = index + 1 < chapters.count ? chapters[index + 1].startTime : duration
+        return starts.indices.map { index in
+            let start = starts[index]
+            let end = index + 1 < starts.count ? starts[index + 1] : duration
             let width = availableWidth * CGFloat((end - start) / duration)
             defer { x += width + Self.segmentGap }
             return Segment(start: start, end: end, frame: CGRect(x: x, y: track.minY, width: width, height: track.height))
@@ -337,10 +363,45 @@ final class ChapterSeekBarView: UISlider {
     }
 }
 
+enum DurationDisplayStyle: String, CaseIterable, Identifiable {
+    static let storageKey = "podknot.durationDisplayStyle"
+
+    case minutes
+    case hoursMinutesSeconds
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .minutes:
+            "Minutes (100:00)"
+        case .hoursMinutesSeconds:
+            "Hours (1:40:00)"
+        }
+    }
+
+    static var current: DurationDisplayStyle {
+        UserDefaults.standard.string(forKey: storageKey)
+            .flatMap(DurationDisplayStyle.init(rawValue:)) ?? .minutes
+    }
+}
+
 enum PlaybackProgressFormat {
     static func time(_ interval: TimeInterval) -> String {
+        time(interval, style: .current)
+    }
+
+    static func time(_ interval: TimeInterval, style: DurationDisplayStyle) -> String {
         guard interval.isFinite else { return "—" }
         let seconds = max(0, Int(interval.rounded(.down)))
+        if style == .hoursMinutesSeconds, seconds >= 3_600 {
+            return String(
+                format: "%d:%02d:%02d",
+                seconds / 3_600,
+                (seconds % 3_600) / 60,
+                seconds % 60
+            )
+        }
         return String(format: "%d:%02d", seconds / 60, seconds % 60)
     }
 }

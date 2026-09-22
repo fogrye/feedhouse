@@ -162,17 +162,19 @@ public enum FeedURLNormalizer {
     public static func normalize(_ url: URL?) -> URL? {
         guard let url,
               var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              components.scheme?.lowercased() == "https",
+              let scheme = components.scheme?.lowercased(),
+              ["http", "https"].contains(scheme),
               let host = components.host,
               !host.isEmpty
         else {
             return nil
         }
 
-        components.scheme = "https"
+        components.scheme = scheme
         components.host = host.lowercased()
         components.fragment = nil
-        if components.port == 443 {
+        if (scheme == "http" && components.port == 80)
+            || (scheme == "https" && components.port == 443) {
             components.port = nil
         }
         return components.url

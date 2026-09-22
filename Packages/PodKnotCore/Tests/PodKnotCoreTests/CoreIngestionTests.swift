@@ -83,6 +83,38 @@ final class CoreIngestionTests: XCTestCase {
         ])
     }
 
+    func testParserExtractsVergeStyleTimestampChaptersFromHTMLNotes() {
+        let result = RSSFeedParser().parse(
+            Data(feedWithHTMLTimestampChapters.utf8),
+            requestedURL: URL(string: "https://feeds.megaphone.fm/vergecast")!
+        )
+
+        guard case .success(let podcast) = result,
+              let episode = podcast.episodes.first
+        else {
+            return XCTFail("Expected timestamp chapters to not invalidate the podcast")
+        }
+        XCTAssertEqual(episode.chapters, [
+            Chapter(title: "Welcome & headlines", startTime: 0),
+            Chapter(title: "Version History", startTime: 30),
+            Chapter(title: "The final segment", startTime: 3_723)
+        ])
+    }
+
+    func testParserPrefersExplicitChaptersOverHTMLTimestamps() {
+        let result = RSSFeedParser().parse(
+            Data(feedWithExplicitAndHTMLChapters.utf8),
+            requestedURL: URL(string: "https://example.com/feed.xml")!
+        )
+
+        guard case .success(let podcast) = result,
+              let episode = podcast.episodes.first
+        else {
+            return XCTFail("Expected explicit chapters to not invalidate the podcast")
+        }
+        XCTAssertEqual(episode.chapters, [Chapter(title: "Authoritative", startTime: 15)])
+    }
+
     func testParserKeepsMissingArtworkAbsent() {
         let result = RSSFeedParser().parse(
             Data(feedWithoutArtwork.utf8),
@@ -126,12 +158,16 @@ final class CoreIngestionTests: XCTestCase {
         XCTAssertEqual(episode.id(for: feedID), EpisodeID(feedID: feedID, guid: "https://example.com/three.mp3"))
     }
 
-    func testHTTPSNormalizerRejectsHTTPAndCanonicalizesHTTPS() {
-        XCTAssertNil(FeedURLNormalizer.normalize("http://example.com/feed.xml"))
+    func testHTTPAndHTTPSNormalizerCanonicalizesWebFeedURLs() {
+        XCTAssertEqual(
+            FeedURLNormalizer.normalize("http://EXAMPLE.com:80/feed.xml#fragment"),
+            URL(string: "http://example.com/feed.xml")
+        )
         XCTAssertEqual(
             FeedURLNormalizer.normalize(" Example.COM/feed.xml#fragment "),
             URL(string: "https://example.com/feed.xml")
         )
+        XCTAssertNil(FeedURLNormalizer.normalize("ftp://example.com/feed.xml"))
     }
 
     func testDirectoryRequestAndMapping() async throws {
@@ -162,11 +198,27 @@ final class CoreIngestionTests: XCTestCase {
         await StubURLProtocol.remove(token: route.token)
     }
 
+    func testDirectoryKeepsHTTPFeedResult() async throws {
+        let route = try await makeSession { _ in
+            .response(200, #"{"results":[{"collectionName":"HTTP Podcast","feedUrl":"http://feeds.example.com/rss"}]}"#)
+        }
+
+        let outcome = try await PodcastDirectoryClient(session: route.session).search(query: "http podcast")
+
+        XCTAssertEqual(outcome, .success([
+            DirectoryPodcast(
+                title: "HTTP Podcast",
+                feedURL: URL(string: "http://feeds.example.com/rss")!
+            )
+        ]))
+        await StubURLProtocol.remove(token: route.token)
+    }
+
     func testDirectoryOutcomesRemainDistinct() async throws {
         let route = try await makeSession { request in
             switch URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!.queryItems!.first(where: { $0.name == "term" })!.value! {
             case "empty": return .response(200, "{\"results\":[]}")
-            case "unusable": return .response(200, #"{"results":[{"collectionName":"Missing Feed"},{"collectionName":"HTTP Feed","feedUrl":"http://example.com/feed.xml"}]}"#)
+            case "unusable": return .response(200, #"{"results":[{"collectionName":"Missing Feed"}]}"#)
             case "http": return .response(503, "")
             case "decode": return .response(200, "not json")
             default: return .failure(URLError(.notConnectedToInternet))
@@ -506,4 +558,12 @@ private let missingGUIDFeed = """
 
 private let feedWithInlineChapters = """
 <rss version="2.0" xmlns:psc="https://podlove.org/simple-chapters"><channel><title>Show</title><item><title>Episode</title><guid>one</guid><enclosure url="https://example.com/one.mp3"/><psc:chapters><psc:chapter start="01:02.5" title="Middle"/><psc:chapter start="0" title="Opening"/><psc:chapter start="01:02.5" title="Duplicate"/><psc:chapter start="01:02:03.25" title="Later"/><psc:chapter start="no" title="Invalid"/><psc:chapter start="-1" title="Negative"/><psc:chapter start="NaN" title="Nonfinite"/><psc:chapter start="30" title="  "/></psc:chapters></item></channel></rss>
+"""
+
+private let feedWithHTMLTimestampChapters = """
+<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>The Vergecast</title><item><title>Episode</title><guid>one</guid><enclosure url="https://example.com/one.mp3"/><content:encoded><![CDATA[<p>News and links.</p><p>0:00 Welcome &amp; headlines<br>00:30 Version History<br />1:02:03 The final segment</p>]]></content:encoded></item></channel></rss>
+"""
+
+private let feedWithExplicitAndHTMLChapters = """
+<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:psc="https://podlove.org/simple-chapters"><channel><title>Show</title><item><title>Episode</title><guid>one</guid><enclosure url="https://example.com/one.mp3"/><content:encoded><![CDATA[0:00 Fallback<br>1:00 Ignored]]></content:encoded><psc:chapters><psc:chapter start="15" title="Authoritative"/></psc:chapters></item></channel></rss>
 """

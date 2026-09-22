@@ -33,7 +33,6 @@ final class LibraryStoreIntegrationTests: XCTestCase {
         XCTAssertEqual(reloaded.snapshot, expected)
     }
 
-
     @MainActor
     func testCreatesParentDirectoryForNestedPersistentStore() throws {
         let nestedStoreURL = directory
@@ -75,13 +74,50 @@ final class LibraryStoreIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testRefreshUpdatesExistingEpisodeChaptersWithoutLosingPlaybackState() async throws {
+        let store = try LibraryStore(storeURL: storeURL)
+        guard case let .followed(feedID) = try store.follow(podcast) else {
+            return XCTFail("Expected a new follow")
+        }
+        let episodeID = EpisodeID(feedID: feedID, guid: "one")
+        try store.setPlayback(current: episodeID, position: 42)
+        let refreshed = Podcast(
+            requestedURL: podcast.requestedURL,
+            effectiveURL: podcast.effectiveURL,
+            title: podcast.title,
+            episodes: [
+                Episode(
+                    guid: "one",
+                    title: "One",
+                    enclosureURL: URL(string: "https://example.com/one.mp3")!,
+                    duration: 60,
+                    chapters: [Chapter(title: "Opening", startTime: 0)]
+                )
+            ]
+        )
+
+        await store.refreshFollowedPodcasts { url in
+            XCTAssertEqual(url, self.podcast.requestedURL)
+            return refreshed
+        }
+
+        XCTAssertEqual(store.episode(id: episodeID)?.chapters, refreshed.episodes[0].chapters)
+        XCTAssertEqual(store.episode(id: episodeID)?.progress, 42)
+        XCTAssertEqual(store.snapshot.current, episodeID)
+        XCTAssertEqual(store.snapshot.position, 42)
+    }
+
+    @MainActor
     func testUnfollowPersistsAndRefollowReusesFeedIDAndRetainedState() throws {
         let store = try LibraryStore(storeURL: storeURL)
         guard case let .followed(feedID) = try store.follow(podcast) else { return XCTFail("Expected a new follow") }
         let first = EpisodeID(feedID: feedID, guid: "one")
         let second = EpisodeID(feedID: feedID, guid: "two")
         let localFile = directory.appendingPathComponent("downloads/one.mp3")
-        try FileManager.default.createDirectory(at: localFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: localFile.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
         try Data("audio".utf8).write(to: localFile)
 
         try store.setPlayback(current: first, position: 42)
@@ -91,13 +127,7 @@ final class LibraryStoreIntegrationTests: XCTestCase {
 
         let unfollowed = try LibraryStore(storeURL: storeURL)
         XCTAssertTrue(unfollowed.snapshot.podcasts.isEmpty)
-        XCTAssertEqual(unfollowed.snapshot.episodes.map(\.id), [first, second])
-        XCTAssertEqual(unfollowed.snapshot.current, first)
-        XCTAssertEqual(unfollowed.snapshot.position, 42)
-        XCTAssertEqual(unfollowed.snapshot.queue, [second])
-        XCTAssertEqual(unfollowed.episode(id: first)?.progress, 42)
-        XCTAssertEqual(unfollowed.snapshot.downloads[first], DownloadMetadata(relativePath: "downloads/one.mp3", byteCount: 5))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: localFile.path))
+        assertRetainedState(unfollowed, first: first, second: second, localFile: localFile)
 
         let requestedAlias = Podcast(
             requestedURL: podcast.requestedURL,
@@ -118,12 +148,25 @@ final class LibraryStoreIntegrationTests: XCTestCase {
 
         let reloaded = try LibraryStore(storeURL: storeURL)
         XCTAssertEqual(reloaded.snapshot.podcasts.map(\.feedID), [feedID])
-        XCTAssertEqual(reloaded.snapshot.episodes.map(\.id), [first, second])
-        XCTAssertEqual(reloaded.snapshot.current, first)
-        XCTAssertEqual(reloaded.snapshot.position, 42)
-        XCTAssertEqual(reloaded.snapshot.queue, [second])
-        XCTAssertEqual(reloaded.episode(id: first)?.progress, 42)
-        XCTAssertEqual(reloaded.snapshot.downloads[first], DownloadMetadata(relativePath: "downloads/one.mp3", byteCount: 5))
+        assertRetainedState(reloaded, first: first, second: second, localFile: localFile)
+    }
+
+    @MainActor
+    private func assertRetainedState(
+        _ store: LibraryStore,
+        first: EpisodeID,
+        second: EpisodeID,
+        localFile: URL
+    ) {
+        XCTAssertEqual(store.snapshot.episodes.map(\.id), [first, second])
+        XCTAssertEqual(store.snapshot.current, first)
+        XCTAssertEqual(store.snapshot.position, 42)
+        XCTAssertEqual(store.snapshot.queue, [second])
+        XCTAssertEqual(store.episode(id: first)?.progress, 42)
+        XCTAssertEqual(
+            store.snapshot.downloads[first],
+            DownloadMetadata(relativePath: "downloads/one.mp3", byteCount: 5)
+        )
         XCTAssertTrue(FileManager.default.fileExists(atPath: localFile.path))
     }
 
@@ -137,8 +180,18 @@ final class LibraryStoreIntegrationTests: XCTestCase {
             effectiveURL: URL(string: "https://example.com/redirect.xml")!,
             title: "Example",
             episodes: [
-                Episode(guid: "one", title: "One", enclosureURL: URL(string: "https://example.com/one.mp3")!, duration: 60),
-                Episode(guid: "two", title: "Two", enclosureURL: URL(string: "https://example.com/two.mp3")!, duration: 60),
+                Episode(
+                    guid: "one",
+                    title: "One",
+                    enclosureURL: URL(string: "https://example.com/one.mp3")!,
+                    duration: 60
+                ),
+                Episode(
+                    guid: "two",
+                    title: "Two",
+                    enclosureURL: URL(string: "https://example.com/two.mp3")!,
+                    duration: 60
+                )
             ]
         )
     }

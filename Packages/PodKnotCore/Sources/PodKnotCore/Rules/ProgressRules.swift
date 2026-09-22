@@ -23,7 +23,8 @@ public enum ProgressRules {
     }
 
     public static func restoredPosition(_ position: TimeInterval, duration: TimeInterval?) -> TimeInterval {
-        clampedPosition(position, duration: duration)
+        let position = clampedPosition(position, duration: duration)
+        return isComplete(position: position, duration: duration) ? 0 : position
     }
 
     public static func isComplete(position: TimeInterval, duration: TimeInterval?) -> Bool {

@@ -80,6 +80,13 @@ struct PlaybackDock: View {
     let isCompact: Bool
     let onOpen: (PlayerRenderSnapshot) -> Void
 
+    static func contentHeight(isCompact: Bool, hasPlayer: Bool) -> CGFloat {
+        if isCompact, hasPlayer {
+            return 56
+        }
+        return 68 + (hasPlayer ? MiniPlayerChromeMetrics.height : 0)
+    }
+
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var colorScheme
     @State private var draggedTabX: CGFloat?
@@ -182,6 +189,10 @@ struct PlaybackDock: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
             }
+            .frame(
+                maxHeight: .infinity,
+                alignment: player.prepared == nil ? .center : .top
+            )
             .contentShape(Rectangle())
             .highPriorityGesture(
                 DragGesture(minimumDistance: 8)

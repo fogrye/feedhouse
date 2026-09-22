@@ -212,7 +212,7 @@ struct EpisodeRow: View {
                 )
             }
             VStack(alignment: .leading, spacing: 4) {
-                EpisodeRowTitle(title: title)
+                FadingMultilineText(title: title)
                 if let subtitle, !subtitle.isEmpty {
                     HStack(spacing: 4) {
                         if state.isPlaying {

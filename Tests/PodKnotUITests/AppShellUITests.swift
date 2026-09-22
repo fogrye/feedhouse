@@ -7,6 +7,15 @@ final class AppShellUITests: PodKnotUITestCase {
 
         let addPodcast = app.buttons["library.addPodcast"]
         XCTAssertTrue(addPodcast.waitForExistence(timeout: 5))
+        let dock = app.descendants(matching: .any)["playback.dock.expanded"]
+        let homeTab = dock.buttons["Home"]
+        XCTAssertTrue(dock.waitForExistence(timeout: 5))
+        XCTAssertTrue(homeTab.waitForExistence(timeout: 5))
+        XCTAssertEqual(
+            homeTab.frame.minY - dock.frame.minY,
+            dock.frame.maxY - homeTab.frame.maxY,
+            accuracy: 1
+        )
 
         tab("Home").tap()
         XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 5))
@@ -85,6 +94,24 @@ final class AppShellUITests: PodKnotUITestCase {
         XCTAssertTrue(expandedDock.waitForExistence(timeout: 5))
         XCTAssertTrue(compactDock.waitForNonExistence(timeout: 5))
     }
+    @MainActor
+    func testCompactDockKeepsLastSettingsRowClear() {
+        launch(scenario: "populated")
+
+        tab("Settings").tap()
+        let settings = app.descendants(matching: .any)["settings.root"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        settings.swipeUp()
+
+        let compactDock = app.descendants(matching: .any)["playback.dock.compact"]
+        let aboutValue = app.staticTexts
+            .matching(NSPredicate(format: "label == %@", "PodKnot, Podcast player"))
+            .firstMatch
+        XCTAssertTrue(compactDock.waitForExistence(timeout: 5))
+        XCTAssertTrue(aboutValue.waitForExistence(timeout: 5))
+        XCTAssertLessThanOrEqual(aboutValue.frame.maxY + 8, compactDock.frame.minY)
+    }
+
     @MainActor
     func testPlaybackDockPersistsAcrossTabSwitches() {
         launch(scenario: "populated")

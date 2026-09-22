@@ -479,7 +479,7 @@ struct AddPodcastSheet: View {
     private func feedFailureDescription(for failure: LoadingFailure) -> String {
         switch failure {
         case .invalidInput:
-            "Enter a valid HTTPS RSS address."
+            "Enter a valid HTTP or HTTPS RSS address."
         case .invalidFeed, .decoding:
             "This address does not contain a usable podcast feed."
         case .httpStatus(let status):

@@ -2,29 +2,29 @@ import CoreText
 import SwiftUI
 import UIKit
 
-struct EpisodeRowTitle: UIViewRepresentable {
+struct FadingMultilineText: UIViewRepresentable {
     let title: String
 
-    func makeUIView(context _: Context) -> EpisodeRowTitleLabel {
-        let label = EpisodeRowTitleLabel()
+    func makeUIView(context _: Context) -> FadingMultilineLabel {
+        let label = FadingMultilineLabel()
         label.configure(title)
         return label
     }
 
-    func updateUIView(_ label: EpisodeRowTitleLabel, context _: Context) {
+    func updateUIView(_ label: FadingMultilineLabel, context _: Context) {
         label.configure(title)
     }
 
     func sizeThatFits(
         _ proposal: ProposedViewSize,
-        uiView: EpisodeRowTitleLabel,
+        uiView: FadingMultilineLabel,
         context _: Context
     ) -> CGSize? {
         proposal.width.map { uiView.titleSize(for: $0) }
     }
 }
 
-final class EpisodeRowTitleLabel: UIView {
+final class FadingMultilineLabel: UIView {
     private let first = UILabel()
     private let second = UILabel()
     private let fade = CAGradientLayer()

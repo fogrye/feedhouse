@@ -108,6 +108,10 @@ final class ManualPlaybackEngine: PlaybackEngine {
         currentPositionValue
     }
 
+    func setCurrentPositionForTesting(_ position: TimeInterval) {
+        currentPositionValue = position
+    }
+
     func emit(_ event: PlaybackEngineEvent) {
         if case let .time(_, position) = event {
             currentPositionValue = position
@@ -157,7 +161,12 @@ final class ManualPlaybackEngine: PlaybackEngine {
     ) {
         guard let identity = identity ?? currentIdentity else { return }
         currentPositionValue = position
-        eventHandler?(.seekCompleted(identity, seekGeneration: seekGeneration, position: position, succeeded: succeeded))
+        eventHandler?(.seekCompleted(
+            identity,
+            seekGeneration: seekGeneration,
+            position: position,
+            succeeded: succeeded
+        ))
     }
 
     func emitInterruptionBegan() {

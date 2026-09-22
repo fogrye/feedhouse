@@ -41,4 +41,39 @@ final class HomeUITests: PodKnotUITestCase {
         XCTAssertTrue(miniPlayer.waitForExistence(timeout: 5))
         XCTAssertNotEqual(miniPlayer.label, currentLabel)
     }
+
+    @MainActor
+    func testHomeEpisodeSwipeActionsMarkPlayedAndAddToQueue() {
+        launch(scenario: "alreadyFollowing")
+        tab("Home").tap()
+
+        let newEpisodes = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "home.new."))
+        XCTAssertTrue(newEpisodes.firstMatch.waitForExistence(timeout: 5))
+        let playedEpisode = app.buttons[newEpisodes.firstMatch.identifier]
+        playedEpisode.swipeRight()
+
+        let markPlayed = app.buttons["episode.markPlayed"]
+        XCTAssertTrue(markPlayed.waitForExistence(timeout: 5))
+        markPlayed.tap()
+        XCTAssertTrue(playedEpisode.waitForNonExistence(timeout: 5))
+
+        let queuedEpisode = newEpisodes.firstMatch
+        XCTAssertTrue(queuedEpisode.waitForExistence(timeout: 5))
+        let queuedEpisodeTitle = queuedEpisode.label
+        queuedEpisode.swipeLeft()
+
+        let addToQueue = app.buttons["episode.addToQueue"]
+        XCTAssertTrue(addToQueue.waitForExistence(timeout: 5))
+        addToQueue.tap()
+
+        tab("Up Next").tap()
+        let queue = app.descendants(matching: .any)["queue.list"]
+        XCTAssertTrue(queue.waitForExistence(timeout: 5))
+        XCTAssertTrue(
+            queue.descendants(matching: .any)
+                .matching(NSPredicate(format: "label BEGINSWITH %@", queuedEpisodeTitle))
+                .firstMatch
+                .waitForExistence(timeout: 5)
+        )
+    }
 }

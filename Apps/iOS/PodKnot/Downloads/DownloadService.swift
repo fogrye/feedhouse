@@ -1,6 +1,13 @@
 @preconcurrency import Foundation
 import Observation
 import PodKnotCore
+// swiftlint:disable file_length type_body_length
+
+private struct DownloadReconciliation: Sendable {
+    let items: [EpisodeID: DownloadSnapshot]
+    let storageSummary: StorageSummary
+    let unreferencedFiles: [URL]
+}
 
 @MainActor
 @Observable
@@ -15,7 +22,7 @@ final class DownloadService {
     @ObservationIgnored private let removalDirectory: URL
     @ObservationIgnored private let session: URLSession
     @ObservationIgnored let delegate: DownloadSessionDelegate
-    @ObservationIgnored private let freeBytesProvider: () -> Int64
+    @ObservationIgnored private let freeBytesProvider: @Sendable () -> Int64
     @ObservationIgnored private var tasks: [EpisodeID: URLSessionDownloadTask] = [:]
     @ObservationIgnored private var backgroundEventsCompletion: (() -> Void)?
     @ObservationIgnored private var backgroundEventsFinished = false
@@ -29,7 +36,7 @@ final class DownloadService {
         library: LibraryStore,
         directory: URL? = nil,
         sessionConfiguration: URLSessionConfiguration? = nil,
-        freeBytes: (() -> Int64)? = nil
+        freeBytes: (@Sendable () -> Int64)? = nil
     ) throws {
         let fileManager = FileManager.default
         let rootDirectory = try directory ?? fileManager
@@ -66,9 +73,8 @@ final class DownloadService {
         self.freeBytesProvider = freeBytesProvider
         self.delegate = delegate
         self.session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
-        storageSummary = StorageSummary(downloadedBytes: 0, freeBytes: freeBytesProvider())
+        storageSummary = StorageSummary(downloadedBytes: 0, freeBytes: 0)
         delegate.bind(self)
-        reconcileStoredDownloads()
     }
 
     func start(_ episode: StoredEpisode) {
@@ -164,10 +170,25 @@ final class DownloadService {
     }
 
     func restore() {
-        reconcileStoredDownloads()
+        let downloads = library.snapshot.downloads
+        let rootDirectory = rootDirectory
+        let filesDirectory = filesDirectory
+        let stagingDirectory = stagingDirectory
+        let removalDirectory = removalDirectory
+        let freeBytesProvider = freeBytesProvider
+        let reconciliation = Task.detached(priority: .utility) {
+            Self.reconcile(
+                downloads: downloads,
+                rootDirectory: rootDirectory,
+                directories: [filesDirectory, stagingDirectory, removalDirectory],
+                freeBytesProvider: freeBytesProvider
+            )
+        }
         session.getAllTasks { [weak self] restoredTasks in
             Task { @MainActor [weak self] in
-                self?.restore(tasks: restoredTasks)
+                guard let self else { return }
+                self.apply(await reconciliation.value)
+                self.restoreTaskStates(restoredTasks)
             }
         }
     }
@@ -189,6 +210,10 @@ final class DownloadService {
 
     func restore(tasks restoredTasks: [URLSessionTask]) {
         reconcileStoredDownloads()
+        restoreTaskStates(restoredTasks)
+    }
+
+    private func restoreTaskStates(_ restoredTasks: [URLSessionTask]) {
         for task in restoredTasks {
             guard let episodeID = Self.episodeID(from: task.taskDescription) else {
                 invalidTaskCount += 1
@@ -201,12 +226,16 @@ final class DownloadService {
                 continue
             }
 
-            self.tasks[episodeID] = downloadTask
+            tasks[episodeID] = downloadTask
             switch task.state {
             case .running:
+                let restoredProgress = progress(
+                    task.countOfBytesReceived,
+                    expected: task.countOfBytesExpectedToReceive
+                )
                 publish(
                     episodeID,
-                    state: .downloading(progress: progress(task.countOfBytesReceived, expected: task.countOfBytesExpectedToReceive)),
+                    state: .downloading(progress: restoredProgress),
                     bytesWritten: task.countOfBytesReceived,
                     bytesExpected: task.countOfBytesExpectedToReceive
                 )
@@ -225,7 +254,6 @@ final class DownloadService {
                 publish(episodeID, state: .failed(.invalidTaskIdentity))
             }
         }
-        refreshStorageSummary()
     }
 
     func receiveProgress(episodeID: EpisodeID, bytesWritten: Int64, bytesExpected: Int64) {
@@ -346,27 +374,93 @@ final class DownloadService {
     }
 
     private func reconcileStoredDownloads() {
-        items.removeAll()
-        for (episodeID, metadata) in library.snapshot.downloads {
-            guard let url = fileURL(for: metadata.relativePath), fileExists(at: url) else {
-                publish(
-                    episodeID,
+        apply(Self.reconcile(
+            downloads: library.snapshot.downloads,
+            rootDirectory: rootDirectory,
+            directories: [filesDirectory, stagingDirectory, removalDirectory],
+            freeBytesProvider: freeBytesProvider
+        ))
+    }
+
+    private func apply(_ reconciliation: DownloadReconciliation) {
+        let validEpisodeIDs = Set(library.snapshot.downloads.keys)
+        let restoredItems = reconciliation.items.filter { episodeID, _ in
+            validEpisodeIDs.contains(episodeID)
+        }
+        items = restoredItems.merging(items) { _, current in current }
+        storageSummary = reconciliation.storageSummary
+        unreferencedFiles = reconciliation.unreferencedFiles
+    }
+
+    nonisolated private static func reconcile(
+        downloads: [EpisodeID: DownloadMetadata],
+        rootDirectory: URL,
+        directories: [URL],
+        freeBytesProvider: @Sendable () -> Int64
+    ) -> DownloadReconciliation {
+        var items: [EpisodeID: DownloadSnapshot] = [:]
+        var downloadedBytes: Int64 = 0
+        for (episodeID, metadata) in downloads {
+            guard let url = fileURL(for: metadata.relativePath, rootDirectory: rootDirectory),
+                  isRegularFile(at: url)
+            else {
+                items[episodeID] = DownloadSnapshot(
+                    episodeID: episodeID,
                     state: .failed(.missingFile),
                     bytesWritten: metadata.byteCount,
-                    bytesExpected: metadata.byteCount
+                    bytesExpected: metadata.byteCount,
+                    localURL: nil
                 )
                 continue
             }
-            publish(
-                episodeID,
+            downloadedBytes += metadata.byteCount
+            items[episodeID] = DownloadSnapshot(
+                episodeID: episodeID,
                 state: .downloaded(relativePath: metadata.relativePath),
                 bytesWritten: metadata.byteCount,
                 bytesExpected: metadata.byteCount,
                 localURL: url
             )
         }
-        refreshStorageSummary()
-        refreshUnreferencedFiles()
+
+        let referenced = Set(downloads.values.compactMap {
+            fileURL(for: $0.relativePath, rootDirectory: rootDirectory)?.standardizedFileURL
+        })
+        let unreferencedFiles = directories.flatMap { directory in
+            (try? FileManager.default.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: [.isRegularFileKey],
+                options: [.skipsHiddenFiles]
+            ))?.filter {
+                !referenced.contains($0.standardizedFileURL) && isRegularFile(at: $0)
+            } ?? []
+        }.sorted { $0.path < $1.path }
+
+        return DownloadReconciliation(
+            items: items,
+            storageSummary: StorageSummary(
+                downloadedBytes: downloadedBytes,
+                freeBytes: freeBytesProvider()
+            ),
+            unreferencedFiles: unreferencedFiles
+        )
+    }
+
+    nonisolated private static func fileURL(for relativePath: String, rootDirectory: URL) -> URL? {
+        guard isRelativePath(relativePath),
+              relativePath.split(separator: "/").first == "files"
+        else {
+            return nil
+        }
+        let url = rootDirectory.appendingPathComponent(relativePath).standardizedFileURL
+        guard url.path.hasPrefix(rootDirectory.standardizedFileURL.path + "/") else {
+            return nil
+        }
+        return url
+    }
+
+    nonisolated private static func isRegularFile(at url: URL) -> Bool {
+        (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
     }
 
     private func publish(
@@ -396,7 +490,9 @@ final class DownloadService {
     }
 
     private func refreshUnreferencedFiles() {
-        let referenced = Set(library.snapshot.downloads.values.compactMap { fileURL(for: $0.relativePath)?.standardizedFileURL })
+        let referenced = Set(library.snapshot.downloads.values.compactMap { metadata in
+            fileURL(for: metadata.relativePath)?.standardizedFileURL
+        })
         let directories = [filesDirectory, stagingDirectory, removalDirectory]
         unreferencedFiles = directories.flatMap { directory in
             (try? fileManager.contentsOfDirectory(
@@ -524,9 +620,9 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, URLSe
             try fileManager.moveItem(at: location, to: stagedURL)
         } catch {
             let error = error as NSError
-            let failure: DownloadFailure = error.domain == NSCocoaErrorDomain && error.code == NSFileWriteOutOfSpaceError
-                ? .storageFull
-                : .persistence
+            let isStorageFull = error.domain == NSCocoaErrorDomain &&
+                error.code == NSFileWriteOutOfSpaceError
+            let failure: DownloadFailure = isStorageFull ? .storageFull : .persistence
             dispatch { $0.receiveFailure(episodeID: episodeID, failure: failure) }
             return
         }
@@ -614,3 +710,4 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, URLSe
         return isDrained
     }
 }
+// swiftlint:enable file_length type_body_length

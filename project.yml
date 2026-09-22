@@ -42,6 +42,8 @@ targets:
       path: Apps/iOS/PodKnot/Supporting/Info.plist
       properties:
         CFBundleDisplayName: PodKnot
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
         UILaunchScreen: {}
         UIBackgroundModes: [audio]
         UISupportedInterfaceOrientations:

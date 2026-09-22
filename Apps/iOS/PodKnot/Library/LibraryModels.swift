@@ -60,11 +60,17 @@ enum FollowOutcome: Equatable {
     case alreadyFollowing(FeedID)
 }
 
+enum LibrarySyncMutation: Equatable, Sendable {
+    case subscription(url: URL, isSubscribed: Bool)
+    case episode(GPodderEpisodeAction)
+}
+
 enum LibraryStoreError: Error, Equatable {
     case invalidFeedURL
     case unknownEpisode(EpisodeID)
     case invalidDownloadPath
     case invalidByteCount
+    case durationUnavailable
     case saveFailed
 }
 
@@ -73,7 +79,7 @@ enum SchemaV1: VersionedSchema {
     static let models: [any PersistentModel.Type] = [
         StoredPodcastRecord.self,
         StoredEpisodeRecord.self,
-        StoredPlaybackRecord.self,
+        StoredPlaybackRecord.self
     ]
 }
 

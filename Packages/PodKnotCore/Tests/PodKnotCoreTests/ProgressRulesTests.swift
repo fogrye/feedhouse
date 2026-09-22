@@ -14,7 +14,9 @@ final class ProgressRulesTests: XCTestCase {
         XCTAssertTrue(ProgressRules.canSeek(duration: 1))
 
         XCTAssertEqual(ProgressRules.restoredPosition(.nan, duration: 100), 0)
-        XCTAssertEqual(ProgressRules.restoredPosition(120, duration: 100), 100)
+        XCTAssertEqual(ProgressRules.restoredPosition(94.9, duration: 100), 94.9)
+        XCTAssertEqual(ProgressRules.restoredPosition(95, duration: 100), 0)
+        XCTAssertEqual(ProgressRules.restoredPosition(120, duration: 100), 0)
         XCTAssertEqual(ProgressRules.restoredPosition(-5, duration: nil), 0)
 
         XCTAssertFalse(ProgressRules.isComplete(position: 94.9, duration: 100))

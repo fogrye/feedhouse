@@ -169,8 +169,6 @@ private struct ProgressSeekBar: UIViewRepresentable {
     let isEnabled: Bool
     let onEditingChanged: (Bool) -> Void
     let onValueChanged: (TimeInterval) -> Void
-    @AppStorage(AppTheme.storageKey) private var themeRawValue = AppTheme.petrol.rawValue
-
     func makeCoordinator() -> Coordinator {
         Coordinator(owner: self)
     }
@@ -190,7 +188,7 @@ private struct ProgressSeekBar: UIViewRepresentable {
             position: position,
             chapters: chapters,
             isEnabled: isEnabled,
-            accent: UIColor((AppTheme(rawValue: themeRawValue) ?? .petrol).primary)
+            accent: UIColor(AppTheme.petrol.primary)
         )
     }
 

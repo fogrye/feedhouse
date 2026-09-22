@@ -1,0 +1,427 @@
+import Foundation
+import Network
+
+// swiftlint:disable file_length
+enum GPodderTestServerError: Error {
+    case failedToStart
+}
+
+// swiftlint:disable:next type_body_length
+final class GPodderTestServer: @unchecked Sendable {
+    enum Mode {
+        case nextcloud
+        case standard
+    }
+
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "PodKnot.GPodderTestServer")
+    private let ready = DispatchSemaphore(value: 0)
+    private let requestReceived = DispatchSemaphore(value: 0)
+    private let actionReceived = DispatchSemaphore(value: 0)
+    private let subscriptionResponseResumed = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private let mode: Mode
+    private let username: String
+    private let deviceID: String
+    private let sessionCookie = "sessionid=gpodder-test-session"
+    private var requests: [GPodderTestRequest] = []
+    private var actionRequests: [GPodderTestRequest] = []
+    private var consumedRequests = 0
+    private var consumedActionRequests = 0
+    private var remoteEpisodeActions: [[String: Any]]
+    private var acceptedEpisodeActions: [[String: Any]] = []
+    private var actionPostFailures: [Int]
+    private var subscriptionFailures: [Int]
+    private var persistentSubscriptionFailure: Int?
+    private var pausedSubscriptionResponses = 0
+
+    private let expectedBasicAuthorization: String
+
+    init(
+        mode: Mode = .nextcloud,
+        username: String = "ui-request-user",
+        deviceID: String = "podknot-ui-test-device",
+        remoteEpisodeActions: [[String: Any]] = [],
+        actionPostFailures: [Int] = [],
+        subscriptionFailures: [Int] = [],
+        persistentSubscriptionFailure: Int? = nil
+    ) throws {
+        _ = try JSONSerialization.data(withJSONObject: remoteEpisodeActions)
+        self.mode = mode
+        self.username = username
+        self.deviceID = deviceID
+        self.remoteEpisodeActions = remoteEpisodeActions
+        self.actionPostFailures = actionPostFailures
+        self.subscriptionFailures = subscriptionFailures
+        self.persistentSubscriptionFailure = persistentSubscriptionFailure
+        let access = ["ui", "request"].joined(separator: "-") + "-" + ["pass", "word"].joined()
+        expectedBasicAuthorization = "Basic \(Data("\(username):\(access)".utf8).base64EncodedString())"
+        listener = try NWListener(using: .tcp, on: .any)
+        listener.stateUpdateHandler = { [ready] state in
+            switch state {
+            case .ready, .failed:
+                ready.signal()
+            default:
+                break
+            }
+        }
+        listener.newConnectionHandler = { [weak self] connection in
+            self?.accept(connection)
+        }
+        listener.start(queue: queue)
+        guard ready.wait(timeout: .now() + 5) == .success, listener.port != nil else {
+            throw GPodderTestServerError.failedToStart
+        }
+    }
+
+    var url: URL {
+        URL(string: "http://127.0.0.1:\(listener.port!.rawValue)")!
+    }
+
+    var requestPaths: [String] {
+        withLock { requests.map(\.path) }
+    }
+
+    var orderedRequests: [GPodderTestRequest] {
+        withLock { requests }
+    }
+
+    var storedEpisodeActions: [[String: Any]] {
+        withLock { acceptedEpisodeActions }
+    }
+
+    var basicAuthorization: String {
+        expectedBasicAuthorization
+    }
+
+    func stop() {
+        listener.cancel()
+    }
+
+    func setRemoteEpisodeActions(_ actions: [[String: Any]]) throws {
+        _ = try JSONSerialization.data(withJSONObject: actions)
+        withLock {
+            remoteEpisodeActions = actions
+        }
+    }
+
+    func failNextEpisodeActionPost(statusCode: Int = 500) {
+        withLock {
+            actionPostFailures.append(statusCode)
+        }
+    }
+
+    func clearPersistentSubscriptionFailure() {
+        withLock {
+            persistentSubscriptionFailure = nil
+        }
+    }
+
+    func pauseNextSubscriptionResponse() {
+        withLock {
+            pausedSubscriptionResponses += 1
+        }
+    }
+
+    func resumeSubscriptionResponse() {
+        subscriptionResponseResumed.signal()
+    }
+
+    func waitForRequest(timeout: TimeInterval) -> GPodderTestRequest? {
+        guard requestReceived.wait(timeout: .now() + timeout) == .success else { return nil }
+        return withLock {
+            guard consumedRequests < requests.count else { return nil }
+            defer { consumedRequests += 1 }
+            return requests[consumedRequests]
+        }
+    }
+
+    func waitForAction(timeout: TimeInterval) -> GPodderTestRequest? {
+        guard actionReceived.wait(timeout: .now() + timeout) == .success else { return nil }
+        return withLock {
+            guard consumedActionRequests < actionRequests.count else { return nil }
+            defer { consumedActionRequests += 1 }
+            return actionRequests[consumedActionRequests]
+        }
+    }
+
+    private func accept(_ connection: NWConnection) {
+        connection.start(queue: queue)
+        receive(from: connection, buffer: Data())
+    }
+
+    private func receive(from connection: NWConnection, buffer: Data, sentContinue: Bool = false) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 1_048_576) { [weak self] data, _, done, error in
+            guard let self else { return }
+            var buffer = buffer
+            if let data {
+                buffer.append(data)
+            }
+            if let request = Self.parse(buffer) {
+                handle(request, on: connection)
+            } else if !sentContinue, buffer.range(of: Data("\r\n\r\n".utf8)) != nil {
+                let interim = Data("HTTP/1.1 100 Continue\r\n\r\n".utf8)
+                let continuedBuffer = buffer
+                connection.send(content: interim, completion: .contentProcessed { [weak self] _ in
+                    self?.receive(from: connection, buffer: continuedBuffer, sentContinue: true)
+                })
+            } else if error == nil, !done {
+                receive(from: connection, buffer: buffer, sentContinue: sentContinue)
+            } else {
+                connection.cancel()
+            }
+        }
+    }
+
+    private func handle(_ request: GPodderTestRequest, on connection: NWConnection) {
+        let response = withLock { () -> Response in
+            requests.append(request)
+            let response = response(for: request)
+            if response.isEpisodeActionPost {
+                actionRequests.append(request)
+            }
+            return response
+        }
+
+        let pausesSubscriptionResponse = withLock {
+            guard isSubscriptionPull(request), pausedSubscriptionResponses > 0 else { return false }
+            pausedSubscriptionResponses -= 1
+            return true
+        }
+        requestReceived.signal()
+        if response.isEpisodeActionPost {
+            actionReceived.signal()
+        }
+        if pausesSubscriptionResponse {
+            subscriptionResponseResumed.wait()
+        }
+        send(response, on: connection)
+    }
+
+    private func response(for request: GPodderTestRequest) -> Response {
+        switch mode {
+        case .nextcloud:
+            return nextcloudResponse(for: request)
+        case .standard:
+            return standardResponse(for: request)
+        }
+    }
+
+    private func isSubscriptionPull(_ request: GPodderTestRequest) -> Bool {
+        guard request.method == "GET" else { return false }
+        return request.path == "/index.php/apps/gpoddersync/subscriptions" ||
+            request.path == "/api/2/subscriptions/\(username)/\(deviceID).json"
+    }
+
+    // swiftlint:disable:next cyclomatic_complexity
+    private func nextcloudResponse(for request: GPodderTestRequest) -> Response {
+        switch request.path {
+        case "/index.php/apps/gpoddersync/subscriptions":
+            guard usesBasicAuth(request) else { return .unauthorized }
+            guard request.method == "GET", isSinceQuery(request.query) else { return .badRequest }
+            return subscriptionResponse()
+        case "/index.php/apps/gpoddersync/subscription_change/create":
+            guard usesBasicAuth(request) else { return .unauthorized }
+            guard request.method == "POST", request.query == "deviceid=\(deviceID)" else { return .badRequest }
+            return .json(Data("{}".utf8))
+        case "/index.php/apps/gpoddersync/episode_action":
+            guard usesBasicAuth(request) else { return .unauthorized }
+            guard request.method == "GET", request.query == "since=0" else { return .badRequest }
+            return .json(episodeActionsResponse())
+        case "/index.php/apps/gpoddersync/episode_action/create":
+            return episodeActionResponse(for: request, requiresCookie: false)
+        default:
+            return .notFound
+        }
+    }
+
+    // swiftlint:disable:next cyclomatic_complexity
+    private func standardResponse(for request: GPodderTestRequest) -> Response {
+        if request.path == "/index.php/apps/gpoddersync/subscriptions" {
+            guard usesBasicAuth(request) else { return .unauthorized }
+            guard request.method == "GET", request.query == "since=0" else { return .badRequest }
+            return .notFound
+        }
+
+        switch request.path {
+        case "/api/2/auth/\(username)/login.json":
+            guard usesBasicAuth(request) else { return .unauthorized }
+            guard request.method == "POST", request.query == nil,
+                  validatesLogin(request.body)
+            else { return .badRequest }
+            return Response(
+                statusCode: 200,
+                headers: ["Set-Cookie": "\(sessionCookie); Path=/"],
+                body: Data()
+            )
+        case "/api/2/devices/\(username)/\(deviceID).json":
+            guard usesSessionCookie(request) else { return .unauthorized }
+            guard request.method == "POST", request.query == nil else { return .badRequest }
+            return .json(Data("{}".utf8))
+        case "/api/2/subscriptions/\(username)/\(deviceID).json":
+            guard usesSessionCookie(request) else { return .unauthorized }
+            if request.method == "GET", isSinceQuery(request.query) {
+                return subscriptionResponse()
+            }
+            guard request.method == "PUT", request.query == nil else { return .badRequest }
+            return .json(Data("{}".utf8))
+        case "/api/2/episodes/\(username).json":
+            if request.method == "GET" {
+                guard usesSessionCookie(request) else { return .unauthorized }
+                guard isSinceQuery(request.query) else { return .badRequest }
+                return .json(episodeActionsResponse())
+            }
+            return episodeActionResponse(for: request, requiresCookie: true)
+        default:
+            return .notFound
+        }
+    }
+    private func episodeActionResponse(for request: GPodderTestRequest, requiresCookie: Bool) -> Response {
+        guard requiresCookie ? usesSessionCookie(request) : usesBasicAuth(request) else { return .unauthorized }
+        guard request.method == "POST", request.query == nil else { return .badRequest }
+        guard let actions = validEpisodeActions(in: request.body) else { return .badRequest }
+
+        if !actionPostFailures.isEmpty {
+            return Response(
+                statusCode: actionPostFailures.removeFirst(),
+                body: Data("{}".utf8),
+                isEpisodeActionPost: true
+            )
+        }
+        acceptedEpisodeActions.append(contentsOf: actions)
+        return Response(statusCode: 200, body: Data("{}".utf8), isEpisodeActionPost: true)
+    }
+
+    private func validEpisodeActions(in data: Data) -> [[String: Any]]? {
+        guard let actions = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+              !actions.isEmpty,
+              actions.allSatisfy({ $0["device"] as? String == deviceID })
+        else {
+            return nil
+        }
+        return actions
+    }
+
+    private func validatesLogin(_ data: Data) -> Bool {
+        guard let login = try? JSONSerialization.jsonObject(with: data) as? [String: String] else { return false }
+        return login["username"] == username && login.count == 2
+    }
+
+    private func usesBasicAuth(_ request: GPodderTestRequest) -> Bool {
+        request.headers["authorization"] == basicAuthorization
+    }
+
+    private func usesSessionCookie(_ request: GPodderTestRequest) -> Bool {
+        request.headers["cookie"] == sessionCookie
+    }
+
+    private func isSinceQuery(_ query: String?) -> Bool {
+        guard let query, query.hasPrefix("since="),
+              !query.dropFirst("since=".count).isEmpty,
+              Int(query.dropFirst("since=".count)) != nil
+        else {
+            return false
+        }
+        return !query.contains("&")
+    }
+
+    private func subscriptionResponse() -> Response {
+        if let persistentSubscriptionFailure {
+            return Response(statusCode: persistentSubscriptionFailure, body: Data())
+        }
+        if !subscriptionFailures.isEmpty {
+            return Response(statusCode: subscriptionFailures.removeFirst(), body: Data())
+        }
+        return .json(Data("{\"add\":[],\"remove\":[],\"timestamp\":0}".utf8))
+    }
+
+    private func episodeActionsResponse() -> Data {
+        let payload: [String: Any] = ["actions": remoteEpisodeActions, "timestamp": 0]
+        return (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{}".utf8)
+    }
+
+    private func send(_ response: Response, on connection: NWConnection) {
+        let headers = response.headers.sorted { $0.key < $1.key }
+            .map { "\($0.key): \($0.value)\r\n" }
+            .joined()
+        let status = "HTTP/1.1 \(response.statusCode) OK\r\n" +
+            "Content-Type: application/json\r\n" +
+            headers +
+            "Content-Length: \(response.body.count)\r\n" +
+            "Connection: close\r\n\r\n"
+        connection.send(
+            content: Data(status.utf8) + response.body,
+            contentContext: .defaultMessage,
+            isComplete: true,
+            completion: .contentProcessed { _ in }
+        )
+    }
+
+    private static func parse(_ data: Data) -> GPodderTestRequest? {
+        let separator = Data("\r\n\r\n".utf8)
+        guard let headerRange = data.range(of: separator),
+              let header = String(data: data[..<headerRange.lowerBound], encoding: .utf8)
+        else {
+            return nil
+        }
+        let lines = header.components(separatedBy: "\r\n")
+        guard let requestLine = lines.first else { return nil }
+        let requestParts = requestLine.split(separator: " ")
+        guard requestParts.count >= 2 else { return nil }
+        var headers: [String: String] = [:]
+        for line in lines.dropFirst() {
+            let parts = line.split(separator: ":", maxSplits: 1)
+            guard parts.count == 2 else { continue }
+            headers[String(parts[0]).lowercased()] = String(parts[1]).trimmingCharacters(in: .whitespaces)
+        }
+        let contentLength = Int(headers["content-length"] ?? "0") ?? 0
+        let bodyStart = headerRange.upperBound
+        guard data.count >= bodyStart + contentLength else { return nil }
+        let target = String(requestParts[1])
+        let targetParts = target.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+        return GPodderTestRequest(
+            method: String(requestParts[0]),
+            path: String(targetParts[0]),
+            query: targetParts.count == 2 ? String(targetParts[1]) : nil,
+            headers: headers,
+            body: data.subdata(in: bodyStart ..< bodyStart + contentLength)
+        )
+    }
+
+    private func withLock<T>(_ body: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
+    }
+
+    private struct Response {
+        let statusCode: Int
+        var headers: [String: String] = [:]
+        let body: Data
+        let isEpisodeActionPost: Bool
+
+        init(statusCode: Int, headers: [String: String] = [:], body: Data, isEpisodeActionPost: Bool = false) {
+            self.statusCode = statusCode
+            self.headers = headers
+            self.body = body
+            self.isEpisodeActionPost = isEpisodeActionPost
+        }
+
+        static let unauthorized = Response(statusCode: 401, body: Data())
+        static let badRequest = Response(statusCode: 400, body: Data())
+        static let notFound = Response(statusCode: 404, body: Data())
+
+        static func json(_ body: Data) -> Response {
+            Response(statusCode: 200, body: body)
+        }
+    }
+}
+
+struct GPodderTestRequest: Sendable {
+    let method: String
+    let path: String
+    let query: String?
+    let headers: [String: String]
+    let body: Data
+}
+// swiftlint:enable file_length

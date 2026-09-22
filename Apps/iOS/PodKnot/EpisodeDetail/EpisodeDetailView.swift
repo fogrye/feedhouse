@@ -10,7 +10,10 @@ struct EpisodeDetailView: View {
     let episodeID: EpisodeID
     let onPlaybackDockScroll: @MainActor @Sendable (PlaybackDockScrollDirection) -> Void
 
+    @State private var markingPlayedFailed = false
     @State private var showsNotes = false
+    @AppStorage(DurationDisplayStyle.storageKey)
+    private var durationDisplayStyleRawValue = DurationDisplayStyle.minutes.rawValue
 
     init(
         episodeID: EpisodeID,
@@ -52,8 +55,6 @@ struct EpisodeDetailView: View {
                         if episode.chapters.isEmpty {
                             chaptersUnavailable
                                 .padding(.top, 20)
-                            episodeWebsite
-                                .padding(.top, 12)
                         } else {
                             chapterSection(for: episode)
                                 .padding(.top, 10)
@@ -67,6 +68,17 @@ struct EpisodeDetailView: View {
                 .background(Color(uiColor: .systemGroupedBackground))
                 .navigationTitle("Episode Info")
                 .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Menu {
+                            episodeActions(for: episode)
+                        } label: {
+                            Image(systemName: "ellipsis")
+                        }
+                        .accessibilityLabel("More")
+                        .accessibilityIdentifier("episode.more")
+                    }
+                }
             } else {
                 ContentUnavailableView(
                     "Episode Unavailable",
@@ -76,10 +88,19 @@ struct EpisodeDetailView: View {
                 .navigationTitle("Episode Info")
             }
         }
+        .alert("Couldn’t Update Episode", isPresented: $markingPlayedFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Try again.")
+        }
     }
 }
 
 private extension EpisodeDetailView {
+    var chapterTimestampWidth: CGFloat {
+        durationDisplayStyleRawValue == DurationDisplayStyle.minutes.rawValue ? 58 : 70
+    }
+
     var episode: StoredEpisode? {
         libraryStore.episode(id: episodeID)
     }
@@ -92,22 +113,30 @@ private extension EpisodeDetailView {
         let metadata = metadata(for: episode).joined(separator: " · ")
 
         return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
-                episodeArtwork(episode)
+            NavigationLink {
+                PodcastDetailView(
+                    feedID: episode.id.feedID,
+                    onPlaybackDockScroll: onPlaybackDockScroll
+                )
+            } label: {
+                HStack(spacing: 12) {
+                    episodeArtwork(episode)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    if let podcastTitle = podcast?.title, !podcastTitle.isEmpty {
-                        Text(podcastTitle)
-                            .font(.subheadline.weight(.semibold))
+                    VStack(alignment: .leading, spacing: 2) {
+                        if let podcastTitle = podcast?.title, !podcastTitle.isEmpty {
+                            Text(podcastTitle)
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        if let author = podcast?.author ?? episode.author, !author.isEmpty {
+                            Text(author)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
                     }
-                    if let author = podcast?.author ?? episode.author, !author.isEmpty {
-                        Text(author)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .buttonStyle(.plain)
 
             Text(episode.title)
                 .font(.title3.weight(.bold))
@@ -178,10 +207,10 @@ private extension EpisodeDetailView {
                                     .padding(.leading, 8)
                             }
 
-                            HStack(spacing: 12) {
-                                Text(chapterStartTime(chapter.startTime)).font(.subheadline.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 48, alignment: .leading)
+                            HStack(spacing: 10) {
+                                Text(PlaybackProgressFormat.time(chapter.startTime))
+                                    .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                                    .frame(width: chapterTimestampWidth, alignment: .leading)
                                 Text(chapter.title).foregroundStyle(.primary)
                                     .lineLimit(1)
                                 Spacer(minLength: 8)
@@ -221,29 +250,6 @@ private extension EpisodeDetailView {
             .accessibilityIdentifier("episode.noChapters")
     }
 
-    @ViewBuilder
-    var episodeWebsite: some View {
-        if let website = podcast?.effectiveURL {
-            Link(destination: website) {
-                HStack {
-                    Text("Episode Website")
-                    Spacer()
-                    Text("Open")
-                        .foregroundStyle(.tint)
-                }
-                .frame(maxWidth: .infinity, minHeight: 56)
-                .padding(.horizontal, 16)
-                .contentShape(Rectangle())
-            }
-            .accessibilityLabel("Visit Podcast Website")
-            .background(
-                Color(uiColor: .secondarySystemGroupedBackground),
-                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-            )
-            .padding(.horizontal, -4)
-        }
-    }
-
     func sectionLabel(_ title: String) -> some View {
         Text(title)
             .font(.caption.weight(.semibold))
@@ -254,6 +260,8 @@ private extension EpisodeDetailView {
     func primaryLabel(for episode: StoredEpisode) -> String {
         if isCurrent(episode), player.playback.state == .playing {
             "Pause Episode"
+        } else if isPlayed(episode) {
+            "Play Again"
         } else if episode.progress > 0
             || (player.clock.identity?.episodeID == episode.id && player.clock.position > 0) {
             "Resume Episode"
@@ -263,6 +271,10 @@ private extension EpisodeDetailView {
     }
 
     func primaryAction(for episode: StoredEpisode) {
+        if isPlayed(episode) {
+            player.playEpisode(episode.id)
+            return
+        }
         guard isCurrent(episode) else {
             player.playEpisode(episode.id)
             return
@@ -275,6 +287,71 @@ private extension EpisodeDetailView {
             player.resumePlayback()
         case .idle, .loading, .failed:
             player.playEpisode(episode.id)
+        }
+    }
+    @ViewBuilder
+    func episodeActions(for episode: StoredEpisode) -> some View {
+        let isQueued = player.queue.contains { $0.episodeID == episode.id }
+
+        if !isCurrent(episode) {
+            Button {
+                player.playNext(episode.id)
+            } label: {
+                Label("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward")
+            }
+            .accessibilityIdentifier("episode.playNext")
+
+            if !isQueued {
+                Button {
+                    player.addToQueue(episode.id)
+                } label: {
+                    Label("Add to Queue", systemImage: "text.badge.plus")
+                }
+                .accessibilityIdentifier("episode.addToUpNext")
+            }
+        }
+
+        let played = ProgressRules.isComplete(position: episode.progress, duration: episode.duration)
+        Button {
+            setPlayed(episode.id, isPlayed: !played)
+        } label: {
+            Label(
+                played ? "Mark as Unplayed" : "Mark as Played",
+                systemImage: played ? "arrow.counterclockwise" : "checkmark.circle"
+            )
+        }
+        .accessibilityIdentifier(played ? "episode.markUnplayed" : "episode.markPlayed")
+
+        NavigationLink {
+            PodcastDetailView(
+                feedID: episode.id.feedID,
+                onPlaybackDockScroll: onPlaybackDockScroll
+            )
+        } label: {
+            Label("View Podcast", systemImage: "mic")
+        }
+
+        if !isCurrent(episode), isQueued {
+            Divider()
+
+            Button(role: .destructive) {
+                player.removeQueue(episode.id)
+            } label: {
+                Label("Remove from Queue", systemImage: "text.badge.minus")
+            }
+            .tint(.red)
+            .accessibilityIdentifier("episode.removeFromUpNext")
+        }
+    }
+
+    func setPlayed(_ episodeID: EpisodeID, isPlayed: Bool) {
+        do {
+            try libraryStore.setPlayed(episodeID, isPlayed: isPlayed)
+            if isPlayed {
+                player.removeQueue(episodeID)
+            }
+        } catch {
+            markingPlayedFailed = true
         }
     }
 
@@ -295,25 +372,18 @@ private extension EpisodeDetailView {
         return episode.chapters.lastIndex { $0.startTime <= player.clock.position }
     }
 
-    func isCurrent(_ episode: StoredEpisode) -> Bool {
-        player.playback.identity?.episodeID == episode.id
+    func isPlayed(_ episode: StoredEpisode) -> Bool {
+        ProgressRules.isComplete(position: episode.progress, duration: episode.duration)
     }
 
-    func chapterStartTime(_ time: TimeInterval) -> String {
-        guard time.isFinite else { return "0:00" }
-        let seconds = max(0, Int(time.rounded(.down)))
-        let hours = seconds / 3_600
-        let minutes = (seconds % 3_600) / 60
-        let remainingSeconds = seconds % 60
-        return hours > 0
-            ? String(format: "%d:%02d:%02d", hours, minutes, remainingSeconds)
-            : String(format: "%d:%02d", minutes, remainingSeconds)
+    func isCurrent(_ episode: StoredEpisode) -> Bool {
+        player.playback.identity?.episodeID == episode.id
     }
 
     func metadata(for episode: StoredEpisode) -> [String] {
         [
             episode.publicationDate?.formatted(date: .abbreviated, time: .omitted),
-            episode.duration.map { Duration.seconds($0).formatted(.time(pattern: .minuteSecond)) }
+            episode.duration.map(PlaybackProgressFormat.time)
         ].compactMap { $0 }
     }
 }

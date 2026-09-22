@@ -2,6 +2,7 @@ import Foundation
 import XCTest
 @testable import PodKnot
 import PodKnotCore
+// swiftlint:disable large_tuple line_length trailing_comma
 
 final class DownloadServiceTests: XCTestCase {
     private var directory: URL!
@@ -182,6 +183,30 @@ final class DownloadServiceTests: XCTestCase {
     }
 
     @MainActor
+    func testRestoreScansDownloadsOffMainActor() async throws {
+        let fixture = try makeFixture()
+        let scan = expectation(description: "download scan")
+        let probe = ThreadProbe()
+        let service = try DownloadService(
+            library: fixture.store,
+            directory: downloadsDirectory,
+            sessionConfiguration: .ephemeral,
+            freeBytes: {
+                probe.record(isMainThread: Thread.isMainThread)
+                scan.fulfill()
+                return 1_000_000
+            }
+        )
+        XCTAssertEqual(probe.callCount, 0)
+
+        service.restore()
+
+        await fulfillment(of: [scan], timeout: 2)
+        XCTAssertEqual(probe.callCount, 1)
+        XCTAssertFalse(probe.wasCalledOnMainThread)
+    }
+
+    @MainActor
     func testTransportCancelAndStorageFullUseDistinctStates() throws {
         let fixture = try makeFixture()
         let service = try makeService(library: fixture.store)
@@ -265,7 +290,29 @@ final class DownloadServiceTests: XCTestCase {
     }
 }
 
+private final class ThreadProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var calls = 0
+    private var calledOnMainThread = false
+
+    var callCount: Int {
+        lock.withLock { calls }
+    }
+
+    var wasCalledOnMainThread: Bool {
+        lock.withLock { calledOnMainThread }
+    }
+
+    func record(isMainThread: Bool) {
+        lock.withLock {
+            calls += 1
+            calledOnMainThread = calledOnMainThread || isMainThread
+        }
+    }
+}
+
 private enum FixtureError: Error {
     case followFailed
     case saveFailed
 }
+// swiftlint:enable large_tuple line_length trailing_comma

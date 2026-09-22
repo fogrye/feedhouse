@@ -4,7 +4,7 @@ import SwiftUI
 struct PodcastDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(LibraryStore.self) private var libraryStore
-
+    @Environment(PlayerProxy.self) private var player
     let feedID: FeedID
     let onPlaybackDockScroll: @MainActor @Sendable (PlaybackDockScrollDirection) -> Void
 
@@ -25,6 +25,13 @@ struct PodcastDetailView: View {
 
     private var episodes: [StoredEpisode] {
         libraryStore.snapshot.episodes.filter { $0.id.feedID == feedID }
+    }
+
+    private var latestEpisode: StoredEpisode? {
+        episodes.max {
+            ($0.publicationDate ?? .distantPast, $0.id.guid)
+                < ($1.publicationDate ?? .distantPast, $1.id.guid)
+        }
     }
 
     var body: some View {
@@ -87,7 +94,6 @@ struct PodcastDetailView: View {
                                 .accessibilityIdentifier("podcast.detail.seeAllEpisodes")
                                 .frame(maxWidth: .infinity)
                                 .padding(.top, 16)
-                                .padding(.bottom, 90)
                             }
                         }
                     }
@@ -113,7 +119,26 @@ struct PodcastDetailView: View {
 
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu {
-                            Button("Unfollow", role: .destructive, action: unfollow)
+                            Button("Play Latest", systemImage: "play.fill") {
+                                if let latestEpisode {
+                                    player.playEpisode(latestEpisode.id)
+                                }
+                            }
+                            .accessibilityIdentifier("podcast.playLatest")
+                            .disabled(latestEpisode == nil)
+
+                            Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
+                                if let latestEpisode {
+                                    player.playNext(latestEpisode.id)
+                                }
+                            }
+                            .accessibilityIdentifier("podcast.playNext")
+                            .disabled(latestEpisode == nil)
+
+                            Divider()
+
+                            Button("Unfollow", systemImage: "minus.circle", role: .destructive, action: unfollow)
+                                .tint(.red)
                                 .accessibilityIdentifier("podcast.unfollow")
                         } label: {
                             Image(systemName: "ellipsis")
@@ -209,173 +234,4 @@ struct PodcastDetailView: View {
         }
     }
 
-}
-
-private struct PodcastEpisodesView: View {
-    private enum SortOrder {
-        case newest, oldest
-
-        var title: String {
-            switch self {
-            case .newest: "Newest first"
-            case .oldest: "Oldest first"
-            }
-        }
-    }
-
-    let podcast: StoredPodcast
-    let episodes: [StoredEpisode]
-    let onPlaybackDockScroll: @MainActor @Sendable (PlaybackDockScrollDirection) -> Void
-
-    @State private var searchText = ""
-    @State private var sortOrder = SortOrder.newest
-    @State private var hidesPlayed = false
-
-    private var displayedEpisodes: [StoredEpisode] {
-        let matchingEpisodes = episodes.filter { episode in
-            searchText.isEmpty
-                || episode.title.localizedCaseInsensitiveContains(searchText)
-                || (episode.description?.localizedCaseInsensitiveContains(searchText) ?? false)
-        }
-
-        let unplayedEpisodes = hidesPlayed
-            ? matchingEpisodes.filter {
-                !ProgressRules.isComplete(position: $0.progress, duration: $0.duration)
-            }
-            : matchingEpisodes
-
-        return Array(unplayedEpisodes.enumerated())
-            .sorted { lhs, rhs in
-                let lhsDate = lhs.element.publicationDate ?? .distantPast
-                let rhsDate = rhs.element.publicationDate ?? .distantPast
-                guard lhsDate != rhsDate else {
-                    return sortOrder == .newest ? lhs.offset < rhs.offset : lhs.offset > rhs.offset
-                }
-                return sortOrder == .newest ? lhsDate > rhsDate : lhsDate < rhsDate
-            }
-            .map(\.element)
-    }
-
-    var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                Text("\(podcast.title) · \(episodes.count) episodes")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 16)
-
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundStyle(.secondary)
-                    TextField("Search episodes", text: $searchText)
-                }
-                .padding(.horizontal, 12)
-                .frame(maxWidth: .infinity)
-                .frame(height: 44)
-                .background(
-                    Color(uiColor: .secondarySystemGroupedBackground),
-                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                )
-                .padding(.horizontal, 16)
-                .padding(.bottom, 16)
-
-                HStack {
-                    Menu {
-                        Button("Newest first") {
-                            sortOrder = .newest
-                        }
-                        Button("Oldest first") {
-                            sortOrder = .oldest
-                        }
-                    } label: {
-                        HStack(spacing: 8) {
-                            Text(sortOrder.title)
-                            Image(systemName: "chevron.down")
-                                .font(.caption.weight(.semibold))
-                        }
-                    }
-                    .menuIndicator(.hidden)
-                    .accessibilityIdentifier("podcast.episodes.sort")
-                    .accessibilityLabel(sortOrder.title)
-
-                    Spacer(minLength: 0)
-
-                    HStack(spacing: 7) {
-                        Text("Hide played")
-                        Toggle("", isOn: $hidesPlayed)
-                            .labelsHidden()
-                            .accessibilityIdentifier("podcast.episodes.hidePlayed")
-                    }
-                }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 16)
-
-                if displayedEpisodes.isEmpty {
-                    ContentUnavailableView(
-                        "No Episodes",
-                        systemImage: "rectangle.stack",
-                        description: Text("No episodes match the current filters.")
-                    )
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 32)
-                } else {
-                    PodcastEpisodeRows(
-                        episodes: displayedEpisodes,
-                        podcastArtworkURL: podcast.artworkURL,
-                        onPlaybackDockScroll: onPlaybackDockScroll
-                    )
-                }
-            }
-        }
-        .playbackDockScrollBehavior(onDirection: onPlaybackDockScroll)
-        .background(Color(uiColor: .systemGroupedBackground))
-        .navigationTitle("Episodes")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-private struct PodcastEpisodeRows: View {
-    @Environment(DownloadService.self) private var downloads
-    @Environment(PlayerProxy.self) private var player
-
-    let episodes: [StoredEpisode]
-    let podcastArtworkURL: URL?
-    let onPlaybackDockScroll: @MainActor @Sendable (PlaybackDockScrollDirection) -> Void
-
-    var body: some View {
-        LazyVStack(spacing: 0) {
-            ForEach(Array(episodes.enumerated()), id: \.element.id) { index, episode in
-                let presentation = EpisodeRowPresentation(
-                    episode: episode,
-                    player: player,
-                    downloads: downloads,
-                    isQueued: player.queue.contains { $0.episodeID == episode.id }
-                )
-
-                NavigationLink {
-                    EpisodeDetailView(
-                        episodeID: episode.id,
-                        onPlaybackDockScroll: onPlaybackDockScroll
-                    )
-                } label: {
-                    EpisodeRow(
-                        title: episode.title,
-                        subtitle: presentation.subtitle,
-                        artworkURL: episode.artworkURL ?? podcastArtworkURL,
-                        state: presentation.state
-                    )
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(episode.title)
-                .background(Color(uiColor: .secondarySystemGroupedBackground))
-
-                if index < episodes.count - 1 {
-                    Divider()
-                        .padding(.leading, 96)
-                }
-            }
-        }
-    }
 }

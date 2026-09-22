@@ -1,5 +1,8 @@
 import XCTest
 
+// swiftlint:disable file_length
+
+// swiftlint:disable:next type_body_length
 final class EpisodeDetailUITests: PodKnotUITestCase {
     @MainActor
     func testBaselineEpisodeDetail() {
@@ -32,10 +35,7 @@ final class EpisodeDetailUITests: PodKnotUITestCase {
         XCTAssertTrue(fieldNotes.isHittable)
         scrollToHittable(unavailable)
 
-        let websiteRow = app.staticTexts["Episode Website"]
-        scrollToHittable(websiteRow)
-        XCTAssertTrue(websiteRow.isHittable)
-        XCTAssertTrue(app.staticTexts["Open"].isHittable)
+        XCTAssertFalse(app.staticTexts["Episode Website"].exists)
 
         launch(scenario: "populated")
         openEpisode(named: "Second Bearings")
@@ -45,6 +45,48 @@ final class EpisodeDetailUITests: PodKnotUITestCase {
         let miniPlayer = app.buttons["player.mini"]
         XCTAssertTrue(miniPlayer.waitForExistence(timeout: 5))
         XCTAssertTrue(miniPlayer.label.contains("Second Bearings"))
+    }
+
+    @MainActor
+    func testEpisodeMoreChangesUpNextAndPlayedState() {
+        launch(scenario: "alreadyFollowing")
+        openEpisode(named: "First Coordinates")
+
+        let more = app.buttons["episode.more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        more.tap()
+        let addToUpNext = app.buttons["episode.addToUpNext"]
+        XCTAssertTrue(addToUpNext.waitForExistence(timeout: 5))
+        addToUpNext.tap()
+
+        more.tap()
+        XCTAssertTrue(app.buttons["episode.removeFromUpNext"].waitForExistence(timeout: 5))
+
+        launch(scenario: "alreadyFollowing")
+        openEpisode(named: "First Coordinates")
+        let refreshedMore = app.buttons["episode.more"]
+        XCTAssertTrue(refreshedMore.waitForExistence(timeout: 5))
+        refreshedMore.tap()
+        let markPlayed = app.buttons["episode.markPlayed"]
+        XCTAssertTrue(markPlayed.waitForExistence(timeout: 5))
+        markPlayed.tap()
+        let replay = app.buttons["episode.play"]
+        XCTAssertTrue(replay.waitForExistence(timeout: 5))
+        XCTAssertEqual(replay.label, "Play Again")
+
+        let episodeInfo = app.navigationBars["Episode Info"]
+        let back = episodeInfo.buttons["BackButton"].exists
+            ? episodeInfo.buttons["BackButton"]
+            : episodeInfo.buttons.firstMatch
+        back.tap()
+        tab("Library").tap()
+        let podcast = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
+        XCTAssertTrue(podcast.waitForExistence(timeout: 5))
+        podcast.tap()
+        let rowReplay = app.buttons["Play Again First Coordinates"]
+        XCTAssertTrue(rowReplay.waitForExistence(timeout: 5))
+        rowReplay.tap()
+        XCTAssertTrue(app.buttons["player.mini"].waitForExistence(timeout: 5))
     }
 
     @MainActor
@@ -75,6 +117,8 @@ final class EpisodeDetailUITests: PodKnotUITestCase {
 
     @MainActor
     func testEpisodeDetailShowsChaptersAtCurrentPlaybackPosition() {
+        app.launchArguments.append("--podknot-long-chapter-times")
+        app.launchArguments.append("--podknot-hours-duration")
         launch(scenario: "playerChapters")
         openEpisode(named: "First Coordinates")
 
@@ -93,6 +137,294 @@ final class EpisodeDetailUITests: PodKnotUITestCase {
         XCTAssertTrue(activeChapter.label.contains("10:50"))
         XCTAssertTrue(activeChapter.label.contains("Forest signals"))
         XCTAssertTrue(activeChapter.label.contains("Playing"))
+
+        let oneHourChapter = app.descendants(matching: .any)["episode.chapter.4"]
+        scrollToHittable(oneHourChapter)
+        XCTAssertTrue(oneHourChapter.label.contains("1:11:11"))
+
+        let tenHourChapter = app.descendants(matching: .any)["episode.chapter.5"]
+        scrollToHittable(tenHourChapter)
+        XCTAssertTrue(tenHourChapter.label.contains("10:11:00"))
+    }
+
+    @MainActor
+    func testMarkPlayedSendsPlayActionToLoggedInServer() throws {
+        let server = try GPodderTestServer()
+        defer { server.stop() }
+        launch(
+            scenario: "alreadyFollowing",
+            environment: ["PODKNOT_GPO_SERVER_URL": server.url.absoluteString]
+        )
+        guard let initialRequest = server.waitForRequest(timeout: 5) else {
+            return XCTFail("Expected the logged-in app to contact the server")
+        }
+        XCTAssertEqual(initialRequest.method, "GET")
+        openEpisode(named: "First Coordinates")
+
+        let more = app.buttons["episode.more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        more.tap()
+        let markPlayed = app.buttons["episode.markPlayed"]
+        XCTAssertTrue(markPlayed.waitForExistence(timeout: 5))
+        markPlayed.tap()
+
+        guard let request = server.waitForAction(timeout: 10) else {
+            return XCTFail("Expected an episode action request; received \(server.requestPaths)")
+        }
+        XCTAssertEqual(request.method, "POST")
+        XCTAssertEqual(request.path, "/index.php/apps/gpoddersync/episode_action/create")
+        XCTAssertEqual(request.headers["authorization"], server.basicAuthorization)
+        let actions = try XCTUnwrap(try JSONSerialization.jsonObject(with: request.body) as? [[String: Any]])
+        XCTAssertEqual(actions.count, 1)
+        let action = try XCTUnwrap(actions.first)
+        XCTAssertEqual(action["podcast"] as? String, "https://fixtures.podknot.example/atlas.xml")
+        XCTAssertEqual(action["episode"] as? String, "https://fixtures.podknot.example/atlas-001.mp3")
+        XCTAssertEqual(action["guid"] as? String, "atlas-001")
+        XCTAssertEqual(action["action"] as? String, "play")
+        XCTAssertEqual(action["position"] as? Int, 1_979)
+        XCTAssertEqual(action["started"] as? Int, 0)
+        XCTAssertEqual(action["total"] as? Int, 1_979)
+        XCTAssertEqual(action["device"] as? String, "podknot-ui-test-device")
+        XCTAssertEqual(server.storedEpisodeActions.count, 1)
+        let storedAction = try XCTUnwrap(server.storedEpisodeActions.first)
+        XCTAssertTrue(NSDictionary(dictionary: storedAction).isEqual(to: action))
+    }
+    @MainActor
+    func testPartialPlaybackPositionUploadsToServer() throws {
+        let server = try GPodderTestServer()
+        defer { server.stop() }
+        launch(
+            scenario: "playerPaused",
+            environment: ["PODKNOT_GPO_SERVER_URL": server.url.absoluteString]
+        )
+        XCTAssertNotNil(server.waitForRequest(timeout: 5))
+
+        let miniPlayer = app.buttons["player.mini"]
+        XCTAssertTrue(miniPlayer.waitForExistence(timeout: 5))
+        miniPlayer.tap()
+        let progress = app.sliders["player.progress"]
+        XCTAssertTrue(progress.waitForExistence(timeout: 5))
+        progress.adjust(toNormalizedSliderPosition: 0.5)
+        let sliderValue = try XCTUnwrap(progress.value as? String)
+        let expectedPosition = try positionSeconds(from: sliderValue)
+        XCTAssertTrue((1 ..< 1_979).contains(expectedPosition))
+
+        let request = try XCTUnwrap(server.waitForAction(timeout: 10))
+        let actions = try XCTUnwrap(try JSONSerialization.jsonObject(with: request.body) as? [[String: Any]])
+        let action = try XCTUnwrap(actions.first)
+        XCTAssertEqual(action["guid"] as? String, "atlas-001")
+        XCTAssertEqual(action["action"] as? String, "play")
+        XCTAssertEqual(action["position"] as? Int, expectedPosition)
+        XCTAssertEqual(action["total"] as? Int, 1_979)
+    }
+
+    @MainActor
+    func testRemotePartialPositionIsAppliedToPlayer() throws {
+        let server = try GPodderTestServer(remoteEpisodeActions: [
+            Self.remotePlaybackAction(position: 777, timestamp: 1)
+        ])
+        defer { server.stop() }
+        launch(
+            scenario: "playerPaused",
+            environment: ["PODKNOT_GPO_SERVER_URL": server.url.absoluteString]
+        )
+
+        let miniPlayer = app.buttons["player.mini"]
+        XCTAssertTrue(miniPlayer.waitForExistence(timeout: 5))
+        miniPlayer.tap()
+        let progress = app.sliders["player.progress"]
+        XCTAssertTrue(progress.waitForExistence(timeout: 5))
+        let applied = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value == %@", "12:57 of 32:59"),
+            object: progress
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [applied], timeout: 10), .completed)
+    }
+
+    @MainActor
+    func testBackgroundSnapshotUploadsLatestPositionAfterRelaunch() throws {
+        let server = try GPodderTestServer()
+        defer { server.stop() }
+        let serverEnvironment = ["PODKNOT_GPO_SERVER_URL": server.url.absoluteString]
+        launch(
+            scenario: "playerPaused",
+            environment: serverEnvironment.merging(["PODKNOT_UI_BACKGROUND_POSITION": "1111"]) { _, new in new }
+        )
+        XCTAssertNotNil(server.waitForRequest(timeout: 5))
+
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5))
+        launch(scenario: "playerPaused", resetState: false, environment: serverEnvironment)
+        let miniPlayer = app.buttons["player.mini"]
+        XCTAssertTrue(miniPlayer.waitForExistence(timeout: 5))
+        miniPlayer.tap()
+        let progress = app.sliders["player.progress"]
+        XCTAssertTrue(progress.waitForExistence(timeout: 5))
+        let restored = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value == %@", "18:31 of 32:59"),
+            object: progress
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 10), .completed)
+
+        let request = try XCTUnwrap(server.waitForAction(timeout: 10))
+        let actions = try XCTUnwrap(try JSONSerialization.jsonObject(with: request.body) as? [[String: Any]])
+        let action = try XCTUnwrap(actions.first)
+        XCTAssertEqual(action["guid"] as? String, "atlas-001")
+        XCTAssertEqual(action["action"] as? String, "play")
+        XCTAssertEqual(action["position"] as? Int, 1_111)
+        XCTAssertEqual(action["total"] as? Int, 1_979)
+    }
+
+    @MainActor
+    func testRemotePlaybackStateIsAppliedFromServer() throws {
+        let played = Self.remotePlaybackAction(position: 1_979, timestamp: 1)
+        let server = try GPodderTestServer(remoteEpisodeActions: [played])
+        defer { server.stop() }
+        let environment = ["PODKNOT_GPO_SERVER_URL": server.url.absoluteString]
+
+        launch(scenario: "alreadyFollowing", environment: environment)
+        openLibraryEpisode(named: "First Coordinates")
+        assertPrimaryAction(label: "Play Again")
+
+        try server.setRemoteEpisodeActions([
+            played,
+            Self.remotePlaybackAction(position: 0, timestamp: 2)
+        ])
+        launch(scenario: "alreadyFollowing", resetState: false, environment: environment)
+        openLibraryEpisode(named: "First Coordinates")
+        assertPrimaryAction(label: "Play Episode")
+    }
+
+    @MainActor
+    func testMarkUnplayedSendsNextcloudCompatibleReset() throws {
+        let server = try GPodderTestServer(remoteEpisodeActions: [
+            Self.remotePlaybackAction(position: 1_979, timestamp: 1)
+        ])
+        defer { server.stop() }
+        launch(
+            scenario: "alreadyFollowing",
+            environment: ["PODKNOT_GPO_SERVER_URL": server.url.absoluteString]
+        )
+        openLibraryEpisode(named: "First Coordinates")
+        assertPrimaryAction(label: "Play Again")
+
+        let more = app.buttons["episode.more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        more.tap()
+        let markUnplayed = app.buttons["episode.markUnplayed"]
+        XCTAssertTrue(markUnplayed.waitForExistence(timeout: 5))
+        markUnplayed.tap()
+
+        let request = try XCTUnwrap(server.waitForAction(timeout: 10))
+        let actions = try XCTUnwrap(try JSONSerialization.jsonObject(with: request.body) as? [[String: Any]])
+        let action = try XCTUnwrap(actions.first)
+        XCTAssertEqual(actions.count, 1)
+        XCTAssertEqual(action["guid"] as? String, "atlas-001")
+        XCTAssertEqual(action["action"] as? String, "play")
+        XCTAssertEqual(action["position"] as? Int, 0)
+        XCTAssertEqual(action["started"] as? Int, 0)
+        XCTAssertEqual(action["total"] as? Int, 1_979)
+        XCTAssertEqual(server.storedEpisodeActions.count, 1)
+        let storedAction = try XCTUnwrap(server.storedEpisodeActions.first)
+        XCTAssertTrue(NSDictionary(dictionary: storedAction).isEqual(to: action))
+    }
+
+    @MainActor
+    func testFailedPlayedUploadRetriesWithoutChangingAction() throws {
+        let server = try GPodderTestServer(actionPostFailures: [500])
+        defer { server.stop() }
+        launch(
+            scenario: "alreadyFollowing",
+            environment: ["PODKNOT_GPO_SERVER_URL": server.url.absoluteString]
+        )
+        openEpisode(named: "First Coordinates")
+
+        let more = app.buttons["episode.more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        more.tap()
+        let markPlayed = app.buttons["episode.markPlayed"]
+        XCTAssertTrue(markPlayed.waitForExistence(timeout: 5))
+        markPlayed.tap()
+        let failedRequest = try XCTUnwrap(server.waitForAction(timeout: 10))
+        XCTAssertTrue(server.storedEpisodeActions.isEmpty)
+
+        tab("Settings").tap()
+        let gPodder = app.buttons["settings.sync.gpodder"]
+        XCTAssertTrue(gPodder.waitForExistence(timeout: 5))
+        gPodder.tap()
+        let failedStatus = app.descendants(matching: .any)["sync.failed"]
+        XCTAssertTrue(failedStatus.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.alerts["gPodder Sync"].waitForExistence(timeout: 1))
+        let syncNow = app.buttons["sync.now"]
+        XCTAssertTrue(syncNow.waitForExistence(timeout: 5))
+        let enabled = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "enabled == true"),
+            object: syncNow
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 5), .completed)
+        syncNow.tap()
+
+        let retriedRequest = try XCTUnwrap(server.waitForAction(timeout: 10))
+        XCTAssertEqual(retriedRequest.path, failedRequest.path)
+        XCTAssertEqual(retriedRequest.headers["authorization"], failedRequest.headers["authorization"])
+        let failedActions = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: failedRequest.body) as? [[String: Any]]
+        )
+        let retriedActions = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: retriedRequest.body) as? [[String: Any]]
+        )
+        XCTAssertEqual(failedActions.count, retriedActions.count)
+        XCTAssertTrue(NSDictionary(dictionary: failedActions[0]).isEqual(to: retriedActions[0]))
+        XCTAssertEqual(server.storedEpisodeActions.count, 1)
+        XCTAssertTrue(NSDictionary(dictionary: server.storedEpisodeActions[0]).isEqual(to: retriedActions[0]))
+        XCTAssertTrue(app.descendants(matching: .any)["sync.connected"].waitForExistence(timeout: 5))
+    }
+
+    private func positionSeconds(from sliderValue: String) throws -> Int {
+        let clock = try XCTUnwrap(sliderValue.split(separator: " ").first)
+        let fields = clock.split(separator: ":")
+        guard fields.count == 2,
+              let minutes = Int(fields[0]),
+              let seconds = Int(fields[1])
+        else {
+            XCTFail("Unexpected playback position: \(sliderValue)")
+            return -1
+        }
+        return minutes * 60 + seconds
+    }
+
+    private static func remotePlaybackAction(position: Int, timestamp: Int) -> [String: Any] {
+        [
+            "podcast": "https://fixtures.podknot.example/atlas.xml",
+            "episode": "https://fixtures.podknot.example/atlas-001.mp3",
+            "guid": "atlas-001",
+            "action": "play",
+            "timestamp": timestamp,
+            "position": position,
+            "started": 0,
+            "total": 1_979,
+            "device": "remote-device"
+        ]
+    }
+
+    @MainActor
+    private func openLibraryEpisode(named title: String) {
+        tab("Library").tap()
+        let podcast = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
+        XCTAssertTrue(podcast.waitForExistence(timeout: 5))
+        podcast.tap()
+        let episode = app.buttons[title]
+        XCTAssertTrue(episode.waitForExistence(timeout: 5))
+        episode.tap()
+        XCTAssertTrue(app.navigationBars["Episode Info"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    private func assertPrimaryAction(label: String) {
+        let action = app.buttons.matching(
+            NSPredicate(format: "identifier == %@ AND label == %@", "episode.play", label)
+        ).firstMatch
+        XCTAssertTrue(action.waitForExistence(timeout: 10))
     }
 
     @MainActor
@@ -130,3 +462,4 @@ final class EpisodeDetailUITests: PodKnotUITestCase {
     }
 
 }
+// swiftlint:enable file_length

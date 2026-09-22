@@ -37,16 +37,17 @@ public struct RSSFeedParser: Sendable {
             guard usedGUIDs.insert(guid).inserted else {
                 return .failure(.invalidFeed)
             }
+            let description = item.contentEncoded?.nonEmpty ?? item.description?.nonEmpty
             episodes.append(Episode(
                 guid: guid,
                 title: episodeTitle,
                 author: item.author?.nonEmpty,
-                description: item.contentEncoded?.nonEmpty ?? item.description?.nonEmpty,
+                description: description,
                 enclosureURL: enclosureURL,
                 publicationDate: date(from: item.publicationDate),
                 duration: duration(from: item.duration),
                 artworkURL: item.artworkURL,
-                chapters: chapters(from: item.chapterAttributes)
+                chapters: chapters(from: item.chapterAttributes, fallbackHTML: description)
             ))
         }
 
@@ -86,7 +87,12 @@ public struct RSSFeedParser: Sendable {
             guard let minutes = Double(parts[0]), let remainder = Double(parts[1]) else { return nil }
             seconds = minutes * 60 + remainder
         case 3:
-            guard let hours = Double(parts[0]), let minutes = Double(parts[1]), let remainder = Double(parts[2]) else { return nil }
+            guard let hours = Double(parts[0]),
+                  let minutes = Double(parts[1]),
+                  let remainder = Double(parts[2])
+            else {
+                return nil
+            }
             seconds = hours * 3_600 + minutes * 60 + remainder
         default:
             return nil
@@ -94,18 +100,52 @@ public struct RSSFeedParser: Sendable {
         guard let seconds, seconds.isFinite, seconds >= 0 else { return nil }
         return seconds
     }
-    private func chapters(from attributes: [(title: String, start: String)]) -> [Chapter] {
+    private func chapters(
+        from attributes: [(title: String, start: String)],
+        fallbackHTML: String?
+    ) -> [Chapter] {
+        if !attributes.isEmpty {
+            var starts = Set<TimeInterval>()
+            return attributes.compactMap { attribute in
+                guard let title = attribute.title.nonEmpty,
+                      let startTime = duration(from: attribute.start),
+                      starts.insert(startTime).inserted
+                else {
+                    return nil
+                }
+                return Chapter(title: title, startTime: startTime)
+            }
+            .sorted { $0.startTime < $1.startTime }
+        }
+
+        guard let fallbackHTML else { return [] }
+        let lineBreakTags = #"<\s*br\s*/?\s*>|</\s*(?:p|div|li|h[1-6])\s*>"#
+        let plainText = fallbackHTML
+            .replacingOccurrences(of: lineBreakTags, with: "\n", options: .regularExpression)
+            .replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
+            .decodingCommonHTMLEntities
+        guard let matcher = try? NSRegularExpression(
+            pattern: #"^\s*((?:\d+:)?\d+:\d{2}(?:\.\d+)?)\s*(?:[-–—:]\s*)?(.+?)\s*$"#
+        ) else {
+            return []
+        }
+
         var starts = Set<TimeInterval>()
-        return attributes.compactMap { attribute in
-            guard let title = attribute.title.nonEmpty,
-                  let startTime = duration(from: attribute.start),
-                  starts.insert(startTime).inserted
+        let parsed = plainText.components(separatedBy: .newlines).compactMap { line -> Chapter? in
+            let range = NSRange(line.startIndex..., in: line)
+            guard let match = matcher.firstMatch(in: line, range: range),
+                  let startRange = Range(match.range(at: 1), in: line),
+                  let titleRange = Range(match.range(at: 2), in: line),
+                  let startTime = duration(from: String(line[startRange])),
+                  starts.insert(startTime).inserted,
+                  let title = String(line[titleRange]).nonEmpty
             else {
                 return nil
             }
             return Chapter(title: title, startTime: startTime)
         }
-        .sorted { $0.startTime < $1.startTime }
+        guard parsed.count >= 2 else { return [] }
+        return parsed.sorted { $0.startTime < $1.startTime }
     }
 
 }
@@ -173,7 +213,9 @@ private final class Delegate: NSObject, XMLParserDelegate {
     }
 
     func parser(_ parser: XMLParser, foundCDATA CDATABlock: Data) {
-        text += String(decoding: CDATABlock, as: UTF8.self)
+        if let value = String(bytes: CDATABlock, encoding: .utf8) {
+            text += value
+        }
     }
 
     func parser(
@@ -186,27 +228,10 @@ private final class Delegate: NSObject, XMLParserDelegate {
         let value = text.nonEmpty
         let path = elements
 
-        if var item = currentItem {
-            switch element {
-            case "title": item.title = value
-            case "author": item.author = value
-            case "description": item.description = value
-            case "encoded": item.contentEncoded = value
-            case "guid": item.guid = value
-            case "pubdate": item.publicationDate = value
-            case "duration": item.duration = value
-            default: break
-            }
-            currentItem = item
+        if currentItem != nil {
+            updateCurrentItem(element: element, value: value)
         } else {
-            switch element {
-            case "title": channel.title = value
-            case "author": channel.author = value
-            case "description": channel.description = value
-            case "url" where path.suffix(2) == ["image", "url"]:
-                channel.artworkURL = value.flatMap(URL.init(string:))
-            default: break
-            }
+            updateChannel(element: element, value: value, path: path)
         }
 
         if element == "item", let item = currentItem {
@@ -216,12 +241,48 @@ private final class Delegate: NSObject, XMLParserDelegate {
         _ = elements.popLast()
         text = ""
     }
+
+    private func updateCurrentItem(element: String, value: String?) {
+        guard var item = currentItem else { return }
+        switch element {
+        case "title": item.title = value
+        case "author": item.author = value
+        case "description": item.description = value
+        case "encoded": item.contentEncoded = value
+        case "guid": item.guid = value
+        case "pubdate": item.publicationDate = value
+        case "duration": item.duration = value
+        default: break
+        }
+        currentItem = item
+    }
+
+    private func updateChannel(element: String, value: String?, path: [String]) {
+        switch element {
+        case "title": channel.title = value
+        case "author": channel.author = value
+        case "description": channel.description = value
+        case "url" where path.suffix(2) == ["image", "url"]:
+            channel.artworkURL = value.flatMap(URL.init(string:))
+        default: break
+        }
+    }
 }
 
 private extension String {
     var nonEmpty: String? {
         let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
+    }
+
+    var decodingCommonHTMLEntities: String {
+        replacingOccurrences(of: "&nbsp;", with: " ")
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&#39;", with: "'")
+            .replacingOccurrences(of: "&apos;", with: "'")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
     }
 
     var rssName: String {

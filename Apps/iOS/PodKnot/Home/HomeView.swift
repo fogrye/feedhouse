@@ -12,6 +12,7 @@ struct HomeView: View {
     @Environment(DownloadService.self) private var downloads
     @Environment(LibraryStore.self) private var libraryStore
     @Environment(PlayerProxy.self) private var player
+    @State private var markingPlayedFailed = false
 
     private var followedEpisodes: [StoredEpisode] {
         let followedFeedIDs = Set(libraryStore.snapshot.podcasts.map(\.feedID))
@@ -76,6 +77,12 @@ struct HomeView: View {
         .navigationDestination(for: EpisodeID.self) { episodeID in
             EpisodeDetailView(episodeID: episodeID, onPlaybackDockScroll: onPlaybackDockScroll)
         }
+        .alert("Couldn’t Mark Episode as Played", isPresented: $markingPlayedFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Try again.")
+        }
+
     }
 
     private func episodeLink(_ episode: StoredEpisode, identifier: String) -> some View {
@@ -94,7 +101,43 @@ struct HomeView: View {
                 state: presentation.state
             )
         }
-        .listRowInsets(.init())
+        .accessibilityActions {
+            Button("Mark as Played") {
+                markPlayed(episode.id)
+            }
+            Button("Add to Queue") {
+                player.addToQueue(episode.id)
+            }
+        }
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            Button {
+                markPlayed(episode.id)
+            } label: {
+                Label("Mark as Played", systemImage: "checkmark.circle")
+            }
+            .accessibilityIdentifier("episode.markPlayed")
+            .tint(.green)
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            Button {
+                player.addToQueue(episode.id)
+            } label: {
+                Label("Add to Queue", systemImage: "text.badge.plus")
+            }
+            .accessibilityIdentifier("episode.addToQueue")
+            .tint(.accentColor)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 16))
         .accessibilityIdentifier("\(identifier).\(episode.id.feedID.rawValue):\(episode.id.guid)")
+    }
+
+    private func markPlayed(_ episodeID: EpisodeID) {
+        do {
+            try libraryStore.setPlayed(episodeID, isPlayed: true)
+            player.removeQueue(episodeID)
+        } catch {
+            markingPlayedFailed = true
+        }
     }
 }
