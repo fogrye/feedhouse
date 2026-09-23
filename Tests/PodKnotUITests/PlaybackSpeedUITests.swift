@@ -19,7 +19,8 @@ final class PlaybackSpeedUITests: PodKnotUITestCase {
         center.press(forDuration: 0.6, thenDragTo: center.withOffset(CGVector(dx: 0, dy: -88)))
 
         let dial = app.descendants(matching: .any)["player.speedDial"]
-        XCTAssertFalse(dial.exists)
+        XCTAssertTrue(dial.waitForNonExistence(timeout: 2))
+        XCTAssertTrue(speed.waitForExistence(timeout: 2))
         XCTAssertEqual(speed.value as? String, "0.8×")
 
         speed.tap()
@@ -51,9 +52,10 @@ final class PlaybackSpeedUITests: PodKnotUITestCase {
         let center = speed.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         center.press(forDuration: 0.6, thenDragTo: center.withOffset(CGVector(dx: 0, dy: 88)))
 
+        XCTAssertTrue(speed.waitForExistence(timeout: 2))
         XCTAssertTrue(speed.isHittable)
         XCTAssertEqual(speed.value as? String, "1.3×")
-        XCTAssertFalse(app.descendants(matching: .any)["player.speedDial"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["player.speedDial"].waitForNonExistence(timeout: 2))
     }
 
     @MainActor
@@ -75,6 +77,7 @@ final class PlaybackSpeedUITests: PodKnotUITestCase {
             withVelocity: .fast,
             thenHoldForDuration: 1.2
         )
+        XCTAssertTrue(speed.waitForExistence(timeout: 2))
         XCTAssertEqual(speed.value as? String, "1×")
 
         center.press(
@@ -83,9 +86,10 @@ final class PlaybackSpeedUITests: PodKnotUITestCase {
             withVelocity: .fast,
             thenHoldForDuration: 0.9
         )
+        XCTAssertTrue(speed.waitForExistence(timeout: 2))
         let acceleratedRate = Double((speed.value as? String ?? "").dropLast()) ?? 0
         XCTAssertGreaterThanOrEqual(acceleratedRate, 1.3)
         XCTAssertTrue(speed.isHittable)
-        XCTAssertFalse(app.descendants(matching: .any)["player.speedDial"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["player.speedDial"].waitForNonExistence(timeout: 2))
     }
 }

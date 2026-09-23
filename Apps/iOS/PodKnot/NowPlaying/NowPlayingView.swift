@@ -18,6 +18,7 @@ struct NowPlayingView: View {
     @State private var dialOffset: CGFloat = 0
     @State private var spinStage = 0
     @State private var menuOpen = false
+    @State private var speedControlHidden = false
     var body: some View {
         GeometryReader { viewport in
             Group {
@@ -79,15 +80,13 @@ private extension NowPlayingView {
             .transaction { $0.animation = nil }
         }
         .overlay(alignment: .bottomLeading) {
-            if let dialRate {
-                PlaybackSpeedOverlay(
-                    rate: dialRate,
-                    origin: dialOrigin,
-                    offset: dialOffset,
-                    spinStage: spinStage,
-                    onSelect: selectDialRate, onDismiss: { self.dialRate = nil }
-                )
-            }
+            PlaybackSpeedOverlay(
+                rate: $dialRate,
+                origin: dialOrigin,
+                offset: dialOffset,
+                spinStage: $spinStage, speedControlHidden: $speedControlHidden,
+                onSelect: selectDialRate
+            )
         }
         .frame(width: viewport.width, height: viewport.height)
     }
@@ -166,9 +165,9 @@ private extension NowPlayingView {
                 .frame(width: width)
                 .padding(.top, 16)
                 .padding(.bottom, 16)
-                .opacity(dialRate == nil && !menuOpen ? 1 : 0)
-                .allowsHitTesting(dialRate == nil && !menuOpen)
-                .accessibilityHidden(dialRate != nil || menuOpen)
+                .opacity(!speedControlHidden && !menuOpen ? 1 : 0)
+                .allowsHitTesting(!speedControlHidden && !menuOpen)
+                .accessibilityHidden(speedControlHidden || menuOpen)
                 .overlay(alignment: .bottom) { if menuOpen { PlaybackSpeedMenuHint() } }
         }
     }
@@ -343,7 +342,7 @@ private extension NowPlayingView {
             dialRate: $dialRate,
             dialOrigin: $dialOrigin,
             dialOffset: $dialOffset,
-            spinStage: $spinStage,
+            spinStage: $spinStage, speedControlHidden: $speedControlHidden,
             menuOpen: $menuOpen,
             onSelect: selectDialRate
         )

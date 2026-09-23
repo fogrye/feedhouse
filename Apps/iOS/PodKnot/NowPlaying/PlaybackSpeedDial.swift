@@ -51,24 +51,59 @@ enum PlaybackSpeedRates {
     }
 }
 
+/// Grows from the left-middle: right, up, and down share one spring progress.
+struct LiquidSpeedDialShape: Shape {
+    var progress: CGFloat
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let fraction = min(1, max(0, progress))
+        let width = 44 + (rect.width - 44) * fraction
+        let height = 44 + (rect.height - 44) * fraction
+        let bounds = CGRect(x: 0, y: rect.midY - height / 2, width: width, height: height)
+        return Path(roundedRect: bounds, cornerRadius: 22 + 4 * fraction)
+    }
+}
+
+@MainActor
+private enum PlaybackSpeedMotion {
+    static func dismiss(rate: Binding<Double?>, hidden: Binding<Bool>, stage: Binding<Int>) {
+        withAnimation(.easeOut(duration: 0.16), completionCriteria: .logicallyComplete) {
+            rate.wrappedValue = nil
+        } completion: {
+            guard rate.wrappedValue == nil else { return }
+            hidden.wrappedValue = false
+            stage.wrappedValue = 0
+        }
+    }
+}
+
 struct PlaybackSpeedDial: View {
     let rate: Double
     let origin: Double
     let offset: CGFloat
     let onSelect: (Double) -> Void
+    @State private var formed = false
+    private let dialHeight: CGFloat = 201
+    private let selectedY: CGFloat = 55
 
     var body: some View {
+        let shell = LiquidSpeedDialShape(progress: formed ? 1 : 0)
         ZStack {
-            RoundedRectangle(cornerRadius: 26)
+            shell
                 .fill(.ultraThinMaterial)
                 .overlay {
-                    RoundedRectangle(cornerRadius: 26)
+                    shell
                         .fill(Color(red: 0.92, green: 0.96, blue: 1).opacity(0.75))
                 }
                 .overlay {
-                    RoundedRectangle(cornerRadius: 26)
-                        .strokeBorder(.white.opacity(0.9), lineWidth: 2)
+                    shell.stroke(.white.opacity(0.9), lineWidth: 2)
                 }
+                .frame(width: 104, height: dialHeight)
 
             RoundedRectangle(cornerRadius: 18)
                 .strokeBorder(.white, lineWidth: 2)
@@ -77,8 +112,10 @@ struct PlaybackSpeedDial: View {
                         .fill(Color(red: 0.89, green: 0.98, blue: 0.99).opacity(0.82))
                 }
                 .frame(width: 76, height: 50)
-                .offset(y: 77)
+                .offset(y: selectedY)
                 .allowsHitTesting(false)
+                .opacity(formed ? 1 : 0)
+                .animation(.easeOut(duration: 0.14).delay(0.16), value: formed)
             ZStack {
                 let selectedStep = Int((offset / PlaybackSpeedRates.stepHeight).rounded())
                 let allowed = PlaybackSpeedRates.steps(from: origin)
@@ -99,11 +136,11 @@ struct PlaybackSpeedDial: View {
                                 .opacity(max(0.2, 1 - distance * 0.18))
                         )
                         .blur(radius: max(0, distance - 2) * 1.5)
-                        .offset(x: min(distance * distance * 1.3, 24), y: 77 + position)
+                        .offset(x: min(distance * distance * 1.3, 24), y: selectedY + position)
                         .accessibilityHidden(true)
                 }
             }
-            .frame(width: 104, height: 245)
+            .frame(width: 104, height: dialHeight)
             .mask {
                 LinearGradient(
                     stops: [
@@ -115,12 +152,19 @@ struct PlaybackSpeedDial: View {
                     startPoint: .top,
                     endPoint: .bottom
                 )
-                .frame(width: 104, height: 245)
+                .frame(width: 104, height: dialHeight)
             }
+            .opacity(formed ? 1 : 0)
+            .animation(.easeOut(duration: 0.14).delay(0.16), value: formed)
         }
-        .frame(width: 104, height: 245)
+        .frame(width: 104, height: dialHeight)
         .clipShape(RoundedRectangle(cornerRadius: 26))
         .contentShape(RoundedRectangle(cornerRadius: 26))
+        .onAppear {
+            withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) {
+                formed = true
+            }
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Precise playback speed")
         .accessibilityValue(PlaybackSpeedRates.text(rate))
@@ -135,38 +179,54 @@ struct PlaybackSpeedDial: View {
 }
 
 struct PlaybackSpeedOverlay: View {
-    let rate: Double
+    @Binding var rate: Double?
     let origin: Double
     let offset: CGFloat
-    let spinStage: Int
+    @Binding var spinStage: Int
+    @Binding var speedControlHidden: Bool
     let onSelect: (Double) -> Void
-    let onDismiss: () -> Void
 
     var body: some View {
         Color.clear
             .contentShape(Rectangle())
-            .onTapGesture(perform: onDismiss)
+            .onTapGesture {
+                PlaybackSpeedMotion.dismiss(rate: $rate, hidden: $speedControlHidden, stage: $spinStage)
+            }
+            .allowsHitTesting(rate != nil)
             .overlay(alignment: .bottomLeading) {
-                PlaybackSpeedDial(rate: rate, origin: origin, offset: offset, onSelect: onSelect)
-                    .accessibilityIdentifier("player.speedDial")
-                    .padding(.leading, 10)
-                    .padding(.bottom, 108)
+                if let rate {
+                    PlaybackSpeedDial(rate: rate, origin: origin, offset: offset, onSelect: onSelect)
+                        .accessibilityIdentifier("player.speedDial")
+                        .shadow(color: .black.opacity(0.14), radius: 18, y: 10)
+                        .padding(.leading, 10)
+                        .padding(.bottom, 108)
+                        .transition(.asymmetric(
+                            insertion: .scale(scale: 0.94, anchor: .bottom)
+                                .combined(with: .offset(y: 8)),
+                            removal: .opacity
+                                .combined(with: .scale(scale: 0.96, anchor: .bottom))
+                                .combined(with: .offset(y: 8))
+                        ))
+                }
             }
             .overlay(alignment: .bottom) {
-                HStack(spacing: 0) {
-                    ForEach(1 ... 3, id: \.self) { stage in
-                        Text(PlaybackSpeedRates.spinLabels[stage - 1])
-                            .font(.system(size: 12, weight: .medium, design: .rounded))
-                            .foregroundStyle(Color.primary.opacity(spinStage == stage ? 0.75 : 0.3))
-                            .frame(maxWidth: .infinity)
+                if rate != nil {
+                    HStack(spacing: 0) {
+                        ForEach(1 ... 3, id: \.self) { stage in
+                            Text(PlaybackSpeedRates.spinLabels[stage - 1])
+                                .font(.system(size: 12, weight: .medium, design: .rounded))
+                                .foregroundStyle(Color.primary.opacity(spinStage == stage ? 0.75 : 0.3))
+                                .frame(maxWidth: .infinity)
+                        }
                     }
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 35)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Spin speed")
+                    .accessibilityValue(spinStage == 0 ? "Off" : PlaybackSpeedRates.spinLabels[spinStage - 1])
+                    .accessibilityIdentifier("player.spinSpeed")
+                    .transition(.opacity.combined(with: .offset(y: 8)))
                 }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 35)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Spin speed")
-                .accessibilityValue(spinStage == 0 ? "Off" : PlaybackSpeedRates.spinLabels[spinStage - 1])
-                .accessibilityIdentifier("player.spinSpeed")
             }
     }
 }
@@ -191,6 +251,7 @@ struct PlaybackSpeedButton: UIViewRepresentable {
     @Binding var dialOrigin: Double
     @Binding var dialOffset: CGFloat
     @Binding var spinStage: Int
+    @Binding var speedControlHidden: Bool
     @Binding var menuOpen: Bool
     let onSelect: (Double) -> Void
 
@@ -218,10 +279,10 @@ struct PlaybackSpeedButton: UIViewRepresentable {
     func updateUIView(_ button: UIButton, context: Context) {
         context.coordinator.parent = self
         let rate = player.playback.rate
-        button.setTitle(dialRate == nil ? PlaybackSpeedRates.text(rate) : "", for: .normal)
+        button.setTitle(speedControlHidden ? "" : PlaybackSpeedRates.text(rate), for: .normal)
         button.setTitleColor(UIColor.label.withAlphaComponent(0.72), for: .normal)
         button.accessibilityValue = PlaybackSpeedRates.text(rate)
-        button.accessibilityElementsHidden = dialRate != nil
+        button.accessibilityElementsHidden = speedControlHidden
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIButton, context: Context) -> CGSize? {
@@ -240,7 +301,7 @@ struct PlaybackSpeedButton: UIViewRepresentable {
         init(_ parent: PlaybackSpeedButton) { self.parent = parent }
 
         @objc func showMenu(_ button: UIButton) {
-            guard parent.dialRate == nil else { return }
+            guard !parent.speedControlHidden else { return }
             guard let interaction = button.interactions.compactMap({ $0 as? UIEditMenuInteraction }).first else {
                 return
             }
@@ -298,8 +359,11 @@ struct PlaybackSpeedButton: UIViewRepresentable {
                 parent.spinStage = 1
                 stageFeedback = UISelectionFeedbackGenerator()
                 stageFeedback?.prepare()
-                parent.dialRate = startRate
                 parent.dialOffset = 0
+                parent.speedControlHidden = true
+                withAnimation(.spring(response: 0.25, dampingFraction: 0.72)) {
+                    parent.dialRate = startRate
+                }
             case .changed:
                 let location = recognizer.location(in: button)
                 let stage = PlaybackSpeedRates.spinStage(for: location.x - startX)
@@ -320,9 +384,11 @@ struct PlaybackSpeedButton: UIViewRepresentable {
                 parent.onSelect(PlaybackSpeedRates.adjusted(from: startRate, translation: travel))
             case .ended, .cancelled, .failed:
                 stageFeedback = nil
-                parent.spinStage = 0
-                parent.dialOffset = 0
-                parent.dialRate = nil
+                PlaybackSpeedMotion.dismiss(
+                    rate: parent.$dialRate,
+                    hidden: parent.$speedControlHidden,
+                    stage: parent.$spinStage
+                )
             default:
                 break
             }
