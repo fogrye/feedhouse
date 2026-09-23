@@ -28,7 +28,6 @@ enum PlaybackDockTab: Hashable, CaseIterable {
 
 enum PlaybackDockScrollDirection: Sendable, Equatable {
     case downward
-    case upward
     case top
 }
 
@@ -45,32 +44,38 @@ private struct PlaybackDockScrollBehavior: ViewModifier {
     let onDirection: @MainActor @Sendable (PlaybackDockScrollDirection) -> Void
 
     @State private var lastReportedDragTranslation: CGFloat = 0
+    @State private var isAtTop = true
     func body(content: Content) -> some View {
-        content.onScrollPhaseChange { _, phase, context in
-            let offset = context.geometry.contentOffset.y + context.geometry.contentInsets.top
-            guard phase != .idle else {
-                if offset <= 0 {
+        content
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                geometry.contentOffset.y + geometry.contentInsets.top <= 0
+            } action: { _, atTop in
+                isAtTop = atTop
+                if atTop {
                     onDirection(.top)
                 }
-                return
             }
-
-            guard let velocity = context.velocity, abs(velocity.dy) >= 12 else { return }
-            onDirection(velocity.dy < 0 ? .downward : .upward)
-        }
-        .simultaneousGesture(
-            DragGesture()
-                .onChanged { value in
-                    let delta = value.translation.height - lastReportedDragTranslation
-                    guard abs(delta) >= 12 else { return }
-                    onDirection(delta < 0 ? .downward : .upward)
-                    lastReportedDragTranslation = value.translation.height
-                }
-                .onEnded { _ in
-                    lastReportedDragTranslation = 0
-                }
-        )
-}
+            .onScrollPhaseChange { _, phase, context in
+                guard !isAtTop, phase != .idle,
+                      let velocity = context.velocity, velocity.dy <= -12
+                else { return }
+                onDirection(.downward)
+            }
+            .simultaneousGesture(
+                DragGesture()
+                    .onChanged { value in
+                        let delta = value.translation.height - lastReportedDragTranslation
+                        guard abs(delta) >= 12 else { return }
+                        lastReportedDragTranslation = value.translation.height
+                        if delta < 0, !isAtTop {
+                            onDirection(.downward)
+                        }
+                    }
+                    .onEnded { _ in
+                        lastReportedDragTranslation = 0
+                    }
+            )
+    }
 }
 
 struct PlaybackDock: View {
@@ -78,6 +83,7 @@ struct PlaybackDock: View {
     let theme: AppTheme
     @Binding var selection: PlaybackDockTab
     let isCompact: Bool
+    let onExpand: () -> Void
     let onOpen: (PlayerRenderSnapshot) -> Void
 
     static func contentHeight(isCompact: Bool, hasPlayer: Bool) -> CGFloat {
@@ -211,20 +217,23 @@ struct PlaybackDock: View {
 
     private var compactLayout: some View {
         HStack(spacing: 0) {
-            Image(systemName: selection.systemImage)
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(theme.primary)
-                .frame(width: 24, height: 24)
-                .frame(width: 55, height: 44)
-                .background {
-                    selectionSurface(
-                        RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    )
-                }
-                .frame(width: 76, height: 56)
-                .accessibilityLabel("\(selection.label) tab selected")
-                .accessibilityAddTraits(.isSelected)
-
+            Button(action: onExpand) {
+                Image(systemName: selection.systemImage)
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(theme.primary)
+                    .frame(width: 24, height: 24)
+                    .frame(width: 55, height: 44)
+                    .background {
+                        selectionSurface(
+                            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        )
+                    }
+                    .frame(width: 76, height: 56)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("playback.dock.selectedTab")
+            .accessibilityLabel("\(selection.label) tab selected")
+            .accessibilityAddTraits(.isSelected)
             MiniPlayer(
                 player: player,
                 primary: theme.primary,

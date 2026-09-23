@@ -40,10 +40,10 @@ struct AppShell: View {
                 player: player,
                 theme: theme,
                 selection: $selection,
-                isCompact: isPlaybackDockCompact
-            ) { snapshot in
-                playerPresentation.present(snapshot)
-            }
+                isCompact: isPlaybackDockCompact,
+                onExpand: { setPlaybackDockCompact(false) },
+                onOpen: { snapshot in playerPresentation.present(snapshot) }
+            )
             .offset(y: 12)
         }
         .background {
@@ -136,7 +136,7 @@ struct AppShell: View {
         case .downward:
             guard player.prepared != nil else { return }
             setPlaybackDockCompact(true)
-        case .upward, .top:
+        case .top:
             setPlaybackDockCompact(false)
         }
     }

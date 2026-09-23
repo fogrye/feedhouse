@@ -153,7 +153,7 @@ final class AppShellUITests: PodKnotUITestCase {
     }
 
     @MainActor
-    func testPlaybackDockCollapsesAndExpandsWithRootScrollDirection() {
+    func testPlaybackDockExpandsOnlyAtScrollTop() {
         app.launchArguments.append("--podknot-dock-scroll-fixture")
         launch(scenario: "populated")
 
@@ -172,17 +172,44 @@ final class AppShellUITests: PodKnotUITestCase {
         tab("Home").tap()
         let home = app.collectionViews.firstMatch
         XCTAssertTrue(home.waitForExistence(timeout: 5))
-        home.swipeUp()
+        for _ in 0 ..< 4 {
+            home.swipeUp()
+        }
 
         let compactDock = app.descendants(matching: .any)["playback.dock.compact"]
         XCTAssertTrue(compactDock.waitForExistence(timeout: 5))
         XCTAssertEqual(compactDock.frame.height, 56, accuracy: 1)
         XCTAssertTrue(expandedDock.waitForNonExistence(timeout: 5))
 
-        home.swipeDown()
+        let start = home.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+        let end = home.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.42))
+        start.press(forDuration: 0.2, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+        XCTAssertTrue(compactDock.exists, "Reversing scroll direction below the top must keep the dock compact")
+
+        for _ in 0 ..< 4 {
+            home.swipeDown()
+        }
         XCTAssertTrue(expandedDock.waitForExistence(timeout: 5))
         XCTAssertTrue(compactDock.waitForNonExistence(timeout: 5))
     }
+    @MainActor
+    func testSelectedCompactTabExpandsDock() {
+        app.launchArguments.append("--podknot-dock-scroll-fixture")
+        launch(scenario: "populated")
+
+        tab("Home").tap()
+        let home = app.collectionViews.firstMatch
+        XCTAssertTrue(home.waitForExistence(timeout: 5))
+        home.swipeUp()
+
+        let compactDock = app.descendants(matching: .any)["playback.dock.compact"]
+        XCTAssertTrue(compactDock.waitForExistence(timeout: 5))
+        compactDock.buttons["playback.dock.selectedTab"].tap()
+
+        XCTAssertTrue(app.descendants(matching: .any)["playback.dock.expanded"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Home"].exists)
+    }
+
     @MainActor
     func testCompactDockKeepsLastSettingsRowClear() {
         launch(scenario: "populated")
