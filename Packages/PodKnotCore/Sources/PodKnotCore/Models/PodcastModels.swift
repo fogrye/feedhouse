@@ -148,7 +148,7 @@ public struct FeedResponseMetadata: Sendable, Equatable {
 public enum FeedFetchOutcome: Sendable, Equatable {
     case modified(Podcast, FeedResponseMetadata)
     case notModified(FeedResponseMetadata)
-    case failure(LoadingFailure)
+    case failure(LoadingFailure, FeedResponseMetadata? = nil)
 }
 
 public enum FeedURLNormalizer {

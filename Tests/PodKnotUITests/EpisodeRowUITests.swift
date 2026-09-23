@@ -40,4 +40,62 @@ final class EpisodeRowUITests: PodKnotUITestCase {
             XCTAssertTrue(row.waitForExistence(timeout: 5), "Missing \(identifier) catalog row")
         }
     }
+
+    @MainActor
+    func testNinetyFivePercentCurrentEpisodeUsesReplayAction() {
+        launch(scenario: "playerPaused")
+
+        let miniPlayer = app.buttons["player.mini"]
+        XCTAssertTrue(miniPlayer.waitForExistence(timeout: 5))
+        miniPlayer.tap()
+        let progress = app.sliders["player.progress"]
+        XCTAssertTrue(progress.waitForExistence(timeout: 5))
+        progress.adjust(toNormalizedSliderPosition: 0.95)
+        XCTAssertTrue((progress.value as? String)?.contains("31:") == true)
+
+        let minimize = app.buttons["Minimize player"]
+        XCTAssertTrue(minimize.waitForExistence(timeout: 5))
+        minimize.tap()
+        openPodcastRows()
+        let replay = app.buttons["Replay First Coordinates"]
+        XCTAssertTrue(replay.waitForExistence(timeout: 5))
+        XCTAssertEqual(replay.label, "Replay First Coordinates")
+    }
+
+    @MainActor
+    func testMarkPlayedShowsReplayActionInPodcastRow() {
+        launch(scenario: "alreadyFollowing")
+        tab("Home").tap()
+        let episode = app.buttons.matching(
+            NSPredicate(format: "identifier ENDSWITH %@", ":atlas-001")
+        ).firstMatch
+        XCTAssertTrue(episode.waitForExistence(timeout: 5))
+        episode.tap()
+
+        let more = app.buttons["episode.more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        more.tap()
+        let markPlayed = app.buttons["episode.markPlayed"]
+        XCTAssertTrue(markPlayed.waitForExistence(timeout: 5))
+        markPlayed.tap()
+
+        let episodeInfo = app.navigationBars["Episode Info"]
+        let back = episodeInfo.buttons["BackButton"].exists
+            ? episodeInfo.buttons["BackButton"]
+            : episodeInfo.buttons.firstMatch
+        back.tap()
+        openPodcastRows()
+        let replay = app.buttons["Replay First Coordinates"]
+        XCTAssertTrue(replay.waitForExistence(timeout: 5))
+        XCTAssertEqual(replay.label, "Replay First Coordinates")
+    }
+
+    @MainActor
+    private func openPodcastRows() {
+        tab("Library").tap()
+        let podcast = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
+        XCTAssertTrue(podcast.waitForExistence(timeout: 5))
+        podcast.tap()
+        XCTAssertTrue(app.buttons["First Coordinates"].waitForExistence(timeout: 5))
+    }
 }

@@ -5,8 +5,8 @@ import PodKnotCore
 
 final class PlayerProxyTests: XCTestCase {
     @MainActor
-    func testPreparedFallbackIsInstalledWithCurrentIdentityBeforeAnyPlayerSurfaceReadsIt() throws {
-        let fixture = try makeFixture()
+    func testPreparedFallbackIsInstalledWithCurrentIdentityBeforeAnyPlayerSurfaceReadsIt() async throws {
+        let fixture = try await makeFixture()
         let controller = PlaybackController(library: fixture.store, engine: ManualPlaybackEngine())
         let proxy = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
 
@@ -20,8 +20,8 @@ final class PlayerProxyTests: XCTestCase {
     }
 
     @MainActor
-    func testPeriodicClockEventsOnlyReplaceClockProjection() throws {
-        let fixture = try makeFixture()
+    func testPeriodicClockEventsOnlyReplaceClockProjection() async throws {
+        let fixture = try await makeFixture()
         let engine = ManualPlaybackEngine()
         let controller = PlaybackController(library: fixture.store, engine: engine)
         let proxy = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
@@ -42,8 +42,8 @@ final class PlayerProxyTests: XCTestCase {
     }
 
     @MainActor
-    func testRejectedDirectActionKeepsConfirmedProjectionsUntouched() throws {
-        let fixture = try makeFixture()
+    func testRejectedDirectActionKeepsConfirmedProjectionsUntouched() async throws {
+        let fixture = try await makeFixture()
         let controller = PlaybackController(library: fixture.store, engine: ManualPlaybackEngine())
         let proxy = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
 
@@ -60,8 +60,8 @@ final class PlayerProxyTests: XCTestCase {
     }
 
     @MainActor
-    func testProxyCommandsUseSingleControllerQueueAuthority() throws {
-        let fixture = try makeFixture()
+    func testProxyCommandsUseSingleControllerQueueAuthority() async throws {
+        let fixture = try await makeFixture()
         let engine = ManualPlaybackEngine()
         let controller = PlaybackController(library: fixture.store, engine: engine)
         let proxy = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
@@ -81,8 +81,8 @@ final class PlayerProxyTests: XCTestCase {
     }
 
     @MainActor
-    private func makeFixture() throws -> (store: LibraryStore, a: EpisodeID, b: EpisodeID, c: EpisodeID) {
-        let store = try LibraryStore(inMemory: true)
+    private func makeFixture() async throws -> (store: LibraryStore, a: EpisodeID, b: EpisodeID, c: EpisodeID) {
+        let store = try await LibraryStore.open(inMemory: true)
         let podcast = Podcast(
             requestedURL: URL(string: "https://example.com/feed.xml")!,
             effectiveURL: URL(string: "https://example.com/feed.xml")!,
@@ -93,7 +93,7 @@ final class PlayerProxyTests: XCTestCase {
                 Episode(guid: "c", title: "C", enclosureURL: URL(string: "https://example.com/c.mp3")!, duration: 100),
             ]
         )
-        guard case let .followed(feedID) = try store.follow(podcast) else {
+        guard case let .followed(feedID) = try await store.follow(podcast) else {
             throw ProxyTestError.failedToFollow
         }
         return (

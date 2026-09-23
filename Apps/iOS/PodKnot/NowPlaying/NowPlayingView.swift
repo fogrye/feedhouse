@@ -11,6 +11,7 @@ struct NowPlayingView: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var presentingQueue = false
     @State private var markingPlayedFailed = false
+    @State private var pendingPlayedMutations: Set<EpisodeID> = []
     var body: some View {
         GeometryReader { viewport in
             Group {
@@ -268,6 +269,7 @@ private extension NowPlayingView {
             setPlayed(episodeID, isPlayed: !isPlayed)
         }
         .accessibilityIdentifier(isPlayed ? "player.markUnplayed" : "player.markPlayed")
+        .disabled(pendingPlayedMutations.contains(episodeID))
         Button("Episode Info", systemImage: "info.circle") {
             onOpenEpisode(episodeID, false)
         }
@@ -282,10 +284,14 @@ private extension NowPlayingView {
         return ProgressRules.isComplete(position: episode.progress, duration: episode.duration)
     }
     private func setPlayed(_ episodeID: EpisodeID, isPlayed: Bool) {
-        do {
-            try libraryStore.setPlayed(episodeID, isPlayed: isPlayed)
-        } catch {
-            markingPlayedFailed = true
+        guard pendingPlayedMutations.insert(episodeID).inserted else { return }
+        Task { @MainActor in
+            defer { pendingPlayedMutations.remove(episodeID) }
+            do {
+                try await libraryStore.setPlayed(episodeID, isPlayed: isPlayed)
+            } catch {
+                markingPlayedFailed = true
+            }
         }
     }
     private func episodeMetadata(for prepared: PreparedSnapshot) -> [String] {

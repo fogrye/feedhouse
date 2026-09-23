@@ -334,6 +334,23 @@ final class CoreIngestionTests: XCTestCase {
             XCTAssertEqual(metadata.retryAfter, now.addingTimeInterval(120))
         }
     }
+    func testRSSFetchPreservesRetryAfterForHTTPFailures() async throws {
+        let now = Date(timeIntervalSince1970: 1_789_000_000)
+        try await withRoute({ _ in
+            .response(503, "", headers: ["Retry-After": "120"])
+        }) { route in
+            let outcome = try await RSSClient(session: route.session).fetch(
+                url: "https://example.com/unavailable",
+                now: now
+            )
+
+            guard case .failure(.httpStatus(503), let metadata) = outcome else {
+                return XCTFail("Expected HTTP 503 with response metadata")
+            }
+            XCTAssertEqual(metadata?.retryAfter, now.addingTimeInterval(120))
+        }
+    }
+
 
     func testRSSFetchUsesExpiresWhenCacheControlHasNoMaxAge() async throws {
         try await withRoute({ _ in

@@ -2,7 +2,7 @@ import Foundation
 import PodKnotCore
 import SwiftData
 
-struct StoredPodcast: Equatable {
+struct StoredPodcast: Equatable, Sendable {
     let feedID: FeedID
     let requestedURL: URL
     let effectiveURL: URL
@@ -12,7 +12,7 @@ struct StoredPodcast: Equatable {
     let artworkURL: URL?
 }
 
-struct StoredEpisode: Equatable {
+struct StoredEpisode: Equatable, Sendable {
     let id: EpisodeID
     let title: String
     let author: String?
@@ -26,12 +26,12 @@ struct StoredEpisode: Equatable {
     let chapters: [Chapter]
 }
 
-struct DownloadMetadata: Equatable {
+struct DownloadMetadata: Equatable, Sendable {
     let relativePath: String
     let byteCount: Int64
 }
 
-struct LibrarySnapshot: Equatable {
+struct LibrarySnapshot: Equatable, Sendable {
     let podcasts: [StoredPodcast]
     let episodes: [StoredEpisode]
     let current: EpisodeID?
@@ -55,14 +55,76 @@ struct LibrarySnapshot: Equatable {
     )
 }
 
-enum FollowOutcome: Equatable {
+struct LibraryListProjection: Equatable, Sendable {
+    let podcasts: [StoredPodcast]
+    let latestEpisodeByFeed: [FeedID: EpisodeID]
+}
+
+enum FollowOutcome: Equatable, Sendable {
     case followed(FeedID)
     case alreadyFollowing(FeedID)
 }
 
-enum LibrarySyncMutation: Equatable, Sendable {
+struct LibrarySyncRequest: Sendable {
+    let domain: GPodderSyncDomain
+    let urgency: GPodderSyncUrgency
+}
+
+struct LibraryDatabaseResult<Value: Sendable>: Sendable {
+    let value: Value
+    let snapshot: LibrarySnapshot?
+    let libraryList: LibraryListProjection?
+    let syncRequests: [LibrarySyncRequest]
+}
+
+enum GPodderSyncDomain: String, Codable, Sendable {
+    case subscriptions = "subscription"
+    case playback
+}
+
+enum GPodderSyncUrgency: Equatable, Sendable {
+    case immediate
+    case deferred
+}
+
+enum GPodderSyncPayload: Equatable, Sendable {
     case subscription(url: URL, isSubscribed: Bool)
-    case episode(GPodderEpisodeAction)
+    case playback(GPodderEpisodeAction)
+}
+
+struct GPodderSyncMarkerSnapshot: Equatable, Sendable {
+    let markerKey: String
+    let generation: UUID
+    let domain: GPodderSyncDomain
+    let entityID: String
+    let modifiedAt: Date
+    let payload: GPodderSyncPayload
+}
+
+struct SyncAccountSnapshot: Equatable, Sendable {
+    let generation: UUID
+    let serverURL: URL
+    let username: String
+    let deviceID: String
+    let subscriptionCursor: Int
+    let actionCursor: Int
+    let subscriptionLastPulledAt: Date?
+    let actionLastPulledAt: Date?
+    let lastFullActionPull: Date?
+    let lastSuccessfulSync: Date?
+}
+
+struct PodcastActionCursorSnapshot: Equatable, Sendable {
+    let generation: UUID
+    let feedID: FeedID
+    let cursor: Int
+    let lastPulledAt: Date?
+}
+
+struct PodcastHydrationSnapshot: Sendable {
+    let feedID: FeedID
+    let url: URL
+    let validators: FeedRequestValidators
 }
 
 enum LibraryStoreError: Error, Equatable {
@@ -71,6 +133,7 @@ enum LibraryStoreError: Error, Equatable {
     case invalidDownloadPath
     case invalidByteCount
     case durationUnavailable
+    case syncAccountUnavailable
     case saveFailed
 }
 
@@ -80,6 +143,25 @@ enum SchemaV1: VersionedSchema {
         StoredPodcastRecord.self,
         StoredEpisodeRecord.self,
         StoredPlaybackRecord.self
+    ]
+}
+
+enum SchemaV2: VersionedSchema {
+    static let versionIdentifier = Schema.Version(2, 0, 0)
+    static let models: [any PersistentModel.Type] = [
+        StoredPodcastRecord.self,
+        StoredEpisodeRecord.self,
+        StoredPlaybackRecord.self,
+        StoredSyncAccountRecord.self,
+        StoredSyncMarkerRecord.self,
+        StoredPodcastActionCursorRecord.self
+    ]
+}
+
+enum PodKnotMigrationPlan: SchemaMigrationPlan {
+    static let schemas: [any VersionedSchema.Type] = [SchemaV1.self, SchemaV2.self]
+    static let stages: [MigrationStage] = [
+        .lightweight(fromVersion: SchemaV1.self, toVersion: SchemaV2.self)
     ]
 }
 
@@ -165,4 +247,84 @@ final class StoredPlaybackRecord {
         position = 0
         rate = 1
     }
+}
+
+// Sync persistence
+
+@Model
+final class StoredSyncMarkerRecord {
+    @Attribute(.unique) var key: String
+    var generation: String
+    var domainRaw: String
+    var entityID: String
+    var modifiedAt: Date
+
+    init(markerKey: String, generation: UUID, domainRaw: String, entityID: String, modifiedAt: Date) {
+        key = markerKey
+        self.generation = generation.uuidString
+        self.domainRaw = domainRaw
+        self.entityID = entityID
+        self.modifiedAt = modifiedAt
+    }
+
+    var markerIdentifier: String { key }
+}
+
+@Model
+final class StoredSyncAccountRecord {
+    @Attribute(.unique) var stableID: String
+    var generation: String
+    var serverURL: String
+    var username: String
+    var deviceID: String
+    var subscriptionCursor: Int
+    var actionCursor: Int
+    var subscriptionLastPulledAt: Date?
+    var actionLastPulledAt: Date?
+    var lastFullActionPull: Date?
+    var lastSuccessfulSync: Date?
+
+    init(
+        generation: UUID,
+        serverURL: String,
+        username: String,
+        deviceID: String,
+        subscriptionCursor: Int = 0,
+        actionCursor: Int = 0,
+        subscriptionLastPulledAt: Date? = nil,
+        actionLastPulledAt: Date? = nil,
+        lastFullActionPull: Date? = nil,
+        lastSuccessfulSync: Date? = nil
+    ) {
+        stableID = "gpodder"
+        self.generation = generation.uuidString
+        self.serverURL = serverURL
+        self.username = username
+        self.deviceID = deviceID
+        self.subscriptionCursor = subscriptionCursor
+        self.actionCursor = actionCursor
+        self.subscriptionLastPulledAt = subscriptionLastPulledAt
+        self.actionLastPulledAt = actionLastPulledAt
+        self.lastFullActionPull = lastFullActionPull
+        self.lastSuccessfulSync = lastSuccessfulSync
+    }
+}
+
+@Model
+final class StoredPodcastActionCursorRecord {
+    @Attribute(.unique) var key: String
+    var generation: String
+    var feedID: String
+    var cursor: Int
+    var lastPulledAt: Date?
+
+    init(cursorKey: String, generation: UUID, feedID: String, cursor: Int, lastPulledAt: Date?) {
+        key = cursorKey
+        self.generation = generation.uuidString
+        self.feedID = feedID
+        self.cursor = cursor
+        self.lastPulledAt = lastPulledAt
+    }
+
+    var cursorIdentifier: String { key }
 }

@@ -23,6 +23,9 @@ enum UITestFixtureCatalog {
         case storageFull
         case offlineDownloaded
         case offlineUnavailable
+        case syncUseServer
+        case syncMerge
+        case syncStress
     }
 
     static var currentScenario: Scenario? {
@@ -39,6 +42,19 @@ enum UITestFixtureCatalog {
 
     private static var hasManyEpisodesFixture: Bool {
         ProcessInfo.processInfo.arguments.contains("--podknot-many-episodes")
+    }
+    private static let saveDelayControl = FixtureSaveDelayControl()
+
+    private static var delaysLibrarySave: Bool {
+        ProcessInfo.processInfo.arguments.contains("--podknot-delay-library-save")
+    }
+    private static var hasSyncStressFixture: Bool {
+        ProcessInfo.processInfo.arguments.contains("--podknot-sync-stress")
+    }
+    private static func makeLibrarySaveHook() -> (@Sendable () throws -> Void)? {
+        guard delaysLibrarySave else { return nil }
+        let control = saveDelayControl
+        return { control.delayFirstPostSeedSave() }
     }
 
     static var usesConnectedGPodderFixture: Bool {
@@ -144,7 +160,7 @@ enum UITestFixtureCatalog {
     }
 
     @MainActor
-    static func makeLibraryStore(for scenario: Scenario) throws -> LibraryStore {
+    static func makeLibraryStore(for scenario: Scenario) async throws -> LibraryStore {
         let directory = try fixtureDirectory(for: scenario)
         if resetsState {
             UserDefaults.standard.removeObject(forKey: "podknot.theme")
@@ -156,11 +172,18 @@ enum UITestFixtureCatalog {
                 )
             }
         }
+        if resetsState {
+            saveDelayControl.reset()
+        }
         if resetsState, FileManager.default.fileExists(atPath: directory.path) {
             try FileManager.default.removeItem(at: directory)
         }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        return try LibraryStore(storeURL: directory.appendingPathComponent("Library.store"))
+        let saveHook = makeLibrarySaveHook()
+        return try await LibraryStore.open(
+            storeURL: directory.appendingPathComponent("Library.store"),
+            saveHook: saveHook
+        )
     }
 
     static func downloadsDirectory(for scenario: Scenario) throws -> URL {
@@ -183,11 +206,17 @@ enum UITestFixtureCatalog {
     }
 
     @MainActor
-    static func seed(_ scenario: Scenario, into store: LibraryStore) throws {
+    static func seed(_ scenario: Scenario, into store: LibraryStore) async throws {
         switch scenario {
         case .populated, .playerPaused, .playerChapters, .buffering, .playbackFailure, .unknownDuration,
-                .alreadyFollowing, .downloadFailure, .storageFull, .offlineDownloaded, .offlineUnavailable:
-            let outcome = try store.follow(atlas(for: scenario))
+                .alreadyFollowing, .downloadFailure, .storageFull, .offlineDownloaded, .offlineUnavailable,
+                .syncUseServer, .syncMerge:
+            if scenario == .populated,
+               ProcessInfo.processInfo.arguments.contains("--podknot-library-date-order") {
+                _ = try await store.follow(missingArtworkPodcast)
+                _ = try await store.follow(localOnlyPodcast)
+            }
+            let outcome = try await store.follow(atlas(for: scenario))
             let feedID: FeedID
             switch outcome {
             case .followed(let id), .alreadyFollowing(let id):
@@ -196,57 +225,77 @@ enum UITestFixtureCatalog {
             let current = EpisodeID(feedID: feedID, guid: "atlas-001")
             if scenario == .populated || scenario == .playerPaused || scenario == .playerChapters ||
                 scenario == .buffering || scenario == .playbackFailure || scenario == .unknownDuration ||
-                scenario == .offlineDownloaded {
-                try store.setPlayback(
+                scenario == .offlineDownloaded || scenario == .syncUseServer || scenario == .syncMerge {
+                try await store.setPlayback(
                     current: current,
                     position: scenario == .playerPaused || scenario == .playerChapters ||
-                        scenario == .offlineDownloaded ? 768 : 0
+                        scenario == .offlineDownloaded || scenario == .syncUseServer || scenario == .syncMerge
+                        ? 768 : 0
                 )
             }
-            if scenario == .populated || scenario == .offlineDownloaded {
-                try store.setQueue([
+            if scenario == .populated || scenario == .offlineDownloaded ||
+                scenario == .syncUseServer || scenario == .syncMerge {
+                try await store.setQueue([
                     EpisodeID(feedID: feedID, guid: "atlas-002"),
                     EpisodeID(feedID: feedID, guid: "atlas-003")
                 ])
             }
+            if scenario == .syncUseServer || scenario == .syncMerge {
+                try await store.setPlayed(EpisodeID(feedID: feedID, guid: "atlas-004"), isPlayed: true)
+                _ = try await store.follow(localOnlyPodcast)
+            }
             if hasManyEpisodesFixture {
-                try store.setPlayed(EpisodeID(feedID: feedID, guid: "atlas-003"), isPlayed: true)
+                try await store.setPlayed(EpisodeID(feedID: feedID, guid: "atlas-003"), isPlayed: true)
+            }
+        case .syncStress:
+            if hasSyncStressFixture {
+                for podcast in await makeStressPodcasts() {
+                    _ = try await store.follow(podcast)
+                }
             }
 
         case .missingArtwork:
-            let outcome = try store.follow(missingArtworkPodcast)
+            let outcome = try await store.follow(missingArtworkPodcast)
             let feedID: FeedID
             switch outcome {
             case .followed(let id), .alreadyFollowing(let id):
                 feedID = id
             }
-            try store.setPlayback(
+            try await store.setPlayback(
                 current: EpisodeID(feedID: feedID, guid: "no-art-001"),
                 position: 0
             )
+
         case .emptyLibrary, .directorySearch, .searchNoResults, .directoryFailure, .rssFailure:
             break
+        }
+        if delaysLibrarySave {
+            saveDelayControl.armAfterSeeding()
         }
     }
 
     @MainActor
-    static func configure(_ downloads: DownloadService, for scenario: Scenario, store: LibraryStore) throws {
+    static func configure(
+        _ downloads: DownloadService,
+        for scenario: Scenario,
+        store: LibraryStore
+    ) async throws {
         guard let episode = store.snapshot.episodes.first(where: { $0.id.guid == "atlas-001" }) else {
             return
         }
 
         switch scenario {
         case .downloadFailure:
-            try downloads.applyFixture(.failed(.transport(message: "Offline")), to: episode)
+            try await downloads.applyFixture(.failed(.transport(message: "Offline")), to: episode)
         case .storageFull:
-            try downloads.applyFixture(.failed(.storageFull), to: episode)
-        case .offlineDownloaded:
-            try downloads.applyFixture(.downloaded(Data("offline fixture audio".utf8)), to: episode)
+            try await downloads.applyFixture(.failed(.storageFull), to: episode)
+        case .offlineDownloaded, .syncUseServer, .syncMerge:
+            try await downloads.applyFixture(.downloaded(Data("offline fixture audio".utf8)), to: episode)
         case .offlineUnavailable:
-            try downloads.applyFixture(.failed(.transport(message: "Offline")), to: episode)
+            try await downloads.applyFixture(.failed(.transport(message: "Offline")), to: episode)
         case .emptyLibrary, .populated, .playerPaused, .playerChapters, .buffering, .playbackFailure,
                 .unknownDuration, .directorySearch, .searchNoResults, .directoryFailure, .rssFailure,
-                .alreadyFollowing, .missingArtwork:
+                .alreadyFollowing, .missingArtwork, .syncStress:
             break
         }
     }
@@ -259,10 +308,11 @@ enum UITestFixtureCatalog {
     @MainActor
     static func configure(_ engine: ManualPlaybackEngine, for scenario: Scenario) {
         switch scenario {
-        case .populated, .playerPaused, .playerChapters, .offlineDownloaded:
+        case .populated, .playerPaused, .playerChapters, .offlineDownloaded, .syncUseServer, .syncMerge:
             engine.emitPrepared(duration: 1979)
             let defaultPosition = scenario == .playerPaused || scenario == .playerChapters ||
-                scenario == .offlineDownloaded ? 768.0 : 0
+                scenario == .offlineDownloaded || scenario == .syncUseServer || scenario == .syncMerge
+                ? 768.0 : 0
             engine.emitTime(engine.currentPosition() ?? defaultPosition)
             engine.emitTransport(isPlaying: false)
         case .buffering:
@@ -278,7 +328,7 @@ enum UITestFixtureCatalog {
             engine.emitPrepared(duration: 1200)
             engine.emitTransport(isPlaying: false)
         case .emptyLibrary, .directorySearch, .searchNoResults, .directoryFailure, .rssFailure, .alreadyFollowing,
-                .downloadFailure, .storageFull, .offlineUnavailable:
+                .downloadFailure, .storageFull, .offlineUnavailable, .syncStress:
             break
         }
         if let rawPosition = ProcessInfo.processInfo.environment["PODKNOT_UI_BACKGROUND_POSITION"],
@@ -304,6 +354,39 @@ enum UITestFixtureCatalog {
 
     private static func session(for scenario: Scenario) -> URLSession {
         URLSession(configuration: downloadSessionConfiguration(for: scenario))
+    }
+
+    @concurrent
+    static func makeStressPodcasts() async -> [Podcast] {
+        let chapters = (0 ..< 5).map { index in
+            Chapter(title: "Stress Chapter \(index + 1)", startTime: TimeInterval(index * 300))
+        }
+
+        return (1 ... 20).map { feedNumber in
+            let feedID = String(format: "%02d", feedNumber)
+            let feedURL = URL(string: "https://fixtures.podknot.example/stress-\(feedID).xml")!
+            let episodes = (1 ... 500).map { episodeNumber in
+                let guid = String(format: "stress-%02d-%03d", feedNumber, episodeNumber)
+                return Episode(
+                    guid: guid,
+                    title: String(format: "Stress Episode %02d-%03d", feedNumber, episodeNumber),
+                    enclosureURL: URL(string: "https://fixtures.podknot.example/\(guid).mp3")!,
+                    publicationDate: Date(
+                        timeIntervalSince1970: TimeInterval(1_800_000_000 + feedNumber * 500 + episodeNumber)
+                    ),
+                    duration: 1800,
+                    chapters: chapters
+                )
+            }
+            return Podcast(
+                requestedURL: feedURL,
+                effectiveURL: feedURL,
+                title: "Stress Feed \(feedID)",
+                author: "PodKnot",
+                description: "A stable sync performance fixture.",
+                episodes: episodes
+            )
+        }
     }
 
     private static let atlasDirectory = DirectoryPodcast(
@@ -348,14 +431,17 @@ enum UITestFixtureCatalog {
                 : data.title,
             description: number == 1 ? atlasFirstEpisodeDescription : nil,
             enclosureURL: URL(string: "https://fixtures.podknot.example/atlas-\(String(format: "%03d", number)).mp3")!,
-            publicationDate: hasManyEpisodesFixture ? Date(timeIntervalSince1970: data.date) : nil,
+            publicationDate: hasManyEpisodesFixture
+                || ProcessInfo.processInfo.arguments.contains("--podknot-library-date-order")
+                ? Date(timeIntervalSince1970: data.date) : nil,
             duration: data.duration,
             chapters: number == 1 && scenario == .playerChapters ? playerChapters : []
         )
     }
 
     private static func atlas(for scenario: Scenario) -> Podcast {
-        let episodeCount = hasManyEpisodesFixture ? atlasEpisodeData.count : 3
+        let episodeCount = hasManyEpisodesFixture ? atlasEpisodeData.count :
+            (scenario == .syncUseServer || scenario == .syncMerge ? 4 : 3)
         let episodes = atlasEpisodeData.prefix(episodeCount).enumerated().map {
             atlasEpisode(number: $0.offset + 1, data: $0.element, scenario: scenario)
         } + dockScrollEpisodes(for: scenario)
@@ -390,6 +476,24 @@ enum UITestFixtureCatalog {
         }
     }
 
+    private static let localOnlyPodcast = Podcast(
+        requestedURL: URL(string: "https://fixtures.podknot.example/local-only.xml")!,
+        effectiveURL: URL(string: "https://fixtures.podknot.example/local-only.xml")!,
+        title: "Local Only Dispatches",
+        author: "PodKnot",
+        description: "A local-only fixture podcast.",
+        episodes: [
+            Episode(
+                guid: "local-only-001",
+                title: "Local Only Dispatch",
+                enclosureURL: URL(string: "https://fixtures.podknot.example/local-only-001.mp3")!,
+                publicationDate: ProcessInfo.processInfo.arguments.contains("--podknot-library-date-order")
+                    ? Date(timeIntervalSince1970: atlasEpisodeData[0].date - 86_400) : nil,
+                duration: 1200
+            )
+        ]
+    )
+
     private static let missingArtworkPodcast = Podcast(
         requestedURL: URL(string: "https://fixtures.podknot.example/no-art.xml")!,
         effectiveURL: URL(string: "https://fixtures.podknot.example/no-art.xml")!,
@@ -405,6 +509,36 @@ enum UITestFixtureCatalog {
             )
         ]
     )
+}
+
+private final class FixtureSaveDelayControl: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isArmed = false
+    private var hasDelayed = false
+
+    func reset() {
+        lock.withLock {
+            isArmed = false
+            hasDelayed = false
+        }
+    }
+
+    func armAfterSeeding() {
+        lock.withLock {
+            isArmed = true
+        }
+    }
+
+    func delayFirstPostSeedSave() {
+        let shouldDelay = lock.withLock {
+            guard isArmed, !hasDelayed else { return false }
+            hasDelayed = true
+            return true
+        }
+        if shouldDelay {
+            Thread.sleep(forTimeInterval: 2)
+        }
+    }
 }
 
 private final class FixtureURLProtocol: URLProtocol {

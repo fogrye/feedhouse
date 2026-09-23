@@ -1,0 +1,12 @@
+name: podknot-real-server-tests
+services:
+  gopodder:
+    image: ghcr.io/cbrgm/gopodder@sha256:24912e326d96de48abc5929391ab626f73eb6b7157930a3fec55f3a522b833ec
+    command: serve --db-path /data/gopodder.db
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - gopodder-data:/data
+
+volumes:
+  gopodder-data:

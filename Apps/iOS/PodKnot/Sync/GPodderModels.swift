@@ -6,6 +6,28 @@ struct GPodderConfiguration: Codable, Hashable, Sendable {
     let deviceID: String
 }
 
+enum GPodderConnectionStrategy: Equatable, Sendable {
+    case useServer
+    case merge
+}
+struct GPodderServerCapabilities: Equatable, Sendable {
+    let kind: GPodderServerKind
+    let supportsPodcastActionFilter: Bool
+    let supportsAggregatedActions: Bool
+}
+
+enum GPodderServerKind: String, Codable, Equatable, Sendable {
+    case standard
+    case nextcloud
+}
+
+enum GPodderEpisodeActionQuery: Equatable, Sendable {
+    case incremental(since: Int)
+    case podcast(url: String, since: Int)
+    case full
+}
+
+
 struct GPodderEpisodeAction: Codable, Equatable, Identifiable, Sendable {
     let podcast: String
     let episode: String
@@ -51,7 +73,16 @@ struct GPodderEpisodeAction: Codable, Equatable, Identifiable, Sendable {
         episode = try container.decode(String.self, forKey: .episode)
         guid = try container.decodeIfPresent(String.self, forKey: .guid)
         action = try container.decode(String.self, forKey: .action).lowercased()
-        timestamp = try GPodderTimestamp(from: container.superDecoder(forKey: .timestamp)).value
+        if let value = try container.decodeIfPresent(GPodderTimestamp.self, forKey: .timestamp)?.value {
+            timestamp = value
+        } else if let value = decoder.userInfo[.gPodderServerTimestamp] as? Int {
+            timestamp = value
+        } else {
+            throw DecodingError.keyNotFound(
+                CodingKeys.timestamp,
+                .init(codingPath: decoder.codingPath, debugDescription: "Missing action and server timestamp")
+            )
+        }
         position = try container.decodeIfPresent(Int.self, forKey: .position)
         started = try container.decodeIfPresent(Int.self, forKey: .started)
         total = try container.decodeIfPresent(Int.self, forKey: .total)
@@ -111,16 +142,10 @@ struct GPodderEpisodeActionPullResult: Codable, Equatable, Sendable {
 struct GPodderEpisodeActionPushResult: Codable, Equatable, Sendable {
     let rewrites: [GPodderURLRewrite]
     let serverTimestamp: Int?
-    let rejectedActions: [GPodderEpisodeAction]
 
-    init(
-        rewrites: [GPodderURLRewrite],
-        serverTimestamp: Int?,
-        rejectedActions: [GPodderEpisodeAction] = []
-    ) {
+    init(rewrites: [GPodderURLRewrite], serverTimestamp: Int?) {
         self.rewrites = rewrites
         self.serverTimestamp = serverTimestamp
-        self.rejectedActions = rejectedActions
     }
 }
 
@@ -132,6 +157,7 @@ enum GPodderError: Error, Equatable, LocalizedError, Sendable {
     case server(Int)
     case http(Int)
     case transport(String)
+    case unsupportedQueryParameter(String)
 
     var errorDescription: String? {
         switch self {
@@ -149,8 +175,14 @@ enum GPodderError: Error, Equatable, LocalizedError, Sendable {
             "Request failed (\(statusCode))"
         case .transport(let description):
             description
-        }
+        case .unsupportedQueryParameter:
+            "The server does not support this action query parameter"
     }
+}
+}
+
+extension CodingUserInfoKey {
+    static let gPodderServerTimestamp = CodingUserInfoKey(rawValue: "gPodderServerTimestamp")!
 }
 
 struct GPodderTimestamp: Decodable, Sendable {

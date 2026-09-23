@@ -6,8 +6,9 @@ struct GPodderSettingsView: View {
 
     @State private var serverURL = ""
     @State private var username = ""
-    @State private var secret = ""
     @State private var showingError = false
+    @State private var secret = ""
+    @State private var showingConnectionStrategy = false
 
     var body: some View {
         Group {
@@ -23,6 +24,35 @@ struct GPodderSettingsView: View {
             Button("OK", role: .cancel) {}
         } message: { message in
             Text(message)
+        }
+        .confirmationDialog("Choose Connection Strategy", isPresented: $showingConnectionStrategy) {
+            Button("Use Server State", role: .destructive) {
+                connect(strategy: .useServer)
+            }
+            Button("Merge With This iPhone") {
+                connect(strategy: .merge)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(
+                "Replace subscriptions and listening progress on this iPhone. Downloads and queue stay here.\n\n" +
+                    "Keep subscriptions from both. Server listening progress wins where it exists."
+            )
+        }
+    }
+
+    private func connect(strategy: GPodderConnectionStrategy) {
+        guard let url = validServerURL else { return }
+        let enteredUsername = username
+        let enteredSecret = secret
+        Task {
+            await sync.connect(
+                serverURL: url,
+                username: enteredUsername,
+                secret: enteredSecret,
+                strategy: strategy
+            )
+            showingError = !sync.isConnected && sync.errorMessage != nil
         }
     }
 
@@ -63,10 +93,7 @@ struct GPodderSettingsView: View {
                     Text("Password or app token")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
-                    SecureField("", text: $secret, prompt: Text("Stored securely"))
-                        .textContentType(.password)
-                        .accessibilityIdentifier("sync.secret")
-                        .disabled(isSetupBusy)
+                    secretField
                 }
             } footer: {
                 Text("Credentials are stored securely in Keychain.")
@@ -92,13 +119,7 @@ struct GPodderSettingsView: View {
                 .disabled(!hasValidCredentials || isSetupBusy)
 
                 Button {
-                    guard let url = validServerURL else { return }
-                    let enteredUsername = username
-                    let enteredSecret = secret
-                    Task {
-                        await sync.connect(serverURL: url, username: enteredUsername, secret: enteredSecret)
-                        showingError = !sync.isConnected && sync.errorMessage != nil
-                    }
+                    showingConnectionStrategy = true
                 } label: {
                     Text("Connect to gPodder")
                         .frame(maxWidth: .infinity)
@@ -111,11 +132,38 @@ struct GPodderSettingsView: View {
         .listSectionSpacing(.compact)
     }
 
+    @ViewBuilder
+    private var secretField: some View {
+#if DEBUG
+        if UITestFixtureCatalog.currentScenario != nil {
+            TextField("", text: $secret, prompt: Text("Stored securely"))
+                .accessibilityIdentifier("sync.secret")
+                .disabled(isSetupBusy)
+        } else {
+            secureSecretField
+        }
+#else
+        secureSecretField
+#endif
+    }
+
+    private var secureSecretField: some View {
+        SecureField("", text: $secret, prompt: Text("Stored securely"))
+            .textContentType(.password)
+            .accessibilityIdentifier("sync.secret")
+            .disabled(isSetupBusy)
+    }
+
     private func connectedView(_ configuration: GPodderConfiguration) -> some View {
         Form {
             Section {
                 Text(configuration.serverURL.host ?? configuration.serverURL.absoluteString)
                 Text("Connected as \(configuration.username)")
+                    .foregroundStyle(.secondary)
+                Text(
+                    "Subscriptions and listening progress sync. Downloads, queue, playback "
+                        + "settings, and files stay on this iPhone."
+                )
                     .foregroundStyle(.secondary)
                 syncHealth
                 Text(lastSuccessfulSyncStatus)
@@ -128,7 +176,7 @@ struct GPodderSettingsView: View {
                 }
                 .accessibilityIdentifier("sync.now")
                 .buttonStyle(.bordered)
-                .disabled(sync.isSyncing)
+                .disabled(sync.isSyncingSubscriptions || sync.isSyncingPlayback)
             }
 
             Section("SYNC OPTIONS") {
@@ -149,14 +197,14 @@ struct GPodderSettingsView: View {
                     }
                 }
                 .accessibilityIdentifier("sync.disconnect")
-                .disabled(sync.isSyncing)
+                .disabled(sync.isSyncingSubscriptions || sync.isSyncingPlayback)
             }
         }
         .listSectionSpacing(.compact)
     }
 
     private var isSetupBusy: Bool {
-        sync.isConnecting || sync.isSyncing
+        sync.isConnecting || sync.isSyncingSubscriptions || sync.isSyncingPlayback
     }
 
     private var hasValidCredentials: Bool {
@@ -177,9 +225,12 @@ struct GPodderSettingsView: View {
         if sync.isConnecting {
             ProgressView("Connecting…")
                 .accessibilityIdentifier("sync.connecting")
-        } else if sync.isSyncing {
-            ProgressView("Syncing…")
-                .accessibilityIdentifier("sync.syncing")
+        } else if sync.isSyncingSubscriptions || sync.isSyncingPlayback {
+            VStack(alignment: .leading) {
+                if sync.isSyncingSubscriptions { Text("Syncing subscriptions…") }
+                if sync.isSyncingPlayback { Text("Syncing listening progress…") }
+            }
+            .accessibilityIdentifier("sync.syncing")
         } else if let message = sync.errorMessage {
             Text(message)
                 .foregroundStyle(.red)

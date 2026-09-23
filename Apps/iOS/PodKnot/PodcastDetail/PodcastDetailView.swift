@@ -4,6 +4,7 @@ import SwiftUI
 struct PodcastDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(LibraryStore.self) private var libraryStore
+    @Environment(GPodderSyncService.self) private var sync
     @Environment(PlayerProxy.self) private var player
     let feedID: FeedID
     let onPlaybackDockScroll: @MainActor @Sendable (PlaybackDockScrollDirection) -> Void
@@ -17,7 +18,9 @@ struct PodcastDetailView: View {
     }
 
     @State private var unfollowFailed = false
-    @State private var isCollapsedTitleVisible = false
+    @State private var isUnfollowing = false
+    @State private var titleMinY = CGFloat.infinity
+    @State private var toolbarBottomY: CGFloat = 0
 
     private var podcast: StoredPodcast? {
         libraryStore.podcast(feedID: feedID)
@@ -107,14 +110,17 @@ struct PodcastDetailView: View {
                             .font(.headline)
                             .lineLimit(1)
                             .truncationMode(.tail)
-                            .opacity(isCollapsedTitleVisible ? 1 : 0)
-                            .offset(y: isCollapsedTitleVisible ? 0 : 6)
-                            .accessibilityHidden(!isCollapsedTitleVisible)
+                            .opacity(titleMinY < toolbarBottomY ? 1 : 0)
+                            .offset(y: titleMinY < toolbarBottomY ? 0 : 6)
+                            .accessibilityHidden(titleMinY >= toolbarBottomY)
                             .accessibilityIdentifier(
-                                isCollapsedTitleVisible
+                                titleMinY < toolbarBottomY
                                     ? "podcast.detail.collapsedTitle"
                                     : "podcast.detail.collapsedTitle.hidden"
                             )
+                            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: {
+                                toolbarBottomY = $0
+                            }
                     }
 
                     ToolbarItem(placement: .topBarTrailing) {
@@ -139,6 +145,7 @@ struct PodcastDetailView: View {
 
                             Button("Unfollow", systemImage: "minus.circle", role: .destructive, action: unfollow)
                                 .tint(.red)
+                                .disabled(isUnfollowing)
                                 .accessibilityIdentifier("podcast.unfollow")
                         } label: {
                             Image(systemName: "ellipsis")
@@ -160,6 +167,9 @@ struct PodcastDetailView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text("Try again before leaving this podcast.")
+        }
+        .task(id: feedID) {
+            await sync.syncPodcast(feedID)
         }
     }
 
@@ -197,9 +207,9 @@ struct PodcastDetailView: View {
                 .font(.title.weight(.semibold))
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("podcast.detail.title")
-                .onScrollVisibilityChange(threshold: 0.01) { isVisible in
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { minY in
                     withAnimation(.easeInOut(duration: 0.2)) {
-                        isCollapsedTitleVisible = !isVisible
+                        titleMinY = minY
                     }
                 }
             Text(episodeSummary)
@@ -226,11 +236,16 @@ struct PodcastDetailView: View {
     }
 
     private func unfollow() {
-        do {
-            try libraryStore.unfollow(feedID: feedID)
-            dismiss()
-        } catch {
-            unfollowFailed = true
+        guard !isUnfollowing else { return }
+        isUnfollowing = true
+        Task { @MainActor in
+            defer { isUnfollowing = false }
+            do {
+                try await libraryStore.unfollow(feedID: feedID)
+                dismiss()
+            } catch {
+                unfollowFailed = true
+            }
         }
     }
 

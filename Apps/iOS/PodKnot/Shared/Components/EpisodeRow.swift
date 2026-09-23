@@ -1,3 +1,4 @@
+import PodKnotCore
 import SwiftUI
 enum EpisodeRowState: Equatable, Sendable {
     case available
@@ -54,12 +55,28 @@ struct EpisodeRowPresentation {
         let bytes = downloads.items[episode.id].map {
             max($0.bytesWritten, $0.bytesExpected)
         } ?? episode.download?.byteCount
-        if player.playback.identity?.episodeID == episode.id {
-            return currentResolution(
-                episode: episode,
-                player: player,
-                duration: duration
-            )
+        let isCurrent = player.playback.identity?.episodeID == episode.id
+        if isCurrent, case .playing = player.playback.state {
+            return currentResolution(episode: episode, player: player, duration: duration)
+        }
+        if let item = downloads.items[episode.id], case .downloading = item.state,
+           let resolution = downloadResolution(
+               episode: episode,
+               downloads: downloads,
+               duration: duration,
+               bytes: bytes
+           ) {
+            return resolution
+        }
+        let position = player.clock.identity?.episodeID == episode.id
+            ? player.clock.position
+            : episode.progress
+        if ProgressRules.isComplete(position: episode.progress, duration: episode.duration)
+            || ProgressRules.isComplete(position: position, duration: episode.duration) {
+            return (.played, "Played")
+        }
+        if isCurrent {
+            return currentResolution(episode: episode, player: player, duration: duration)
         }
         if isQueued {
             return (.queued, queued(duration))
@@ -126,7 +143,9 @@ struct EpisodeRowPresentation {
         guard let duration else {
             return (.available, dateAndDuration(episode, nil))
         }
-        if episode.progress >= duration { return (.played, "Played") }
+        if ProgressRules.isComplete(position: episode.progress, duration: episode.duration) {
+            return (.played, "Played")
+        }
         if episode.progress > 0 {
             return (
                 .inProgress(progress: fraction(episode.progress, duration: duration)),
@@ -269,7 +288,6 @@ struct EpisodeRow: View {
                 }
         }
         .frame(height: 3)
-        .accessibilityHidden(true)
     }
     @ViewBuilder
     private var stateAction: some View {
@@ -283,7 +301,10 @@ struct EpisodeRow: View {
         case .playing, .downloading:
             Image(systemName: "pause.fill").font(.headline)
         case .played:
-            Image(systemName: "arrow.counterclockwise").font(.headline)
+            Image(systemName: "arrow.counterclockwise")
+                .font(.headline)
+                .accessibilityLabel("Replay")
+                .accessibilityIdentifier("episode.row.replay")
         case .available, .inProgress, .downloaded:
             Image(systemName: "play.fill").font(.headline)
         }

@@ -83,7 +83,7 @@ final class EpisodeDetailUITests: PodKnotUITestCase {
         let podcast = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
         XCTAssertTrue(podcast.waitForExistence(timeout: 5))
         podcast.tap()
-        let rowReplay = app.buttons["Play Again First Coordinates"]
+        let rowReplay = app.buttons["Replay First Coordinates"]
         XCTAssertTrue(rowReplay.waitForExistence(timeout: 5))
         rowReplay.tap()
         XCTAssertTrue(app.buttons["player.mini"].waitForExistence(timeout: 5))

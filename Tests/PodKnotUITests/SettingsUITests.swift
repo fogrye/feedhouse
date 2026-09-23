@@ -55,7 +55,7 @@ final class SettingsUITests: PodKnotUITestCase {
 
         let serverURL = app.textFields["sync.serverURL"]
         let username = app.textFields["sync.username"]
-        let secret = app.secureTextFields["sync.secret"]
+        let secret = app.textFields["sync.secret"]
         let test = app.buttons["sync.test"]
         let connect = app.buttons["sync.connect"]
         XCTAssertTrue(serverURL.waitForExistence(timeout: 5))
@@ -232,17 +232,17 @@ final class SettingsUITests: PodKnotUITestCase {
 
         let format = app.descendants(matching: .any)["settings.durationFormat"]
         XCTAssertTrue(format.waitForExistence(timeout: 5))
-        XCTAssertTrue(format.label.contains("Minutes (100:00)"))
+        XCTAssertTrue(format.label.contains("Hours (1:40:00)"))
         format.tap()
-        let hours = app.buttons["Hours (1:40:00)"]
-        XCTAssertTrue(hours.waitForExistence(timeout: 5))
-        hours.tap()
+        let minutes = app.buttons["Minutes (100:00)"]
+        XCTAssertTrue(minutes.waitForExistence(timeout: 5))
+        minutes.tap()
 
         launch(scenario: "populated", resetState: false)
         openSettings()
         let restoredFormat = app.descendants(matching: .any)["settings.durationFormat"]
         XCTAssertTrue(restoredFormat.waitForExistence(timeout: 5))
-        XCTAssertTrue(restoredFormat.label.contains("Hours (1:40:00)"))
+        XCTAssertTrue(restoredFormat.label.contains("Minutes (100:00)"))
     }
 
     @MainActor

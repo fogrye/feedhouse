@@ -26,6 +26,8 @@ final class DownloadService {
     @ObservationIgnored private var tasks: [EpisodeID: URLSessionDownloadTask] = [:]
     @ObservationIgnored private var backgroundEventsCompletion: (() -> Void)?
     @ObservationIgnored private var backgroundEventsFinished = false
+    @ObservationIgnored private var episodeOperations: [EpisodeID: (sequence: UInt64, task: Task<Void, Never>)] = [:]
+    @ObservationIgnored private var operationSequence: UInt64 = 0
 
     private(set) var items: [EpisodeID: DownloadSnapshot] = [:]
     private(set) var storageSummary: StorageSummary
@@ -78,6 +80,7 @@ final class DownloadService {
     }
 
     func start(_ episode: StoredEpisode) {
+        guard episodeOperations[episode.id] == nil else { return }
         if let localURL = localURL(for: episode.id), let metadata = library.snapshot.downloads[episode.id] {
             publish(
                 episode.id,
@@ -110,6 +113,7 @@ final class DownloadService {
     }
 
     func retry(_ episodeID: EpisodeID) {
+        guard episodeOperations[episodeID] == nil else { return }
         guard let episode = library.episode(id: episodeID) else {
             publish(episodeID, state: .failed(.invalidTaskIdentity))
             return
@@ -117,7 +121,11 @@ final class DownloadService {
         start(episode)
     }
 
-    func remove(_ episodeID: EpisodeID) {
+    func remove(_ episodeID: EpisodeID) async {
+        await serialize(episodeID) { await self.removeFileAndMetadata(episodeID) }
+    }
+
+    private func removeFileAndMetadata(_ episodeID: EpisodeID) async {
         tasks.removeValue(forKey: episodeID)?.cancel()
         guard let metadata = library.snapshot.downloads[episodeID] else {
             items.removeValue(forKey: episodeID)
@@ -127,7 +135,7 @@ final class DownloadService {
 
         guard let localURL = fileURL(for: metadata.relativePath), fileExists(at: localURL) else {
             do {
-                try library.removeDownload(episodeID: episodeID)
+                try await library.removeDownload(episodeID: episodeID)
                 items.removeValue(forKey: episodeID)
             } catch {
                 publish(episodeID, state: .failed(.persistence))
@@ -146,7 +154,7 @@ final class DownloadService {
         }
 
         do {
-            try library.removeDownload(episodeID: episodeID)
+            try await library.removeDownload(episodeID: episodeID)
         } catch {
             do {
                 try fileManager.moveItem(at: stagedURL, to: localURL)
@@ -167,6 +175,24 @@ final class DownloadService {
         }
         refreshStorageSummary()
         refreshUnreferencedFiles()
+    }
+
+    private func serialize(
+        _ episodeID: EpisodeID,
+        _ action: @escaping @MainActor () async -> Void
+    ) async {
+        let predecessor = episodeOperations[episodeID]?.task
+        operationSequence &+= 1
+        let sequence = operationSequence
+        let task = Task {
+            await predecessor?.value
+            await action()
+            if episodeOperations[episodeID]?.sequence == sequence {
+                episodeOperations.removeValue(forKey: episodeID)
+            }
+        }
+        episodeOperations[episodeID] = (sequence, task)
+        await task.value
     }
 
     func restore() {
@@ -257,6 +283,7 @@ final class DownloadService {
     }
 
     func receiveProgress(episodeID: EpisodeID, bytesWritten: Int64, bytesExpected: Int64) {
+        guard episodeOperations[episodeID] == nil else { return }
         guard library.episode(id: episodeID) != nil else {
             publish(episodeID, state: .failed(.invalidTaskIdentity))
             return
@@ -269,7 +296,19 @@ final class DownloadService {
         )
     }
 
-    func receiveFinished(episodeID: EpisodeID, stagedURL: URL, bytesExpected: Int64) {
+    func receiveFinished(episodeID: EpisodeID, stagedURL: URL, bytesExpected: Int64) async {
+        await serialize(episodeID) {
+            await self.finishFileAndMetadata(
+                episodeID: episodeID, stagedURL: stagedURL, bytesExpected: bytesExpected
+            )
+        }
+    }
+
+    private func finishFileAndMetadata(
+        episodeID: EpisodeID,
+        stagedURL: URL,
+        bytesExpected: Int64
+    ) async {
         tasks.removeValue(forKey: episodeID)
         guard library.episode(id: episodeID) != nil else {
             publish(episodeID, state: .failed(.invalidTaskIdentity))
@@ -282,6 +321,7 @@ final class DownloadService {
             return
         }
 
+        let previousMetadata = library.snapshot.downloads[episodeID]
         let byteCount = fileSize(at: stagedURL)
         let relativePath = "files/\(UUID().uuidString.lowercased()).\(fileExtension(for: episodeID))"
         guard let finalURL = fileURL(for: relativePath) else {
@@ -299,14 +339,31 @@ final class DownloadService {
         }
 
         do {
-            try library.recordDownload(episodeID: episodeID, relativePath: relativePath, byteCount: byteCount)
+            try await library.recordDownload(episodeID: episodeID, relativePath: relativePath, byteCount: byteCount)
         } catch {
-            publish(
-                episodeID,
-                state: .failed(.persistence),
-                bytesWritten: byteCount,
-                bytesExpected: bytesExpected
-            )
+            do {
+                try fileManager.removeItem(at: finalURL)
+            } catch {
+                refreshUnreferencedFiles()
+            }
+            if let previousMetadata,
+               let previousURL = fileURL(for: previousMetadata.relativePath),
+               fileExists(at: previousURL) {
+                publish(
+                    episodeID,
+                    state: .downloaded(relativePath: previousMetadata.relativePath),
+                    bytesWritten: previousMetadata.byteCount,
+                    bytesExpected: previousMetadata.byteCount,
+                    localURL: previousURL
+                )
+            } else {
+                publish(
+                    episodeID,
+                    state: .failed(.persistence),
+                    bytesWritten: byteCount,
+                    bytesExpected: bytesExpected
+                )
+            }
             refreshStorageSummary()
             refreshUnreferencedFiles()
             return
@@ -324,6 +381,7 @@ final class DownloadService {
     }
 
     func receiveFailure(episodeID: EpisodeID, failure: DownloadFailure) {
+        guard episodeOperations[episodeID] == nil else { return }
         tasks.removeValue(forKey: episodeID)
         publish(episodeID, state: .failed(failure))
         refreshStorageSummary()
@@ -331,13 +389,14 @@ final class DownloadService {
     }
 
     func receiveCompletion(episodeID: EpisodeID, errorDescription: String?, cancelled: Bool) {
+        guard episodeOperations[episodeID] == nil else { return }
         tasks.removeValue(forKey: episodeID)
         guard let errorDescription else { return }
         publish(episodeID, state: cancelled ? .cancelled : .failed(.transport(message: errorDescription)))
     }
 
 #if DEBUG
-    func applyFixture(_ fixture: DownloadFixtureState, to episode: StoredEpisode) throws {
+    func applyFixture(_ fixture: DownloadFixtureState, to episode: StoredEpisode) async throws {
         switch fixture {
         case let .downloading(bytesWritten, bytesExpected):
             receiveProgress(episodeID: episode.id, bytesWritten: bytesWritten, bytesExpected: bytesExpected)
@@ -350,7 +409,7 @@ final class DownloadService {
                 .appendingPathComponent(UUID().uuidString.lowercased())
                 .appendingPathExtension("part")
             try data.write(to: stagedURL, options: .atomic)
-            receiveFinished(episodeID: episode.id, stagedURL: stagedURL, bytesExpected: Int64(data.count))
+            await receiveFinished(episodeID: episode.id, stagedURL: stagedURL, bytesExpected: Int64(data.count))
         }
     }
 #endif
@@ -629,7 +688,7 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, URLSe
 
         let bytesExpected = downloadTask.countOfBytesExpectedToReceive
         dispatchFinished {
-            $0.receiveFinished(
+            await $0.receiveFinished(
                 episodeID: episodeID,
                 stagedURL: stagedURL,
                 bytesExpected: bytesExpected
@@ -670,7 +729,9 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, URLSe
         }
     }
 
-    private func dispatchFinished(_ action: @escaping @MainActor @Sendable (DownloadService) -> Void) {
+    private func dispatchFinished(
+        _ action: @escaping @MainActor @Sendable (DownloadService) async -> Void
+    ) {
         serviceLock.lock()
         pendingFinishedDownloads += 1
         let service = service
@@ -678,7 +739,7 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, URLSe
         Task { @MainActor [weak self, weak service] in
             guard let self else { return }
             if let service {
-                action(service)
+                await action(service)
                 if self.finishDownloadIfDrained() {
                     service.finishBackgroundEvents()
                 }

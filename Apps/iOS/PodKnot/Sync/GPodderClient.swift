@@ -3,7 +3,7 @@ import Foundation
 actor GPodderClient {
     private enum API: Equatable {
         case nextcloud
-        case gpodder
+        case standard
     }
     private let configuration: GPodderConfiguration
     private let password: String
@@ -13,6 +13,8 @@ actor GPodderClient {
     private var detectedAPI: API?
     private var sessionCookie: String?
     private var isAuthenticated = false
+    private var supportsPodcastActionFilter = true
+    private var supportsAggregatedActions = true
     private var isDeviceRegistered = false
     init(
         configuration: GPodderConfiguration,
@@ -25,9 +27,20 @@ actor GPodderClient {
         baseURL = Self.normalizedBaseURL(configuration.serverURL)
         basicAuthorization = "Basic \(Data("\(configuration.username):\(password)".utf8).base64EncodedString())"
     }
-    func testConnection() async throws {
+    func testConnection() async throws -> GPodderServerCapabilities {
         let api = try await detectAPI()
         try await ensureAuthenticated(for: api)
+        return capabilities(for: api)
+    }
+    func pullCurrentSubscriptions() async throws -> GPodderSubscriptionPullResult {
+        let api = try await detectAPI()
+        try await ensureAuthenticated(for: api)
+        let data = try await get(currentSubscriptionURL(for: api))
+        let result = try decodeSubscriptionPullResult(data)
+        let removed = Set(result.remove)
+        return GPodderSubscriptionPullResult(
+            add: result.add.filter { !removed.contains($0) }, remove: [], timestamp: result.timestamp
+        )
     }
     func pullSubscriptions(since: Int) async throws -> GPodderSubscriptionPullResult {
         let api = try await detectAPI()
@@ -44,7 +57,7 @@ actor GPodderClient {
         let body = try JSONEncoder().encode(SubscriptionChange(add: add, remove: remove))
         let data = try await request(
             subscriptionPushURL(for: api),
-            method: api == .gpodder ? "PUT" : "POST",
+            method: "POST",
             body: body
         ).data
         let response = try decodeMutationResponse(data)
@@ -53,11 +66,37 @@ actor GPodderClient {
             serverTimestamp: response.timestamp?.value
         )
     }
-    func pullEpisodeActions(since: Int) async throws -> GPodderEpisodeActionPullResult {
+    func pullEpisodeActions(query: GPodderEpisodeActionQuery) async throws -> GPodderEpisodeActionPullResult {
         let api = try await detectAPI()
         try await ensureAuthenticated(for: api)
-        let data = try await get(episodeActionPullURL(for: api, since: since))
-        return try decodeEpisodeActionPullResult(data)
+        var includeAggregated = supportsAggregatedActions
+        var includePodcastFilter = supportsPodcastActionFilter
+        while true {
+            do {
+                let data = try await get(episodeActionPullURL(
+                    for: api,
+                    query: query,
+                    includeAggregated: includeAggregated,
+                    includePodcastFilter: includePodcastFilter
+                ))
+                return try decodeEpisodeActionPullResult(data)
+            } catch let error as GPodderError {
+                guard api == .standard,
+                      case let .unsupportedQueryParameter(parameter) = error
+                else { throw error }
+                switch parameter {
+                case "aggregated" where includeAggregated:
+                    includeAggregated = false
+                    supportsAggregatedActions = false
+                case "podcast" where includePodcastFilter:
+                    guard case .podcast = query else { throw error }
+                    includePodcastFilter = false
+                    supportsPodcastActionFilter = false
+                default:
+                    throw error
+                }
+            }
+        }
     }
     func pushEpisodeActions(_ actions: [GPodderEpisodeAction]) async throws -> GPodderEpisodeActionPushResult {
         guard !actions.isEmpty else {
@@ -65,12 +104,9 @@ actor GPodderClient {
         }
         let api = try await detectAPI()
         try await ensureAuthenticated(for: api)
-        let rejectedActions = api == .nextcloud ? actions.filter {
-            $0.action != "play" && $0.action != "new"
-        } : []
         let payload = actions.compactMap { action -> GPodderEpisodeAction? in
             switch api {
-            case .gpodder:
+            case .standard:
                 return GPodderEpisodeAction(
                     podcast: action.podcast, episode: action.episode, guid: action.guid, action: action.action,
                     timestamp: action.timestamp, position: action.action == "play" ? action.position : nil,
@@ -88,60 +124,53 @@ actor GPodderClient {
             }
         }
         guard !payload.isEmpty else {
-            return GPodderEpisodeActionPushResult(
-                rewrites: [], serverTimestamp: nil, rejectedActions: rejectedActions
-            )
+            return GPodderEpisodeActionPushResult(rewrites: [], serverTimestamp: nil)
         }
         let data = try await post(episodeActionPushURL(for: api), body: JSONEncoder().encode(payload))
         let response = try decodeMutationResponse(data)
         return GPodderEpisodeActionPushResult(
             rewrites: response.rewrites,
-            serverTimestamp: response.timestamp?.value,
-            rejectedActions: rejectedActions
+            serverTimestamp: response.timestamp?.value
         )
     }
-    private func detectAPI() async throws -> API {
-        if let detectedAPI {
-            return detectedAPI
+    private func capabilities(for api: API) -> GPodderServerCapabilities {
+        switch api {
+        case .standard:
+            return GPodderServerCapabilities(
+                kind: .standard,
+                supportsPodcastActionFilter: supportsPodcastActionFilter,
+                supportsAggregatedActions: supportsAggregatedActions
+            )
+        case .nextcloud:
+            return GPodderServerCapabilities(kind: .nextcloud, supportsPodcastActionFilter: false, supportsAggregatedActions: false)
         }
+    }
+    private func detectAPI() async throws -> API {
+        if let detectedAPI { return detectedAPI }
         do {
             let data = try await get(nextcloudSubscriptionURL(since: 0))
             _ = try decodeSubscriptionPullResult(data)
             detectedAPI = .nextcloud
         } catch GPodderError.http(let statusCode) where statusCode == 404 || statusCode == 405 {
-            detectedAPI = .gpodder
+            detectedAPI = .standard
         }
-
-        guard let detectedAPI else {
-            throw GPodderError.malformedResponse
-        }
+        guard let detectedAPI else { throw GPodderError.malformedResponse }
         return detectedAPI
     }
     private func ensureAuthenticated(for api: API) async throws {
-        guard api == .gpodder else { return }
-
+        guard api == .standard else { return }
         if !isAuthenticated {
             let body = try JSONEncoder().encode(Login(username: configuration.username, password: password))
-            let result = try await request(
-                loginURL(),
-                method: "POST",
-                body: body
-            )
-            let response = result.response
-            guard let cookie = response.value(forHTTPHeaderField: "Set-Cookie")?
-                .split(separator: ";", maxSplits: 1)
-                .first,
-                !cookie.isEmpty
-            else {
+            let result = try await request(loginURL(), method: "POST", body: body)
+            guard let cookie = result.response.value(forHTTPHeaderField: "Set-Cookie")?
+                .split(separator: ";", maxSplits: 1).first, !cookie.isEmpty else {
                 throw GPodderError.malformedResponse
             }
             sessionCookie = String(cookie)
             isAuthenticated = true
         }
-
         guard !isDeviceRegistered else { return }
-        let body = try JSONEncoder().encode(Device(caption: "PodKnot", type: "mobile"))
-        _ = try await post(deviceURL(), body: body)
+        _ = try await post(deviceURL(), body: JSONEncoder().encode(Device(caption: "PodKnot", type: "mobile")))
         isDeviceRegistered = true
     }
 
@@ -230,51 +259,73 @@ actor GPodderClient {
 }
 
 private extension GPodderClient {
+    private func currentSubscriptionURL(for api: API) throws -> URL {
+        switch api {
+        case .nextcloud:
+            return try nextcloudSubscriptionURL(since: 0)
+        case .standard:
+            return try endpoint(["subscriptions", "\(configuration.username).json"])
+        }
+    }
     private func subscriptionURL(for api: API, since: Int) throws -> URL {
         switch api {
         case .nextcloud:
-            try nextcloudSubscriptionURL(since: since)
-        case .gpodder:
-            try endpoint(
+            return try nextcloudSubscriptionURL(since: since)
+        case .standard:
+            return try endpoint(
                 ["api", "2", "subscriptions", configuration.username, "\(configuration.deviceID).json"],
                 queryItems: [URLQueryItem(name: "since", value: String(since))]
             )
         }
     }
-
     private func subscriptionPushURL(for api: API) throws -> URL {
         switch api {
         case .nextcloud:
-            try endpoint(
+            return try endpoint(
                 ["index.php", "apps", "gpoddersync", "subscription_change", "create"],
                 queryItems: [URLQueryItem(name: "deviceid", value: configuration.deviceID)]
             )
-        case .gpodder:
-            try endpoint(["api", "2", "subscriptions", configuration.username, "\(configuration.deviceID).json"])
+        case .standard:
+            return try endpoint(["api", "2", "subscriptions", configuration.username, "\(configuration.deviceID).json"])
         }
     }
-
-    private func episodeActionPullURL(for api: API, since: Int) throws -> URL {
+    private func episodeActionPullURL(
+        for api: API,
+        query: GPodderEpisodeActionQuery,
+        includeAggregated: Bool,
+        includePodcastFilter: Bool
+    ) throws -> URL {
         switch api {
         case .nextcloud:
-            try endpoint(
-                ["index.php", "apps", "gpoddersync", "episode_action"],
-                queryItems: [URLQueryItem(name: "since", value: "0")]
-            )
-        case .gpodder:
-            try endpoint(
-                ["api", "2", "episodes", "\(configuration.username).json"],
-                queryItems: [URLQueryItem(name: "since", value: String(since))]
-            )
+            let since: Int
+            switch query {
+            case .incremental(let value), .podcast(_, let value): since = value
+            case .full: since = 0
+            }
+            return try endpoint(["index.php", "apps", "gpoddersync", "episode_action"],
+                                queryItems: [URLQueryItem(name: "since", value: String(since))])
+        case .standard:
+            var items = [URLQueryItem]()
+            if includeAggregated {
+                items.append(URLQueryItem(name: "aggregated", value: "true"))
+            }
+            switch query {
+            case .incremental(let since):
+                items.append(URLQueryItem(name: "since", value: String(since)))
+            case .podcast(let url, let since):
+                if includePodcastFilter {
+                    items.append(URLQueryItem(name: "podcast", value: url))
+                }
+                items.append(URLQueryItem(name: "since", value: String(since)))
+            case .full: break
+            }
+            return try endpoint(["api", "2", "episodes", "\(configuration.username).json"], queryItems: items)
         }
     }
-
     private func episodeActionPushURL(for api: API) throws -> URL {
         switch api {
-        case .nextcloud:
-            try endpoint(["index.php", "apps", "gpoddersync", "episode_action", "create"])
-        case .gpodder:
-            try endpoint(["api", "2", "episodes", "\(configuration.username).json"])
+        case .nextcloud: return try endpoint(["index.php", "apps", "gpoddersync", "episode_action", "create"])
+        case .standard: return try endpoint(["api", "2", "episodes", "\(configuration.username).json"])
         }
     }
 
@@ -374,11 +425,24 @@ private extension GPodderClient {
             throw GPodderError.authentication
         case 429:
             throw GPodderError.rateLimited
+        case 400 ... 499:
+            if let parameter = Self.unsupportedActionQueryParameter(in: data) {
+                throw GPodderError.unsupportedQueryParameter(parameter)
+            }
+            throw GPodderError.http(response.statusCode)
         case 500 ... 599:
             throw GPodderError.server(response.statusCode)
         default:
             throw GPodderError.http(response.statusCode)
         }
+    }
+    private static func unsupportedActionQueryParameter(in data: Data) -> String? {
+        let body = String(decoding: data, as: UTF8.self).lowercased()
+        guard body.contains("parameter"),
+              ["unsupported", "unknown", "unrecognized", "not supported", "not recognized", "invalid"]
+                .contains(where: body.contains)
+        else { return nil }
+        return ["aggregated", "podcast"].first { body.contains($0) }
     }
 
     func decodeSubscriptionPullResult(_ data: Data) throws -> GPodderSubscriptionPullResult {
@@ -406,6 +470,9 @@ private extension GPodderClient {
                 actions: actions,
                 serverTimestamp: actions.map(\.timestamp).max()
             )
+        }
+        if let envelope = try? decoder.decode(EpisodeActionTimestamp.self, from: data) {
+            decoder.userInfo[.gPodderServerTimestamp] = envelope.timestamp.value
         }
         guard let response = try? decoder.decode(EpisodeActionResponse.self, from: data),
               let actions = response.actions ?? response.data
@@ -439,12 +506,13 @@ private extension GPodderClient {
         components.password = nil
         components.query = nil
         components.fragment = nil
-        components.percentEncodedPath = components.percentEncodedPath.trimmingCharacters(
-            in: CharacterSet(charactersIn: "/")
-        )
-        if !components.percentEncodedPath.isEmpty {
-            components.percentEncodedPath = "/\(components.percentEncodedPath)"
+        let appSuffix = "index.php/apps/gpoddersync"
+        var path = components.percentEncodedPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if path.hasSuffix(appSuffix) {
+            path.removeLast(appSuffix.count)
         }
+        path = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        components.percentEncodedPath = path.isEmpty ? "" : "/\(path)"
         return components.url
     }
 }
@@ -501,6 +569,10 @@ private struct SubscriptionResponse: Decodable {
 
 private struct Subscription: Decodable {
     let url: String
+}
+
+private struct EpisodeActionTimestamp: Decodable {
+    let timestamp: GPodderTimestamp
 }
 
 private struct EpisodeActionResponse: Decodable {

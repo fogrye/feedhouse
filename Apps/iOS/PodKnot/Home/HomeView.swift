@@ -13,6 +13,7 @@ struct HomeView: View {
     @Environment(LibraryStore.self) private var libraryStore
     @Environment(PlayerProxy.self) private var player
     @State private var markingPlayedFailed = false
+    @State private var pendingPlayedMutations: Set<EpisodeID> = []
 
     private var followedEpisodes: [StoredEpisode] {
         let followedFeedIDs = Set(libraryStore.snapshot.podcasts.map(\.feedID))
@@ -105,6 +106,7 @@ struct HomeView: View {
             Button("Mark as Played") {
                 markPlayed(episode.id)
             }
+            .disabled(pendingPlayedMutations.contains(episode.id))
             Button("Add to Queue") {
                 player.addToQueue(episode.id)
             }
@@ -117,6 +119,7 @@ struct HomeView: View {
             }
             .accessibilityIdentifier("episode.markPlayed")
             .tint(.green)
+            .disabled(pendingPlayedMutations.contains(episode.id))
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
             Button {
@@ -133,11 +136,15 @@ struct HomeView: View {
     }
 
     private func markPlayed(_ episodeID: EpisodeID) {
-        do {
-            try libraryStore.setPlayed(episodeID, isPlayed: true)
-            player.removeQueue(episodeID)
-        } catch {
-            markingPlayedFailed = true
+        guard pendingPlayedMutations.insert(episodeID).inserted else { return }
+        Task { @MainActor in
+            defer { pendingPlayedMutations.remove(episodeID) }
+            do {
+                try await libraryStore.setPlayed(episodeID, isPlayed: true)
+                player.removeQueue(episodeID)
+            } catch {
+                markingPlayedFailed = true
+            }
         }
     }
 }

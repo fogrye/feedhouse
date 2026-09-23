@@ -31,6 +31,54 @@ final class AppShellUITests: PodKnotUITestCase {
     }
 
     @MainActor
+    func testDelayedLibrarySaveKeepsNavigationResponsiveAndPublishesPlayedRow() {
+        app.launchArguments.append("--podknot-delay-library-save")
+        launch(scenario: "populated")
+
+        tab("Home").tap()
+        let episode = app.buttons.matching(
+            NSPredicate(format: "identifier CONTAINS %@", ":atlas-001")
+        ).firstMatch
+        XCTAssertTrue(episode.waitForExistence(timeout: 5))
+        episode.tap()
+
+        let more = app.buttons["episode.more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        more.tap()
+        let markPlayed = app.buttons["episode.markPlayed"]
+        XCTAssertTrue(markPlayed.waitForExistence(timeout: 5))
+        markPlayed.tap()
+
+        tab("Library").tap()
+        let search = app.searchFields["Search Library"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText("Atlas")
+        let podcast = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
+        XCTAssertTrue(podcast.waitForExistence(timeout: 5))
+        podcast.tap()
+
+        let replay = app.buttons["Replay First Coordinates"]
+        XCTAssertTrue(replay.waitForExistence(timeout: 10))
+        attachScreenshot(named: "Delayed-save committed played row")
+    }
+
+    @MainActor
+    func testLibraryOrdersPodcastsByNewestPublishedEpisode() {
+        app.launchArguments.append("--podknot-library-date-order")
+        launch(scenario: "populated")
+
+        let newest = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
+        let older = app.descendants(matching: .any)["Local Only Dispatches, PodKnot"]
+        let undated = app.descendants(matching: .any)["No Cover Stories, PodKnot"]
+        XCTAssertTrue(newest.waitForExistence(timeout: 5))
+        XCTAssertTrue(older.waitForExistence(timeout: 5))
+        XCTAssertTrue(undated.waitForExistence(timeout: 5))
+        XCTAssertLessThan(newest.frame.minY, older.frame.minY)
+        XCTAssertLessThan(older.frame.minY, undated.frame.minY)
+    }
+
+    @MainActor
     func testDraggingDockHighlightSelectsDestinationTab() {
         launch(scenario: "populated")
 
@@ -51,7 +99,7 @@ final class AppShellUITests: PodKnotUITestCase {
         let podcast = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
         XCTAssertTrue(podcast.waitForExistence(timeout: 5))
         podcast.tap()
-        XCTAssertTrue(app.navigationBars["Atlas Signals"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["podcast.detail.title"].waitForExistence(timeout: 5))
 
         XCTAssertTrue(app.buttons["player.mini"].waitForExistence(timeout: 5))
         tab("Home").tap()
@@ -59,7 +107,7 @@ final class AppShellUITests: PodKnotUITestCase {
         XCTAssertTrue(app.buttons["player.mini"].waitForExistence(timeout: 5))
 
         tab("Library").tap()
-        XCTAssertTrue(app.navigationBars["Atlas Signals"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["podcast.detail.title"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["player.mini"].waitForExistence(timeout: 5))
     }
 
@@ -137,6 +185,13 @@ final class AppShellUITests: PodKnotUITestCase {
             XCTAssertEqual(expandedDock.frame.width, expandedFrame.width, accuracy: 1)
             XCTAssertEqual(expandedDock.frame.height, expandedFrame.height, accuracy: 1)
         }
+    }
+    @MainActor
+    private func attachScreenshot(named name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 
 }

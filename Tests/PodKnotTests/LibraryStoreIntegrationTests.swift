@@ -1,7 +1,10 @@
 import Foundation
+import Dispatch
+import Synchronization
 import XCTest
 @testable import PodKnot
 import PodKnotCore
+import SwiftData
 
 final class LibraryStoreIntegrationTests: XCTestCase {
     private var directory: URL!
@@ -17,24 +20,24 @@ final class LibraryStoreIntegrationTests: XCTestCase {
     }
 
     @MainActor
-    func testExplicitSaveAndReloadRestoresFollowQueueCurrentPositionAndDownloadMetadata() throws {
-        let store = try LibraryStore(storeURL: storeURL)
-        let outcome = try store.follow(podcast)
+    func testExplicitSaveAndReloadRestoresFollowQueueCurrentPositionAndDownloadMetadata() async throws {
+        let store = try await LibraryStore.open(storeURL: storeURL)
+        let outcome = try await store.follow(podcast)
         guard case let .followed(feedID) = outcome else { return XCTFail("Expected a new follow") }
         let first = EpisodeID(feedID: feedID, guid: "one")
         let second = EpisodeID(feedID: feedID, guid: "two")
 
-        try store.setPlayback(current: first, position: 42)
-        try store.setQueue([second])
-        try store.recordDownload(episodeID: first, relativePath: "downloads/one.mp3", byteCount: 123)
+        try await store.setPlayback(current: first, position: 42)
+        try await store.setQueue([second])
+        try await store.recordDownload(episodeID: first, relativePath: "downloads/one.mp3", byteCount: 123)
         let expected = store.snapshot
 
-        let reloaded = try LibraryStore(storeURL: storeURL)
+        let reloaded = try await LibraryStore.open(storeURL: storeURL)
         XCTAssertEqual(reloaded.snapshot, expected)
     }
 
     @MainActor
-    func testCreatesParentDirectoryForNestedPersistentStore() throws {
+    func testCreatesParentDirectoryForNestedPersistentStore() async throws {
         let nestedStoreURL = directory
             .appendingPathComponent("nested")
             .appendingPathComponent("stores")
@@ -43,15 +46,15 @@ final class LibraryStoreIntegrationTests: XCTestCase {
         var isDirectory: ObjCBool = false
 
         XCTAssertFalse(FileManager.default.fileExists(atPath: parentDirectory.path))
-        _ = try LibraryStore(storeURL: nestedStoreURL)
+        _ = try await LibraryStore.open(storeURL: nestedStoreURL)
         XCTAssertTrue(FileManager.default.fileExists(atPath: parentDirectory.path, isDirectory: &isDirectory))
         XCTAssertTrue(isDirectory.boolValue)
     }
 
     @MainActor
-    func testRedirectAliasesDeduplicateWithoutChangingStableFeedID() throws {
-        let store = try LibraryStore(storeURL: storeURL)
-        guard case let .followed(feedID) = try store.follow(podcast) else { return XCTFail("Expected a new follow") }
+    func testRedirectAliasesDeduplicateWithoutChangingStableFeedID() async throws {
+        let store = try await LibraryStore.open(storeURL: storeURL)
+        guard case let .followed(feedID) = try await store.follow(podcast) else { return XCTFail("Expected a new follow") }
         let alias = Podcast(
             requestedURL: URL(string: "https://example.com/redirect.xml")!,
             effectiveURL: URL(string: "https://example.com/redirect.xml")!,
@@ -59,28 +62,30 @@ final class LibraryStoreIntegrationTests: XCTestCase {
             episodes: []
         )
 
-        XCTAssertEqual(try store.follow(alias), .alreadyFollowing(feedID))
-        let reloaded = try LibraryStore(storeURL: storeURL)
+        let aliasOutcome = try await store.follow(alias)
+        XCTAssertEqual(aliasOutcome, .alreadyFollowing(feedID))
+        let reloaded = try await LibraryStore.open(storeURL: storeURL)
         XCTAssertEqual(reloaded.snapshot.podcasts.map(\.feedID), [feedID])
     }
 
     @MainActor
-    func testDuplicateFollowDoesNotDuplicateRows() throws {
-        let store = try LibraryStore(storeURL: storeURL)
-        guard case let .followed(feedID) = try store.follow(podcast) else { return XCTFail("Expected a new follow") }
+    func testDuplicateFollowDoesNotDuplicateRows() async throws {
+        let store = try await LibraryStore.open(storeURL: storeURL)
+        guard case let .followed(feedID) = try await store.follow(podcast) else { return XCTFail("Expected a new follow") }
 
-        XCTAssertEqual(try store.follow(podcast), .alreadyFollowing(feedID))
+        let duplicateOutcome = try await store.follow(podcast)
+        XCTAssertEqual(duplicateOutcome, .alreadyFollowing(feedID))
         XCTAssertEqual(store.snapshot.podcasts.map(\.feedID), [feedID])
     }
 
     @MainActor
     func testRefreshUpdatesExistingEpisodeChaptersWithoutLosingPlaybackState() async throws {
-        let store = try LibraryStore(storeURL: storeURL)
-        guard case let .followed(feedID) = try store.follow(podcast) else {
+        let store = try await LibraryStore.open(storeURL: storeURL)
+        guard case let .followed(feedID) = try await store.follow(podcast) else {
             return XCTFail("Expected a new follow")
         }
         let episodeID = EpisodeID(feedID: feedID, guid: "one")
-        try store.setPlayback(current: episodeID, position: 42)
+        try await store.setPlayback(current: episodeID, position: 42)
         let refreshed = Podcast(
             requestedURL: podcast.requestedURL,
             effectiveURL: podcast.effectiveURL,
@@ -108,9 +113,85 @@ final class LibraryStoreIntegrationTests: XCTestCase {
     }
 
     @MainActor
-    func testUnfollowPersistsAndRefollowReusesFeedIDAndRetainedState() throws {
-        let store = try LibraryStore(storeURL: storeURL)
-        guard case let .followed(feedID) = try store.follow(podcast) else { return XCTFail("Expected a new follow") }
+    func testHydrationAndPlaybackSnapshotMatchesPersistedLibrary() async throws {
+        let store = try await LibraryStore.open(storeURL: storeURL)
+        guard case let .followed(feedID) = try await store.follow(podcast) else {
+            return XCTFail("Expected first follow")
+        }
+        let second = Podcast(
+            requestedURL: URL(string: "https://other.example/feed.xml")!,
+            effectiveURL: URL(string: "https://other.example/feed.xml")!,
+            title: "Other",
+            episodes: [Episode(
+                guid: "other",
+                title: "Other episode",
+                enclosureURL: URL(string: "https://other.example/other.mp3")!
+            )]
+        )
+        guard case let .followed(secondFeedID) = try await store.follow(second) else {
+            return XCTFail("Expected second follow")
+        }
+        let current = EpisodeID(feedID: feedID, guid: "one")
+        let queued = EpisodeID(feedID: secondFeedID, guid: "other")
+        let initialPlaybackSave = store.enqueuePlaybackState(
+            current: current,
+            position: 42,
+            queue: [queued],
+            rate: 1.25,
+            sleepDeadline: nil,
+            sleepEndEpisode: nil
+        )
+        try await initialPlaybackSave.value
+        let refreshed = Podcast(
+            requestedURL: podcast.requestedURL,
+            effectiveURL: podcast.effectiveURL,
+            title: "Refreshed",
+            episodes: podcast.episodes + [Episode(
+                guid: "three",
+                title: "Third",
+                enclosureURL: URL(string: "https://example.com/three.mp3")!,
+                chapters: [Chapter(title: "Opening", startTime: 0)]
+            )]
+        )
+        try await store.commitHydratedPodcast(refreshed, feedID: feedID, metadata: FeedResponseMetadata())
+        let refreshedPlaybackSave = store.enqueuePlaybackState(
+            current: current,
+            position: 48,
+            queue: [queued],
+            rate: 1.25,
+            sleepDeadline: nil,
+            sleepEndEpisode: nil
+        )
+        try await refreshedPlaybackSave.value
+
+        try await store.setPlayed(current, isPlayed: true)
+        try await store.recordDownload(episodeID: current, relativePath: "one.mp3", byteCount: 128)
+
+        let reopened = try await LibraryStore.open(storeURL: storeURL)
+        XCTAssertEqual(store.snapshot, reopened.snapshot)
+    }
+
+    @MainActor
+    func testFeedRetryAfterPersistsAndSuppressesHydrationUntilDue() async throws {
+        let store = try await LibraryStore.open(storeURL: storeURL)
+        guard case let .followed(feedID) = try await store.follow(podcast) else {
+            return XCTFail("Expected a new follow")
+        }
+        let retryAfter = Date(timeIntervalSince1970: 2_000)
+        try await store.commitFeedRetryAfter(feedID: feedID, retryAfter: retryAfter)
+
+        let reloaded = try await LibraryStore.open(storeURL: storeURL)
+        let beforeDue = try await reloaded.hydrationCandidates(now: retryAfter.addingTimeInterval(-1))
+        XCTAssertTrue(beforeDue.isEmpty)
+        let afterDue = try await reloaded.hydrationCandidates(now: retryAfter.addingTimeInterval(1))
+        XCTAssertEqual(afterDue.map(\.feedID), [feedID])
+    }
+
+
+    @MainActor
+    func testUnfollowPersistsAndRefollowReusesFeedIDAndRetainedState() async throws {
+        let store = try await LibraryStore.open(storeURL: storeURL)
+        guard case let .followed(feedID) = try await store.follow(podcast) else { return XCTFail("Expected a new follow") }
         let first = EpisodeID(feedID: feedID, guid: "one")
         let second = EpisodeID(feedID: feedID, guid: "two")
         let localFile = directory.appendingPathComponent("downloads/one.mp3")
@@ -120,12 +201,12 @@ final class LibraryStoreIntegrationTests: XCTestCase {
         )
         try Data("audio".utf8).write(to: localFile)
 
-        try store.setPlayback(current: first, position: 42)
-        try store.setQueue([second])
-        try store.recordDownload(episodeID: first, relativePath: "downloads/one.mp3", byteCount: 5)
-        try store.unfollow(feedID: feedID)
+        try await store.setPlayback(current: first, position: 42)
+        try await store.setQueue([second])
+        try await store.recordDownload(episodeID: first, relativePath: "downloads/one.mp3", byteCount: 5)
+        try await store.unfollow(feedID: feedID)
 
-        let unfollowed = try LibraryStore(storeURL: storeURL)
+        let unfollowed = try await LibraryStore.open(storeURL: storeURL)
         XCTAssertTrue(unfollowed.snapshot.podcasts.isEmpty)
         assertRetainedState(unfollowed, first: first, second: second, localFile: localFile)
 
@@ -135,8 +216,9 @@ final class LibraryStoreIntegrationTests: XCTestCase {
             title: podcast.title,
             episodes: []
         )
-        XCTAssertEqual(try unfollowed.follow(requestedAlias), .followed(feedID))
-        try unfollowed.unfollow(feedID: feedID)
+        let requestedOutcome = try await unfollowed.follow(requestedAlias)
+        XCTAssertEqual(requestedOutcome, .followed(feedID))
+        try await unfollowed.unfollow(feedID: feedID)
 
         let effectiveAlias = Podcast(
             requestedURL: podcast.effectiveURL,
@@ -144,12 +226,202 @@ final class LibraryStoreIntegrationTests: XCTestCase {
             title: podcast.title,
             episodes: []
         )
-        XCTAssertEqual(try unfollowed.follow(effectiveAlias), .followed(feedID))
+        let effectiveOutcome = try await unfollowed.follow(effectiveAlias)
+        XCTAssertEqual(effectiveOutcome, .followed(feedID))
 
-        let reloaded = try LibraryStore(storeURL: storeURL)
+        let reloaded = try await LibraryStore.open(storeURL: storeURL)
         XCTAssertEqual(reloaded.snapshot.podcasts.map(\.feedID), [feedID])
         assertRetainedState(reloaded, first: first, second: second, localFile: localFile)
     }
+    @MainActor
+    func testMigratesV1StoreWithoutChangingLibraryData() async throws {
+        try seedV1Store()
+
+        let migrated = try await LibraryStore.open(storeURL: storeURL)
+
+        XCTAssertEqual(migrated.snapshot.podcasts.map(\.title), ["Legacy"])
+        XCTAssertEqual(migrated.snapshot.episodes.map(\.title), ["Legacy episode"])
+        let account = try await migrated.syncAccount()
+        let markers = try await migrated.syncMarkers()
+        let cursors = try await migrated.podcastActionCursors()
+        XCTAssertNil(account)
+        XCTAssertTrue(markers.isEmpty)
+        XCTAssertTrue(cursors.isEmpty)
+    }
+
+    @MainActor
+    func testLegacyImportPreservesLibraryCreatesExactSyncRowsAndIsIdempotent() async throws {
+        let store = try await LibraryStore.open(storeURL: storeURL)
+        guard case let .followed(feedID) = try await store.applyRemoteFollow(podcast) else {
+            return XCTFail("Expected follow")
+        }
+        let suiteName = "LibraryStoreIntegrationTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults.set("https://sync.example.com", forKey: "gpodder.serverURL")
+        defaults.set("user", forKey: "gpodder.username")
+        defaults.set("phone", forKey: "gpodder.deviceID")
+        let legacyDirectory = directory.appendingPathComponent("gpodder")
+        try FileManager.default.createDirectory(at: legacyDirectory, withIntermediateDirectories: true)
+        let action = GPodderEpisodeAction(
+            podcast: podcast.requestedURL.absoluteString,
+            episode: "https://example.com/one.mp3",
+            guid: "one",
+            action: "play",
+            timestamp: 12,
+            position: 23,
+            total: 60
+        )
+        var state = IntegrationLegacyState(
+            subscriptionCursor: 18,
+            actionCursor: 19,
+            lastSuccessfulSync: Date(timeIntervalSince1970: 20)
+        )
+        state.pendingSubscriptionIntents = [
+            IntegrationSubscriptionIntent(
+                eventID: "subscription",
+                generation: 1,
+                podcast: podcast.requestedURL.absoluteString,
+                operation: .follow
+            )
+        ]
+        state.pendingEpisodeActions = [
+            IntegrationPendingAction(eventID: "action", generation: 2, action: action)
+        ]
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .millisecondsSince1970
+        try encoder.encode(state).write(to: legacyDirectory.appendingPathComponent("state.json"))
+        try JSONEncoder().encode([
+            IntegrationEpisodeJournalEntry(eventID: "duplicate", journalGeneration: 1, action: action)
+        ]).write(to: legacyDirectory.appendingPathComponent("episode-actions.json"))
+        try Data("[]".utf8).write(to: legacyDirectory.appendingPathComponent("subscription-intents.json"))
+        let secrets = IntegrationSecrets()
+        try secrets.set("password-secret", for: "password")
+        let stateStore = GPodderStateStore(
+            defaultsSuiteName: suiteName,
+            secrets: secrets,
+            directory: legacyDirectory
+        )
+
+        try await store.importLegacySyncState(from: stateStore)
+        let firstMarkers = try await store.syncMarkers()
+        try await store.importLegacySyncState(from: stateStore)
+
+        let credentials = try await stateStore.credentials()
+        XCTAssertEqual(store.snapshot.podcasts.map(\.feedID), [feedID])
+        let maybeAccount = try await store.syncAccount()
+        let account = try XCTUnwrap(maybeAccount)
+        XCTAssertEqual(account.serverURL, URL(string: "https://sync.example.com")!)
+        XCTAssertEqual(account.username, "user")
+        XCTAssertEqual(account.deviceID, "phone")
+        XCTAssertEqual(account.subscriptionCursor, 18)
+        XCTAssertEqual(account.actionCursor, 19)
+        XCTAssertEqual(account.lastSuccessfulSync, Date(timeIntervalSince1970: 20))
+        XCTAssertEqual(firstMarkers.count, 2)
+        let markersAfterImport = try await store.syncMarkers()
+        XCTAssertEqual(markersAfterImport, firstMarkers)
+        let actionCursors = try await store.podcastActionCursors()
+        XCTAssertTrue(actionCursors.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: legacyDirectory.appendingPathComponent("state.json").path))
+        XCTAssertNil(defaults.string(forKey: "gpodder.serverURL"))
+        XCTAssertEqual(credentials.password, "password-secret")
+        defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    @MainActor
+    func testBlockedSaveLeavesMainActorResponsiveAndPublishesOnlyCommittedState() async throws {
+        let gate = BoundedSaveGate()
+        let store = try await LibraryStore.open(storeURL: storeURL, saveHook: {
+            try gate.intercept()
+        })
+        guard case let .followed(feedID) = try await store.follow(podcast) else {
+            return XCTFail("Expected a new follow")
+        }
+        let episodeID = EpisodeID(feedID: feedID, guid: "one")
+        let previous = store.snapshot
+        gate.arm()
+        let save = Task { try await store.setPlayed(episodeID, isPlayed: true) }
+        defer { gate.release() }
+
+        let entered = await Task.detached { gate.waitUntilEntered() }.value
+        XCTAssertTrue(entered, "The database save should enter the bounded gate")
+        XCTAssertTrue(gate.isBlocked, "The main actor must run while the save is still blocked")
+        XCTAssertEqual(store.snapshot, previous)
+        gate.release()
+
+        try await save.value
+        XCTAssertEqual(store.episode(id: episodeID)?.progress, 60)
+        let reopened = try await LibraryStore.open(storeURL: storeURL)
+        XCTAssertEqual(reopened.episode(id: episodeID)?.progress, 60)
+    }
+
+    @MainActor
+    func testFailedPlayedSaveRollsBackVisibleAndDurableProgressAndSyncMarker() async throws {
+        let failSave = Mutex(false)
+        let store = try await LibraryStore.open(storeURL: storeURL, saveHook: {
+            if failSave.withLock({ $0 }) { throw IntegrationSaveFailure.requested }
+        })
+        _ = try await store.configureSyncAccount(
+            serverURL: URL(string: "https://sync.example.com")!,
+            username: "user",
+            deviceID: "phone"
+        )
+        guard case let .followed(feedID) = try await store.follow(podcast) else {
+            return XCTFail("Expected a new follow")
+        }
+        let episodeID = EpisodeID(feedID: feedID, guid: "one")
+        let previous = store.snapshot
+        let markersBefore = try await store.syncMarkers()
+        var notifications = 0
+        store.onSyncNeeded = { _, _ in notifications += 1 }
+        failSave.withLock { $0 = true }
+
+        do {
+            try await store.setPlayed(episodeID, isPlayed: true)
+            XCTFail("Expected the save to fail")
+        } catch {
+            XCTAssertEqual(error as? LibraryStoreError, .saveFailed)
+        }
+        XCTAssertEqual(notifications, 0)
+        XCTAssertEqual(store.snapshot, previous)
+        let markersAfter = try await store.syncMarkers()
+        XCTAssertEqual(markersAfter, markersBefore)
+        let reopened = try await LibraryStore.open(storeURL: storeURL)
+        XCTAssertEqual(reopened.snapshot, previous)
+        let reopenedMarkers = try await reopened.syncMarkers()
+        XCTAssertEqual(reopenedMarkers, markersBefore)
+    }
+
+    private func seedV1Store() throws {
+        let schema = Schema(versionedSchema: SchemaV1.self)
+        let configuration = ModelConfiguration(
+            "Library",
+            schema: schema,
+            url: storeURL,
+            cloudKitDatabase: .none
+        )
+        let container = try ModelContainer(for: schema, configurations: [configuration])
+        let context = ModelContext(container)
+        let podcast = StoredPodcastRecord(
+            feedID: "legacy-feed",
+            requestedURL: "https://example.com/legacy.xml",
+            effectiveURL: "https://example.com/legacy.xml",
+            title: "Legacy",
+            author: nil,
+            podcastDescription: nil,
+            artworkURL: nil,
+            followedOrder: 0
+        )
+        let episode = StoredEpisodeRecord()
+        episode.stableID = "11:legacy-feedlegacy"
+        episode.feedID = "legacy-feed"
+        episode.guid = "legacy"
+        episode.title = "Legacy episode"
+        episode.enclosureURL = "https://example.com/legacy.mp3"
+        context.insert(podcast)
+        context.insert(episode)
+        try context.save()
+    }
+
 
     @MainActor
     private func assertRetainedState(
@@ -194,5 +466,95 @@ final class LibraryStoreIntegrationTests: XCTestCase {
                 )
             ]
         )
+    }
+}
+
+private enum IntegrationSaveFailure: Error {
+    case requested
+    case gateTimedOut
+}
+
+final class BoundedSaveGate: Sendable {
+    private let state = Mutex((armed: false, blocked: false))
+    private let entered = DispatchSemaphore(value: 0)
+    private let unblocked = DispatchSemaphore(value: 0)
+
+    var isBlocked: Bool { state.withLock { $0.blocked } }
+
+    func arm() {
+        state.withLock { $0.armed = true }
+    }
+
+    func intercept() throws {
+        let shouldWait = state.withLock { value in
+            guard value.armed else { return false }
+            value.armed = false
+            value.blocked = true
+            return true
+        }
+        guard shouldWait else { return }
+        entered.signal()
+        defer { state.withLock { $0.blocked = false } }
+        guard unblocked.wait(timeout: .now() + .seconds(5)) == .success else {
+            throw IntegrationSaveFailure.gateTimedOut
+        }
+    }
+
+    func waitUntilEntered() -> Bool {
+        entered.wait(timeout: .now() + .seconds(5)) == .success
+    }
+
+    func release() {
+        unblocked.signal()
+    }
+}
+
+private enum IntegrationSubscriptionOperation: String, Codable {
+    case follow
+    case unfollow
+}
+
+private struct IntegrationSubscriptionIntent: Codable {
+    let eventID: String
+    let generation: Int
+    let podcast: String
+    let operation: IntegrationSubscriptionOperation
+}
+
+private struct IntegrationPendingAction: Codable {
+    let eventID: String
+    let generation: Int
+    let action: GPodderEpisodeAction
+}
+
+private struct IntegrationLegacyState: Codable {
+    var subscriptionCursor = 0
+    var actionCursor = 0
+    var lastSuccessfulSync: Date?
+    var nextGeneration = 0
+    var pendingSubscriptionIntents: [IntegrationSubscriptionIntent] = []
+    var pendingEpisodeActions: [IntegrationPendingAction] = []
+    var remoteInbox: String?
+}
+
+private struct IntegrationEpisodeJournalEntry: Codable {
+    let eventID: String
+    let journalGeneration: Int?
+    let action: GPodderEpisodeAction
+}
+
+private final class IntegrationSecrets: GPodderSecretStoring, @unchecked Sendable {
+    private var values: [String: String] = [:]
+
+    func value(for key: String) throws -> String? {
+        values[key]
+    }
+
+    func set(_ value: String, for key: String) throws {
+        values[key] = value
+    }
+
+    func removeValue(for key: String) throws {
+        values.removeValue(forKey: key)
     }
 }

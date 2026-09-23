@@ -60,7 +60,7 @@ public struct RSSClient: Sendable {
                 return .notModified(metadata)
             }
             guard (200..<300).contains(response.statusCode) else {
-                return .failure(.httpStatus(response.statusCode))
+                return .failure(.httpStatus(response.statusCode), metadata)
             }
             guard let effectiveURL = FeedURLNormalizer.normalize(response.url) else {
                 return .failure(.invalidInput)
@@ -89,7 +89,7 @@ public struct RSSClient: Sendable {
             return .success(podcast)
         case .notModified:
             return .failure(.httpStatus(304))
-        case .failure(let error):
+        case .failure(let error, _):
             return .failure(error)
         }
     }

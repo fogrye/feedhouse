@@ -12,8 +12,9 @@ struct EpisodeDetailView: View {
 
     @State private var markingPlayedFailed = false
     @State private var showsNotes = false
+    @State private var pendingPlayedMutations: Set<EpisodeID> = []
     @AppStorage(DurationDisplayStyle.storageKey)
-    private var durationDisplayStyleRawValue = DurationDisplayStyle.minutes.rawValue
+    private var durationDisplayStyleRawValue = DurationDisplayStyle.hoursMinutesSeconds.rawValue
 
     init(
         episodeID: EpisodeID,
@@ -321,6 +322,7 @@ private extension EpisodeDetailView {
             )
         }
         .accessibilityIdentifier(played ? "episode.markUnplayed" : "episode.markPlayed")
+        .disabled(pendingPlayedMutations.contains(episode.id))
 
         NavigationLink {
             PodcastDetailView(
@@ -345,13 +347,17 @@ private extension EpisodeDetailView {
     }
 
     func setPlayed(_ episodeID: EpisodeID, isPlayed: Bool) {
-        do {
-            try libraryStore.setPlayed(episodeID, isPlayed: isPlayed)
-            if isPlayed {
-                player.removeQueue(episodeID)
+        guard pendingPlayedMutations.insert(episodeID).inserted else { return }
+        Task { @MainActor in
+            defer { pendingPlayedMutations.remove(episodeID) }
+            do {
+                try await libraryStore.setPlayed(episodeID, isPlayed: isPlayed)
+                if isPlayed {
+                    player.removeQueue(episodeID)
+                }
+            } catch {
+                markingPlayedFailed = true
             }
-        } catch {
-            markingPlayedFailed = true
         }
     }
 

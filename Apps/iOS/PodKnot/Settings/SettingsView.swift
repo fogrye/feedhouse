@@ -13,15 +13,14 @@ struct SettingsView: View {
 
     @AppStorage(AppTheme.storageKey) private var themeRawValue = AppTheme.petrol.rawValue
     @AppStorage(DurationDisplayStyle.storageKey)
-    private var durationDisplayStyleRawValue = DurationDisplayStyle.minutes.rawValue
+    private var durationDisplayStyleRawValue = DurationDisplayStyle.hoursMinutesSeconds.rawValue
 
     var body: some View {
         Form {
             Section("Playback") {
                 Picker("Default Playback Speed", selection: rate) {
                     ForEach(rates, id: \.self) { value in
-                        Text(rateLabel(value))
-                            .tag(value)
+                        Text(rateLabel(value)).tag(value)
                     }
                 }
                 .accessibilityIdentifier("settings.rate")
@@ -39,7 +38,7 @@ struct SettingsView: View {
                 }
                 .accessibilityIdentifier("settings.theme.link")
 
-                Picker("Durations Over 1 Hour", selection: $durationDisplayStyleRawValue) {
+                Picker("Time Format", selection: $durationDisplayStyleRawValue) {
                     ForEach(DurationDisplayStyle.allCases) { style in
                         Text(style.label).tag(style.rawValue)
                     }
@@ -111,7 +110,7 @@ struct SettingsView: View {
             return "Connecting…"
         }
         guard gPodderSync.isConnected else { return "Not connected" }
-        if gPodderSync.isSyncing {
+        if gPodderSync.isSyncingSubscriptions || gPodderSync.isSyncingPlayback {
             return "Syncing…"
         }
         if let message = gPodderSync.errorMessage {

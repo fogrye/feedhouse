@@ -89,7 +89,7 @@ final class GPodderClientTests: XCTestCase {
         }
     }
 
-    func testStandardGPodderSubscriptionPushUsesPUT() async throws {
+    func testStandardGPodderSubscriptionPushUsesPOST() async throws {
         GPodderURLProtocol.configure(.gpodder)
         _ = try await makeClient().pushSubscriptions(
             add: ["https://example.com/added.xml"],
@@ -102,12 +102,20 @@ final class GPodderClientTests: XCTestCase {
             "/api/2/devices/alice/phone.json",
             "/api/2/subscriptions/alice/phone.json"
         ])
-        XCTAssertEqual(requests.map(\.method), ["GET", "POST", "POST", "PUT"])
+        XCTAssertEqual(requests.map(\.method), ["GET", "POST", "POST", "POST"])
         let body = try XCTUnwrap(requests.last?.body)
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: [String]])
         XCTAssertEqual(json["add"], ["https://example.com/added.xml"])
         XCTAssertEqual(json["remove"], ["https://example.com/removed.xml"])
     }
+    func testStandardCurrentSubscriptionsUsesExactRoute() async throws {
+        GPodderURLProtocol.configure(.gpodder)
+        let result = try await makeClient().pullCurrentSubscriptions()
+        XCTAssertEqual(result.add, ["https://example.com/current.xml"])
+        XCTAssertEqual(GPodderURLProtocol.requests.last?.path, "/subscriptions/alice.json")
+        XCTAssertEqual(GPodderURLProtocol.requests.last?.method, "GET")
+    }
+
 
     func testNextcloudSubscriptionSyncUsesNormalizedRoutesBodiesAndRewrites() async throws {
         let client = makeClient(serverURL: URL(string: "HTTPS://sync.example.test/nextcloud///?ignored=true#fragment")!)
@@ -146,6 +154,14 @@ final class GPodderClientTests: XCTestCase {
         XCTAssertEqual(requests.map(\.path), ["/index.php/apps/gpoddersync/subscriptions"])
         XCTAssertEqual(requests.map(\.query), ["since=0"])
     }
+    func testConnectionWithExistingNextcloudAppRootAddsExactlyOneSuffix() async throws {
+        let client = makeClient(serverURL: URL(string: "https://sync.example.test/deploy/index.php/apps/gpoddersync")!)
+        try await client.testConnection()
+        XCTAssertEqual(GPodderURLProtocol.requests.map(\.path), [
+            "/deploy/index.php/apps/gpoddersync/subscriptions"
+        ])
+    }
+
     func testConnectionRejectsMalformedNextcloudProbe() async {
         GPodderURLProtocol.configure(.malformedProbe)
         do {
@@ -172,6 +188,98 @@ final class GPodderClientTests: XCTestCase {
         XCTAssertEqual(requests[2].cookie, "sessionid=test-session")
         XCTAssertEqual(requests[3].cookie, "sessionid=test-session")
     }
+    func testStandardActionPullQueriesAggregatedAndPodcastFilter() async throws {
+        GPodderURLProtocol.configure(.gpodder)
+        let client = makeClient()
+        _ = try await client.pullEpisodeActions(query: .incremental(since: 9))
+        _ = try await client.pullEpisodeActions(query: .podcast(url: "https://example.com/feed with space.xml", since: 11))
+        let requests = GPodderURLProtocol.requests.filter { $0.path == "/api/2/episodes/alice.json" }
+        XCTAssertEqual(requests.count, 2)
+        let first = try XCTUnwrap(URLComponents(url: requests[0].url, resolvingAgainstBaseURL: false)?.queryItems)
+        let second = try XCTUnwrap(URLComponents(url: requests[1].url, resolvingAgainstBaseURL: false)?.queryItems)
+        XCTAssertEqual(Dictionary(uniqueKeysWithValues: first.map { ($0.name, $0.value) }), ["aggregated": "true", "since": "9"])
+        XCTAssertEqual(Dictionary(uniqueKeysWithValues: second.map { ($0.name, $0.value) }), ["aggregated": "true", "podcast": "https://example.com/feed with space.xml", "since": "11"])
+        XCTAssertTrue(requests[1].url.absoluteString.contains("%20"))
+    }
+    func testRealServerActionWithoutIndividualTimestampUsesResponseTimestamp() async throws {
+        GPodderURLProtocol.configure(.actionWithoutTimestamp)
+        let result = try await makeClient().pullEpisodeActions(query: .full)
+        XCTAssertEqual(result.serverTimestamp, 1_790_000_000)
+        XCTAssertEqual(result.actions.map(\.timestamp), [1_790_000_000])
+        XCTAssertEqual(result.actions.map(\.guid), ["atlas-002"])
+    }
+
+    func testUnsupportedAggregatedQueryFallsBackAndDisablesCapability() async throws {
+        GPodderURLProtocol.configure(.unsupportedAggregated)
+        let client = makeClient()
+
+        _ = try await client.pullEpisodeActions(query: .incremental(since: 9))
+
+        let requests = GPodderURLProtocol.requests.filter { $0.path == "/api/2/episodes/alice.json" }
+        XCTAssertEqual(requests.count, 2)
+        XCTAssertTrue(requests[0].query?.contains("aggregated=true") == true)
+        XCTAssertEqual(
+            URLComponents(url: requests[1].url, resolvingAgainstBaseURL: false)?.queryItems,
+            [URLQueryItem(name: "since", value: "9")]
+        )
+        let capabilities = try await client.testConnection()
+        XCTAssertFalse(capabilities.supportsAggregatedActions)
+        XCTAssertTrue(capabilities.supportsPodcastActionFilter)
+    }
+
+    func testUnsupportedPodcastFilterFallsBackToGlobalIncremental() async throws {
+        GPodderURLProtocol.configure(.unsupportedPodcast)
+        let client = makeClient()
+
+        _ = try await client.pullEpisodeActions(
+            query: .podcast(url: "https://example.com/feed.xml", since: 11)
+        )
+
+        let requests = GPodderURLProtocol.requests.filter { $0.path == "/api/2/episodes/alice.json" }
+        XCTAssertEqual(requests.count, 2)
+        XCTAssertTrue(requests[0].query?.contains("podcast=") == true)
+        XCTAssertEqual(
+            URLComponents(url: requests[1].url, resolvingAgainstBaseURL: false)?.queryItems,
+            [URLQueryItem(name: "aggregated", value: "true"), URLQueryItem(name: "since", value: "11")]
+        )
+        let capabilities = try await client.testConnection()
+        XCTAssertFalse(capabilities.supportsPodcastActionFilter)
+    }
+
+    func testActionQueryDoesNotFallbackOnAuthOrServerErrors() async throws {
+        for (scenario, expectedError) in [
+            (GPodderURLProtocolScenario.queryUnauthorized, GPodderError.authentication),
+            (GPodderURLProtocolScenario.queryServerError, GPodderError.server(503))
+        ] {
+            GPodderURLProtocol.configure(scenario)
+            let client = makeClient()
+            do {
+                _ = try await client.pullEpisodeActions(query: .incremental(since: 9))
+                XCTFail("Expected \(expectedError)")
+            } catch {
+                XCTAssertEqual(error as? GPodderError, expectedError)
+            }
+            XCTAssertEqual(
+                GPodderURLProtocol.requests.filter { $0.path == "/api/2/episodes/alice.json" }.count,
+                1
+            )
+            let capabilities = try await client.testConnection()
+            XCTAssertTrue(capabilities.supportsAggregatedActions)
+        }
+    }
+    func testRetainedStandardClientReusesDetectionLoginRegistrationAndCookie() async throws {
+        GPodderURLProtocol.configure(.gpodder)
+        let client = makeClient()
+        _ = try await client.pullSubscriptions(since: 1)
+        _ = try await client.pullEpisodeActions(query: .incremental(since: 2))
+        _ = try await client.pullCurrentSubscriptions()
+        let requests = GPodderURLProtocol.requests
+        XCTAssertEqual(requests.filter { $0.path == "/index.php/apps/gpoddersync/subscriptions" }.count, 1)
+        XCTAssertEqual(requests.filter { $0.path == "/api/2/auth/alice/login.json" }.count, 1)
+        XCTAssertEqual(requests.filter { $0.path == "/api/2/devices/alice/phone.json" }.count, 1)
+        let authenticated = requests.dropFirst(1)
+        XCTAssertTrue(authenticated.dropFirst(2).allSatisfy { $0.cookie == "sessionid=test-session" })
+    }
     func testNextcloudPushesOnlyPlaybackActionsAndRejectsDownloads() async throws {
         GPodderURLProtocol.configure(.actions)
         let client = makeClient()
@@ -180,11 +288,10 @@ final class GPodderClientTests: XCTestCase {
         let download = makeEpisodeAction(action: "download")
         let delete = makeEpisodeAction(action: "delete")
         let translatedNew = makeEpisodeAction(action: "play", position: 0)
-        let initialPull = try await client.pullEpisodeActions(since: 12)
+        let initialPull = try await client.pullEpisodeActions(query: .incremental(since: 12))
         let push = try await client.pushEpisodeActions([new, play, download, delete])
-        let roundTrip = try await client.pullEpisodeActions(since: try XCTUnwrap(push.serverTimestamp))
+        let roundTrip = try await client.pullEpisodeActions(query: .full)
         assertInitialActionPull(initialPull)
-        XCTAssertEqual(push.rejectedActions, [download, delete])
         XCTAssertEqual(push.serverTimestamp, 1_700_000_021)
         XCTAssertEqual(push.rewrites, [
             GPodderURLRewrite(oldURL: "https://old.example/feed.xml", newURL: "https://new.example/feed.xml")
@@ -200,7 +307,7 @@ final class GPodderClientTests: XCTestCase {
             "/index.php/apps/gpoddersync/episode_action"
         ])
         XCTAssertEqual(requests.map(\.method), ["GET", "GET", "POST", "GET"])
-        XCTAssertEqual(requests.map(\.query), ["since=0", "since=0", nil, "since=0"])
+        XCTAssertEqual(requests.map(\.query), ["since=0", "since=12", nil, "since=0"])
         XCTAssertEqual(requests[2].authorization, "Basic YWxpY2U6c2VjcmV0")
         let body = try XCTUnwrap(requests[2].body)
         let actions = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [[String: Any]])
@@ -212,7 +319,7 @@ final class GPodderClientTests: XCTestCase {
         let download = makeEpisodeAction(action: "download")
         let delete = makeEpisodeAction(action: "delete")
         let result = try await makeClient().pushEpisodeActions([download, delete])
-        XCTAssertEqual(result.rejectedActions, [download, delete])
+        XCTAssertNil(result.serverTimestamp)
         XCTAssertFalse(GPodderURLProtocol.requests.contains { $0.method == "POST" })
     }
     func testStandardGPodderUploadsEveryActionWithPlaybackFieldsOnlyOnPlay() async throws {
@@ -222,7 +329,7 @@ final class GPodderClientTests: XCTestCase {
         let download = makeEpisodeAction(action: "download")
         let delete = makeEpisodeAction(action: "delete")
         let result = try await makeClient().pushEpisodeActions([new, play, download, delete])
-        XCTAssertTrue(result.rejectedActions.isEmpty)
+        XCTAssertEqual(result.serverTimestamp, 1_700_000_021)
         let body = try XCTUnwrap(GPodderURLProtocol.requests.last?.body)
         let actions = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [[String: Any]])
         XCTAssertEqual(actions.map { $0["action"] as? String }, ["new", "play", "download", "delete"])
@@ -277,6 +384,11 @@ final class GPodderClientTests: XCTestCase {
 private enum GPodderURLProtocolScenario: Sendable {
     case nextcloud
     case gpodder
+    case actionWithoutTimestamp
+    case unsupportedAggregated
+    case unsupportedPodcast
+    case queryUnauthorized
+    case queryServerError
     case actions
     case authentication
     case server
@@ -359,10 +471,30 @@ private final class GPodderURLProtocol: URLProtocol {
         switch scenario {
         case .nextcloud:
             return nextcloudResponse(for: path)
-        case .gpodder:
-            return gpodderResponse(for: path)
         case .actions:
             return actionResponse(for: path, query: query)
+        case .gpodder:
+            return gpodderResponse(for: path, method: request.httpMethod ?? "GET", query: query)
+        case .actionWithoutTimestamp where path == "/api/2/episodes/alice.json":
+            return .json("""
+            {"actions":[{"podcast":"https://fixtures.podknot.example/atlas.xml",
+            "episode":"https://fixtures.podknot.example/atlas-002.mp3",
+            "guid":"atlas-002","action":"play","position":1400,"total":1400}],
+            "timestamp":1790000000}
+            """)
+        case .unsupportedAggregated
+            where path == "/api/2/episodes/alice.json" && query.contains("aggregated=true"):
+            return .json(#"{"error":"Unsupported query parameter 'aggregated'"}"#, statusCode: 400)
+        case .unsupportedPodcast
+            where path == "/api/2/episodes/alice.json" && query.contains("podcast="):
+            return .json(#"{"error":"Unknown query parameter 'podcast'"}"#, statusCode: 400)
+        case .queryUnauthorized where path == "/api/2/episodes/alice.json":
+            return .status(401)
+        case .queryServerError where path == "/api/2/episodes/alice.json":
+            return .status(503)
+        case .actionWithoutTimestamp, .unsupportedAggregated, .unsupportedPodcast,
+             .queryUnauthorized, .queryServerError:
+            return gpodderResponse(for: path, method: request.httpMethod ?? "GET", query: query)
         case .authentication:
             return .status(401)
         case .server:
@@ -374,11 +506,7 @@ private final class GPodderURLProtocol: URLProtocol {
         case .rateLimited:
             return .status(429)
         case .loginRedirect:
-            return GPodderURLProtocolResponse(
-                statusCode: 302,
-                body: Data(),
-                headers: ["Location": "/login"]
-            )
+            return GPodderURLProtocolResponse(statusCode: 302, body: Data(), headers: ["Location": "/login"])
         case .cancelled:
             return .status(500)
         }
@@ -387,7 +515,8 @@ private final class GPodderURLProtocol: URLProtocol {
     private static func nextcloudResponse(for path: String) -> GPodderURLProtocolResponse {
         switch path {
         case "/index.php/apps/gpoddersync/subscriptions",
-             "/nextcloud/index.php/apps/gpoddersync/subscriptions":
+             "/nextcloud/index.php/apps/gpoddersync/subscriptions",
+             "/deploy/index.php/apps/gpoddersync/subscriptions":
             return .json("{\"add\":[\"https://example.com/added.xml\"]," +
                 "\"remove\":[\"https://example.com/removed.xml\"],\"timestamp\":42}")
         case "/nextcloud/index.php/apps/gpoddersync/subscription_change/create":
@@ -398,20 +527,22 @@ private final class GPodderURLProtocol: URLProtocol {
         }
     }
 
-    private static func gpodderResponse(for path: String) -> GPodderURLProtocolResponse {
+    private static func gpodderResponse(for path: String, method: String, query: String) -> GPodderURLProtocolResponse {
         switch path {
         case "/index.php/apps/gpoddersync/subscriptions":
             return .status(404)
         case "/api/2/auth/alice/login.json":
-            return GPodderURLProtocolResponse(
-                statusCode: 200, body: Data(), headers: ["Set-Cookie": "sessionid=test-session; Path=/"]
-            )
+            return GPodderURLProtocolResponse(statusCode: 200, body: Data(), headers: ["Set-Cookie": "sessionid=test-session; Path=/"])
         case "/api/2/devices/alice/phone.json":
             return .json("{}")
+        case "/subscriptions/alice.json":
+            return .json(#"["https://example.com/current.xml"]"#)
         case "/api/2/subscriptions/alice/phone.json":
             return .json(#"{"add":["https://example.com/standard.xml"],"remove":[],"timestamp":11}"#)
+        case "/api/2/episodes/alice.json" where method == "GET":
+            return .json(#"{"actions":[],"timestamp":17}"#)
         case "/api/2/episodes/alice.json":
-            return .json("{}")
+            return .json("{\"timestamp\":1700000021}")
         default:
             return .status(404)
         }
@@ -421,7 +552,7 @@ private final class GPodderURLProtocol: URLProtocol {
         switch path {
         case "/index.php/apps/gpoddersync/subscriptions":
             return .json("{\"add\":[],\"remove\":[],\"timestamp\":0}")
-        case "/index.php/apps/gpoddersync/episode_action" where query == "since=0":
+        case "/index.php/apps/gpoddersync/episode_action" where query == "since=0" || query == "since=12":
             guard state.uploadedActions.isEmpty else { return uploadedActionResponse() }
             return .json([
                 "{\"actions\":[{\"podcast\":\"https://example.com/feed.xml\",\"episode\":\"",
@@ -437,7 +568,6 @@ private final class GPodderURLProtocol: URLProtocol {
             return .status(404)
         }
     }
-
     private static func uploadedActionResponse() -> GPodderURLProtocolResponse {
         guard let actions = try? JSONEncoder().encode(state.uploadedActions),
               let value = String(bytes: actions, encoding: .utf8) else {
@@ -445,6 +575,7 @@ private final class GPodderURLProtocol: URLProtocol {
         }
         return .json(#"{"actions":\#(value),"timestamp":1700000022}"#)
     }
+
 
     private static func malformedResponse(for path: String, query: String) -> GPodderURLProtocolResponse {
         if path == "/index.php/apps/gpoddersync/subscriptions", query == "since=0" {
@@ -459,8 +590,8 @@ private struct GPodderURLProtocolResponse {
     let body: Data
     let headers: [String: String]
 
-    static func json(_ value: String) -> Self {
-        Self(statusCode: 200, body: Data(value.utf8), headers: ["Content-Type": "application/json"])
+    static func json(_ value: String, statusCode: Int = 200) -> Self {
+        Self(statusCode: statusCode, body: Data(value.utf8), headers: ["Content-Type": "application/json"])
     }
 
     static func status(_ statusCode: Int) -> Self {
@@ -469,6 +600,7 @@ private struct GPodderURLProtocolResponse {
 }
 
 private struct GPodderRecordedRequest: Sendable {
+    let url: URL
     let path: String
     let query: String?
     let method: String?
@@ -496,6 +628,7 @@ private final class GPodderURLProtocolState: @unchecked Sendable {
             let path = request.url?.path ?? ""
             let method = request.httpMethod
             recordedRequests.append(GPodderRecordedRequest(
+                url: request.url!,
                 path: path,
                 query: request.url?.query,
                 method: method,

@@ -127,9 +127,8 @@ final class AVPlayerPlaybackEngine: PlaybackEngine {
     private func configureAudioSession() {
         do {
             try AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
-            try AVAudioSession.sharedInstance().setActive(true)
         } catch {
-            // The engine still projects AVPlayer errors when the system rejects activation.
+            // AVPlayer can still play with the system's existing audio session configuration.
         }
     }
 

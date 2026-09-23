@@ -1,3 +1,4 @@
+import AVFoundation
 import MediaPlayer
 import UIKit
 import XCTest
@@ -7,6 +8,39 @@ import PodKnotCore
 final class SmokeTests: XCTestCase {
     func testAppAndCoreLink() {
         _ = FeedID(rawValue: "smoke")
+    }
+
+    @MainActor
+    func testAVPlayerStartsPlaybackWithoutExplicitSessionActivation() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".caf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 8_000, channels: 1))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16_000))
+        buffer.frameLength = 16_000
+        buffer.floatChannelData?[0].initialize(repeating: 0, count: 16_000)
+        let audioFile = try AVAudioFile(forWriting: url, settings: format.settings)
+        try audioFile.write(from: buffer)
+
+        let episodeID = EpisodeID(feedID: FeedID(rawValue: "audio"), guid: "tone")
+        let identity = PlaybackIdentity(episodeID: episodeID, itemGeneration: 1)
+        let engine = AVPlayerPlaybackEngine()
+        defer { engine.stop() }
+        let progressing = expectation(description: "AVPlayer advances a local audio file")
+        var didAdvance = false
+        engine.eventHandler = { event in
+            if case .time(_, let position) = event, position > 0, !didAdvance {
+                didAdvance = true
+                progressing.fulfill()
+            }
+        }
+        engine.replaceCurrentItem(
+            with: PlaybackEngineItem(episodeID: episodeID, mediaURL: url),
+            identity: identity,
+            position: 0,
+            rate: 1,
+            shouldPlay: true
+        )
+        await fulfillment(of: [progressing], timeout: 5)
     }
 
     @MainActor
@@ -82,7 +116,7 @@ final class SmokeTests: XCTestCase {
         )
     }
 
-    func testDurationDisplayStylePersistsAndChangesOnlyLongDurations() {
+    func testDurationDisplayStyleDefaultsToHoursAndPersistsUserChoice() {
         let defaults = UserDefaults.standard
         let previous = defaults.object(forKey: DurationDisplayStyle.storageKey)
         defer {
@@ -94,8 +128,16 @@ final class SmokeTests: XCTestCase {
         }
 
         defaults.removeObject(forKey: DurationDisplayStyle.storageKey)
+        XCTAssertEqual(DurationDisplayStyle.current, .hoursMinutesSeconds)
         XCTAssertEqual(PlaybackProgressFormat.time(5_999), "99:59")
-        XCTAssertEqual(PlaybackProgressFormat.time(6_000), "100:00")
+        XCTAssertEqual(PlaybackProgressFormat.time(6_000), "1:40:00")
+
+        defaults.set(
+            DurationDisplayStyle.minutes.rawValue,
+            forKey: DurationDisplayStyle.storageKey
+        )
+        XCTAssertEqual(DurationDisplayStyle.current, .minutes)
+        XCTAssertEqual(PlaybackProgressFormat.time(3_600), "60:00")
 
         defaults.set(
             DurationDisplayStyle.hoursMinutesSeconds.rawValue,

@@ -1,10 +1,10 @@
 import Foundation
+import Observation
+import Synchronization
 import XCTest
 @testable import PodKnot
 import PodKnotCore
 
-// swiftlint:disable file_length
-// swiftlint:disable:next type_body_length
 final class LibraryStoreSyncTests: XCTestCase {
     private var directory: URL!
 
@@ -19,443 +19,500 @@ final class LibraryStoreSyncTests: XCTestCase {
     }
 
     @MainActor
-    func testLocalSyncMutationsFollowSuccessfulSavesAndIgnoreNonSyncState() throws {
-        try assertFailedFollowDoesNotEmitSyncMutation(in: directory, podcast: podcast)
-
-        let store = try LibraryStore(storeURL: storeURL)
-        var mutations: [LibrarySyncMutation] = []
-        store.onSyncMutation = { mutations.append($0) }
-        guard case let .followed(feedID) = try store.follow(podcast) else {
-            return XCTFail("Expected a new follow")
-        }
-        let first = EpisodeID(feedID: feedID, guid: "one")
-        let second = EpisodeID(feedID: feedID, guid: "two")
-
-        try store.setQueue([second])
-        try store.setPlayback(current: first, position: 12.8)
-        try store.setPlaybackState(
-            current: first,
-            position: 12.8,
-            queue: [second],
-            rate: 1.5,
-            sleepDeadline: nil,
-            sleepEndEpisode: nil
-        )
-
-        XCTAssertEqual(mutations.count, 2)
-        guard let firstMutation = mutations.first,
-              case let .subscription(url: url, isSubscribed: isSubscribed) = firstMutation
-        else {
-            return XCTFail("Expected a follow mutation")
-        }
-        XCTAssertEqual(url, podcast.requestedURL)
-        XCTAssertTrue(isSubscribed)
-        assertPlaybackMutation(mutations[1], podcast: podcast)
-
-        try store.setPlayed(first, isPlayed: true)
-        try store.setPlayed(first, isPlayed: false)
-        try store.unfollow(feedID: feedID)
-
-        XCTAssertEqual(mutations.count, 5)
-        assertPlayedAndUnfollowMutations(mutations, requestedURL: podcast.requestedURL)
-    }
-
-    @MainActor
-    func testLocalEpisodeActionsFollowStateTransitions() throws {
-        let store = try LibraryStore(storeURL: storeURL)
-        var mutations: [LibrarySyncMutation] = []
-        store.onSyncMutation = { mutations.append($0) }
-        guard case let .followed(feedID) = try store.follow(podcast) else {
-            return XCTFail("Expected a new follow")
+    func testCanonicalMutationsCreateExactDomainsAndUrgencies() async throws {
+        let store = try await makeStore()
+        var requests: [(GPodderSyncDomain, GPodderSyncUrgency)] = []
+        store.onSyncNeeded = { requests.append(($0, $1)) }
+        guard case let .followed(feedID) = try await store.follow(podcast) else {
+            return XCTFail("Expected follow")
         }
         let episodeID = EpisodeID(feedID: feedID, guid: "one")
-        mutations.removeAll()
 
-        try store.setPlayed(episodeID, isPlayed: true)
-        try store.setPlayed(episodeID, isPlayed: true)
-        try store.setPlayed(episodeID, isPlayed: false)
-        try store.setPlayed(episodeID, isPlayed: false)
-        XCTAssertThrowsError(try store.setPlayed(EpisodeID(feedID: feedID, guid: "unknown"), isPlayed: true)) {
-            XCTAssertEqual($0 as? LibraryStoreError, .durationUnavailable)
-        }
-        XCTAssertNoThrow(try store.setPlayed(EpisodeID(feedID: feedID, guid: "unknown"), isPlayed: false))
-        try store.recordDownload(episodeID: episodeID, relativePath: "downloads/one.mp3", byteCount: 1)
-        try store.recordDownload(episodeID: episodeID, relativePath: "downloads/replacement.mp3", byteCount: 2)
-        try store.removeDownload(episodeID: episodeID)
-        try store.removeDownload(episodeID: episodeID)
+        try await store.setPlayback(current: episodeID, position: 12)
+        try await store.setPlayed(episodeID, isPlayed: false)
 
-        let actions = mutations.compactMap { mutation -> GPodderEpisodeAction? in
-            guard case let .episode(action) = mutation else { return nil }
-            return action
+        XCTAssertEqual(requests.map(\.0), [.subscriptions, .playback, .playback])
+        XCTAssertEqual(requests.map(\.1), [.immediate, .deferred, .immediate])
+        let markers = try await store.syncMarkers()
+        XCTAssertEqual(Set(markers.map(\.domain)), [.subscriptions, .playback])
+        guard case let .playback(action) = try XCTUnwrap(
+            markers.first { $0.domain == .playback }
+        ).payload else {
+            return XCTFail("Expected playback payload")
         }
-        XCTAssertEqual(actions.map(\.action), ["play", "new", "download", "delete"])
-        XCTAssertEqual(actions[0].position, 60)
-        XCTAssertEqual(actions[1].position, 0)
+        XCTAssertEqual(action.action, "play")
+        XCTAssertEqual(action.position, 0)
+        XCTAssertEqual(Set(markers.map(\.domain.rawValue)), ["subscription", "playback"])
     }
 
     @MainActor
-    func testUnknownDurationProgressActionOmitsStartedAndTotal() throws {
-        let store = try LibraryStore(storeURL: storeURL)
-        var mutations: [LibrarySyncMutation] = []
-        store.onSyncMutation = { mutations.append($0) }
-        guard case let .followed(feedID) = try store.follow(podcast) else {
-            return XCTFail("Expected a new follow")
-        }
-        let episodeID = EpisodeID(feedID: feedID, guid: "unknown")
-        mutations.removeAll()
+    func testMarkersUseUUIDGenerationAndSurviveRelaunch() async throws {
+        let generation = UUID()
+        let store = try await LibraryStore.open(storeURL: storeURL)
+        _ = try await store.configureSyncAccount(
+            serverURL: syncURL,
+            username: "user",
+            deviceID: "phone",
+            generation: generation
+        )
+        _ = try await store.follow(podcast)
 
-        try store.setPlayback(current: episodeID, position: 15)
-
-        guard mutations.count == 1, case let .episode(action) = mutations[0] else {
-            return XCTFail("Expected a playback mutation")
-        }
-        XCTAssertEqual(action.position, 15)
-        XCTAssertNil(action.started)
-        XCTAssertNil(action.total)
+        let account = try await store.syncAccount()
+        let markers = try await store.syncMarkers()
+        XCTAssertEqual(account?.generation, generation)
+        XCTAssertEqual(markers.first?.generation, generation)
+        let reloaded = try await LibraryStore.open(storeURL: storeURL)
+        let reloadedAccount = try await reloaded.syncAccount()
+        let reloadedMarkers = try await reloaded.syncMarkers()
+        XCTAssertEqual(reloadedAccount?.generation, generation)
+        XCTAssertEqual(reloadedMarkers.first?.generation, generation)
     }
 
     @MainActor
-    func testFailedDownloadDoesNotEmitActionOrChangeSnapshot() throws {
-        var saves = 0
-        let store = try LibraryStore(storeURL: storeURL, saveHook: {
-            saves += 1
-            if saves == 2 {
-                throw NSError(domain: "LibraryStoreSyncTests", code: 1)
-            }
-        })
-        var mutations: [LibrarySyncMutation] = []
-        store.onSyncMutation = { mutations.append($0) }
-        guard case let .followed(feedID) = try store.follow(podcast) else {
-            return XCTFail("Expected a new follow")
+    func testRemotePlaybackSkipsActiveEpisodeThenRemoteWinsAndClearsDirtyMarker() async throws {
+        let store = try await makeStore()
+        guard case let .followed(feedID) = try await store.applyRemoteFollow(podcast) else {
+            return XCTFail("Expected follow")
         }
         let episodeID = EpisodeID(feedID: feedID, guid: "one")
-        mutations.removeAll()
+        try await store.setPlayback(current: episodeID, position: 12)
+        let action = playAction(position: 30)
 
-        XCTAssertThrowsError(
-            try store.recordDownload(episodeID: episodeID, relativePath: "downloads/one.mp3", byteCount: 1)
+        try await commitRemoteEpisodeActions(
+            store,
+            [action],
+            cursor: 20,
+            pulledAt: Date(timeIntervalSince1970: 20),
+            isFullPull: false,
+            activeEpisodeID: episodeID
         )
-        XCTAssertNil(store.episode(id: episodeID)?.download)
-        XCTAssertTrue(mutations.isEmpty)
+        XCTAssertEqual(store.episode(id: episodeID)?.progress, 12)
+        let markersAfterActiveCommit = try await store.syncMarkers()
+        XCTAssertEqual(markersAfterActiveCommit.map(\.domain), [.playback])
+
+        try await commitRemoteEpisodeActions(
+            store,
+            [action],
+            cursor: 20,
+            pulledAt: Date(timeIntervalSince1970: 20),
+            isFullPull: false,
+            activeEpisodeID: nil
+        )
+        XCTAssertEqual(store.episode(id: episodeID)?.progress, 30)
+        let markersAfterRemoteWins = try await store.syncMarkers()
+        let account = try await store.syncAccount()
+        XCTAssertTrue(markersAfterRemoteWins.isEmpty)
+        XCTAssertEqual(account?.actionCursor, 20)
     }
 
     @MainActor
-    func testDownloadSyncCallbackFailureRollsBackPersistedMetadata() throws {
-        let store = try LibraryStore(storeURL: storeURL)
-        guard case let .followed(feedID) = try store.follow(podcast) else {
-            return XCTFail("Expected a new follow")
+    func testRemoteSubscriptionChangesOverrideLocalIntentAndClearMarker() async throws {
+        let store = try await makeStore()
+        let url = podcast.requestedURL
+        guard case let .followed(feedID) = try await store.follow(podcast) else {
+            return XCTFail("Expected local follow")
+        }
+
+        _ = try await commitRemoteSubscriptions(
+            store,
+            additions: [],
+            removals: [url],
+            cursor: 1,
+            pulledAt: Date(timeIntervalSince1970: 1)
+        )
+        let afterRemovalCandidates = try await store.hydrationCandidates(now: .now)
+        let afterRemovalMarkers = try await store.syncMarkers()
+        XCTAssertFalse(afterRemovalCandidates.contains { $0.feedID == feedID })
+        XCTAssertFalse(afterRemovalMarkers.contains { $0.domain == .subscriptions })
+
+        guard case .followed = try await store.follow(podcast) else {
+            return XCTFail("Expected local follow after remote removal")
+        }
+        _ = try await commitRemoteSubscriptions(
+            store,
+            additions: [url],
+            removals: [],
+            cursor: 2,
+            pulledAt: Date(timeIntervalSince1970: 2)
+        )
+        let afterAddCandidates = try await store.hydrationCandidates(now: .now)
+        let afterAddMarkers = try await store.syncMarkers()
+        XCTAssertTrue(afterAddCandidates.contains { $0.feedID == feedID })
+        XCTAssertFalse(afterAddMarkers.contains { $0.domain == .subscriptions })
+
+        try await store.unfollow(feedID: feedID)
+        _ = try await commitRemoteSubscriptions(
+            store,
+            additions: [],
+            removals: [],
+            cursor: 3,
+            pulledAt: Date(timeIntervalSince1970: 3),
+            replaceAll: true
+        )
+        let afterReplaceCandidates = try await store.hydrationCandidates(now: .now)
+        let afterReplaceMarkers = try await store.syncMarkers()
+        XCTAssertFalse(afterReplaceCandidates.contains { $0.feedID == feedID })
+        XCTAssertFalse(afterReplaceMarkers.contains { $0.domain == .subscriptions })
+
+        guard case .followed = try await store.follow(podcast) else {
+            return XCTFail("Expected local follow after current snapshot")
+        }
+        try await store.unfollow(feedID: feedID)
+        let hydration = try await commitRemoteSubscriptions(
+            store,
+            additions: [url],
+            removals: [],
+            cursor: 4,
+            pulledAt: Date(timeIntervalSince1970: 4),
+            replaceAll: true
+        )
+        XCTAssertTrue(hydration.contains(feedID))
+        let finalMarkers = try await store.syncMarkers()
+        XCTAssertFalse(finalMarkers.contains { $0.domain == .subscriptions })
+    }
+
+    @MainActor
+    func testCursorZeroSnapshotPreservesPendingIntentUnlessDeltaConflicts() async throws {
+        let store = try await makeStore()
+        let url = podcast.requestedURL
+        _ = try await store.configureSyncAccount(
+            serverURL: URL(string: "https://sync.example.com")!,
+            username: "user",
+            deviceID: "phone"
+        )
+        guard case let .followed(feedID) = try await store.follow(podcast) else {
+            return XCTFail("Expected local follow")
+        }
+        let existingMarkers = try await store.syncMarkers()
+        let marker = try XCTUnwrap(existingMarkers.first { $0.domain == .subscriptions })
+
+        _ = try await commitRemoteSubscriptions(
+            store,
+            additions: [],
+            removals: [],
+            cursor: 0,
+            pulledAt: Date(timeIntervalSince1970: 1),
+            replaceAll: true,
+            preservingUnchangedMarkers: true
+        )
+        let unchangedCandidates = try await store.hydrationCandidates(now: .now)
+        let unchangedMarkers = try await store.syncMarkers()
+        XCTAssertTrue(unchangedCandidates.contains { $0.feedID == feedID })
+        XCTAssertTrue(unchangedMarkers.contains(marker))
+
+        _ = try await commitRemoteSubscriptions(
+            store,
+            additions: [],
+            removals: [url],
+            cursor: 1,
+            pulledAt: Date(timeIntervalSince1970: 2),
+            replaceAll: true,
+            preservingUnchangedMarkers: true,
+            explicitlyChangedURLs: [url.absoluteString]
+        )
+        let removedCandidates = try await store.hydrationCandidates(now: .now)
+        let removedMarkers = try await store.syncMarkers()
+        XCTAssertFalse(removedCandidates.contains { $0.feedID == feedID })
+        XCTAssertFalse(removedMarkers.contains { $0.domain == .subscriptions })
+
+        guard case .followed = try await store.follow(podcast) else {
+            return XCTFail("Expected local follow before conflicting remote add")
+        }
+        try await store.unfollow(feedID: feedID)
+        _ = try await commitRemoteSubscriptions(
+            store,
+            additions: [url],
+            removals: [],
+            cursor: 2,
+            pulledAt: Date(timeIntervalSince1970: 3),
+            replaceAll: true,
+            preservingUnchangedMarkers: true,
+            explicitlyChangedURLs: [url.absoluteString]
+        )
+        let addedCandidates = try await store.hydrationCandidates(now: .now)
+        let addedMarkers = try await store.syncMarkers()
+        XCTAssertTrue(addedCandidates.contains { $0.feedID == feedID })
+        XCTAssertFalse(addedMarkers.contains { $0.domain == .subscriptions })
+    }
+    @MainActor
+    func testRemoteSubscriptionPersistsURLStubBeforeHydration() async throws {
+        let store = try await makeStore()
+        let remoteURL = URL(string: "https://remote.example/feed.xml")!
+
+        let hydration = try await commitRemoteSubscriptions(
+            store,
+            additions: [remoteURL],
+            removals: [],
+            cursor: 8,
+            pulledAt: Date(timeIntervalSince1970: 8)
+        )
+
+        XCTAssertEqual(hydration.count, 1)
+        XCTAssertEqual(store.podcast(url: remoteURL)?.title, "remote.example")
+        let reloaded = try await LibraryStore.open(storeURL: storeURL)
+        XCTAssertEqual(reloaded.podcast(url: remoteURL)?.requestedURL, remoteURL)
+        let account = try await reloaded.syncAccount()
+        let cursors = try await reloaded.podcastActionCursors()
+        XCTAssertEqual(account?.subscriptionCursor, 8)
+        XCTAssertNil(cursors.first?.lastPulledAt)
+    }
+
+    @MainActor
+    func testUseServerBaselineReplacesSyncRowsButPreservesDeviceState() async throws {
+        let store = try await makeStore()
+        guard case let .followed(feedID) = try await store.follow(podcast) else {
+            return XCTFail("Expected follow")
         }
         let episodeID = EpisodeID(feedID: feedID, guid: "one")
-        let metadata = DownloadMetadata(relativePath: "downloads/one.mp3", byteCount: 1)
-        try store.recordDownload(
-            episodeID: episodeID,
-            relativePath: metadata.relativePath,
-            byteCount: metadata.byteCount
-        )
-        store.onSyncMutation = { _ in
-            throw NSError(domain: "LibraryStoreSyncTests", code: 1)
-        }
-
-        XCTAssertThrowsError(try store.removeDownload(episodeID: episodeID)) { error in
-            let error = error as NSError
-            XCTAssertEqual(error.domain, "LibraryStoreSyncTests")
-            XCTAssertEqual(error.code, 1)
-        }
-        XCTAssertEqual(store.episode(id: episodeID)?.download, metadata)
-        XCTAssertEqual(try LibraryStore(storeURL: storeURL).episode(id: episodeID)?.download, metadata)
-    }
-
-    @MainActor
-    func testFollowSyncCallbackFailureRollsBackNewRecords() throws {
-        let store = try LibraryStore(storeURL: storeURL)
-        let previousSnapshot = store.snapshot
-        store.onSyncMutation = { _ in
-            throw NSError(domain: "LibraryStoreSyncTests", code: 1)
-        }
-
-        XCTAssertThrowsError(try store.follow(podcast))
-        XCTAssertEqual(store.snapshot, previousSnapshot)
-        XCTAssertEqual(try LibraryStore(storeURL: storeURL).snapshot, previousSnapshot)
-    }
-
-    @MainActor
-    func testRefollowSyncCallbackFailureRestoresExistingSubscription() throws {
-        let store = try LibraryStore(storeURL: storeURL)
-        guard case let .followed(feedID) = try store.applyRemoteFollow(podcast) else {
-            return XCTFail("Expected a remote follow")
-        }
-        try store.applyRemoteUnfollow(podcastURL: podcast.requestedURL)
-        let previousSnapshot = store.snapshot
-        store.onSyncMutation = { _ in
-            throw NSError(domain: "LibraryStoreSyncTests", code: 1)
-        }
-
-        XCTAssertThrowsError(try store.follow(podcast))
-        XCTAssertEqual(store.snapshot, previousSnapshot)
-        XCTAssertEqual(try LibraryStore(storeURL: storeURL).snapshot, previousSnapshot)
-        XCTAssertNil(store.podcast(feedID: feedID))
-    }
-
-    @MainActor
-    func testUnfollowSyncCallbackFailureRestoresSubscription() throws {
-        let store = try LibraryStore(storeURL: storeURL)
-        guard case let .followed(feedID) = try store.follow(podcast) else {
-            return XCTFail("Expected a follow")
-        }
-        let previousSnapshot = store.snapshot
-        store.onSyncMutation = { _ in
-            throw NSError(domain: "LibraryStoreSyncTests", code: 1)
-        }
-
-        XCTAssertThrowsError(try store.unfollow(feedID: feedID))
-        XCTAssertEqual(store.snapshot, previousSnapshot)
-        XCTAssertEqual(try LibraryStore(storeURL: storeURL).snapshot, previousSnapshot)
-    }
-
-    @MainActor
-    func testPlaybackStateSyncCallbackFailureRollsBackPersistedStateAndRetries() throws {
-        let store = try LibraryStore(storeURL: storeURL)
-        guard case let .followed(feedID) = try store.follow(podcast) else {
-            return XCTFail("Expected a new follow")
-        }
-        let first = EpisodeID(feedID: feedID, guid: "one")
-        let second = EpisodeID(feedID: feedID, guid: "two")
-        try store.setPlaybackState(
-            current: first,
+        let queuedEpisodeID = EpisodeID(feedID: feedID, guid: "two")
+        let deadline = Date(timeIntervalSince1970: 500)
+        let playbackSave = store.enqueuePlaybackState(
+            current: episodeID,
             position: 12,
-            queue: [second],
+            queue: [queuedEpisodeID],
             rate: 1.5,
-            sleepDeadline: Date(timeIntervalSince1970: 42),
-            sleepEndEpisode: second
+            sleepDeadline: deadline,
+            sleepEndEpisode: queuedEpisodeID
         )
-        let previousSnapshot = store.snapshot
-        store.onSyncMutation = { _ in
-            throw NSError(domain: "LibraryStoreSyncTests", code: 1)
-        }
+        try await playbackSave.value
+        try await store.recordDownload(episodeID: episodeID, relativePath: "one.mp3", byteCount: 7)
+        let oldAccount = try await store.syncAccount()
+        let oldGeneration = try XCTUnwrap(oldAccount?.generation)
+        let newGeneration = UUID()
+        let remoteURL = URL(string: "https://remote.example/feed.xml")!
 
-        XCTAssertThrowsError(try store.setPlaybackState(
-            current: first,
-            position: 34,
-            queue: [],
-            rate: 2,
-            sleepDeadline: nil,
-            sleepEndEpisode: nil
-        ))
-        XCTAssertEqual(store.snapshot, previousSnapshot)
-        XCTAssertEqual(try LibraryStore(storeURL: storeURL).snapshot, previousSnapshot)
-
-        var mutations: [LibrarySyncMutation] = []
-        store.onSyncMutation = { mutations.append($0) }
-        try store.setPlaybackState(
-            current: first,
-            position: 34,
-            queue: [],
-            rate: 2,
-            sleepDeadline: nil,
-            sleepEndEpisode: nil
+        _ = try await store.commitSyncBaseline(
+            configuration: configuration,
+            generation: newGeneration,
+            subscriptions: .init(add: [remoteURL.absoluteString], remove: [], timestamp: 9),
+            actions: .init(actions: [], serverTimestamp: 11),
+            strategy: .useServer,
+            activeEpisodeID: nil,
+            at: Date(timeIntervalSince1970: 20),
+            validating: {}
         )
-        guard mutations.count == 1, case let .episode(action) = mutations[0] else {
-            return XCTFail("Expected a retried playback mutation")
-        }
-        XCTAssertEqual(action.position, 34)
+
+        XCTAssertNotEqual(oldGeneration, newGeneration)
+        let newAccount = try await store.syncAccount()
+        XCTAssertEqual(newAccount?.generation, newGeneration)
+        XCTAssertEqual(store.snapshot.podcasts.map(\.requestedURL), [remoteURL])
+        XCTAssertEqual(store.episode(id: episodeID)?.progress, 0)
+        XCTAssertEqual(store.snapshot.current, episodeID)
+        XCTAssertEqual(store.snapshot.queue, [queuedEpisodeID])
+        XCTAssertEqual(store.snapshot.rate, 1.5)
+        XCTAssertEqual(store.snapshot.sleepEndEpisode, queuedEpisodeID)
+        XCTAssertEqual(store.snapshot.downloads[episodeID]?.relativePath, "one.mp3")
+        let markers = try await store.syncMarkers()
+        let cursors = try await store.podcastActionCursors()
+        XCTAssertTrue(markers.isEmpty)
+        XCTAssertEqual(cursors.map(\.generation), [newGeneration])
+        XCTAssertEqual(store.snapshot.position, 0)
+        XCTAssertEqual(newAccount?.lastSuccessfulSync, Date(timeIntervalSince1970: 20))
     }
 
     @MainActor
-    func testSyncLookupMapsNormalizedAliasesGUIDAndEnclosure() throws {
-        let store = try LibraryStore(storeURL: storeURL)
-        guard case let .followed(feedID) = try store.follow(podcast) else {
-            return XCTFail("Expected a new follow")
+    func testMergeBaselineKeepsUnionAndMarksLocalOnlyState() async throws {
+        let store = try await makeStore()
+        guard case let .followed(feedID) = try await store.applyRemoteFollow(podcast) else {
+            return XCTFail("Expected follow")
         }
-        let first = EpisodeID(feedID: feedID, guid: "one")
-        let requestedAlias = URL(string: "https://EXAMPLE.com/feed.xml#ignored")!
-        let effectiveAlias = URL(string: "https://EXAMPLE.com/redirect.xml#ignored")!
+        let episodeID = EpisodeID(feedID: feedID, guid: "one")
+        try await store.setPlayback(current: episodeID, position: 15)
+        let remoteURL = URL(string: "https://remote.example/feed.xml")!
 
-        XCTAssertEqual(store.podcast(url: requestedAlias)?.feedID, feedID)
-        XCTAssertEqual(store.podcast(url: effectiveAlias)?.feedID, feedID)
-        XCTAssertEqual(
-            store.episode(
-                podcastURL: requestedAlias,
-                guid: "one",
-                enclosureURL: URL(string: "https://example.com/not-one.mp3")!
-            )?.id,
-            first
+        _ = try await store.commitSyncBaseline(
+            configuration: configuration,
+            generation: UUID(),
+            subscriptions: .init(add: [remoteURL.absoluteString], remove: [], timestamp: 4),
+            actions: .init(actions: [], serverTimestamp: 5),
+            strategy: .merge,
+            activeEpisodeID: nil,
+            at: Date(timeIntervalSince1970: 20),
+            validating: {}
         )
-        XCTAssertEqual(
-            store.episode(
-                podcastURL: effectiveAlias,
-                guid: "missing",
-                enclosureURL: URL(string: "https://example.com/one.mp3")!
-            )?.id,
-            first
-        )
+
+        XCTAssertEqual(Set(store.snapshot.podcasts.map(\.requestedURL)), [podcast.requestedURL, remoteURL])
+        XCTAssertEqual(store.episode(id: episodeID)?.progress, 15)
+        let markers = try await store.syncMarkers()
+        XCTAssertEqual(Set(markers.map(\.domain)), [.subscriptions, .playback])
     }
-
     @MainActor
-    // swiftlint:disable:next function_body_length
-    func testRemoteSyncPersistsProgressTransitionsWithoutEchoingMutations() throws {
-        var saveCount = 0
-        let store = try LibraryStore(storeURL: storeURL, saveHook: { saveCount += 1 })
-        var mutations: [LibrarySyncMutation] = []
-        var remotePlaybackPositions: [(EpisodeID, TimeInterval)] = []
-        store.onSyncMutation = { mutations.append($0) }
-        store.onRemotePlaybackPosition = { episodeID, position in
-            XCTAssertEqual(store.snapshot.position, position)
-            remotePlaybackPositions.append((episodeID, position))
-        }
-        guard case let .followed(feedID) = try store.applyRemoteFollow(podcast) else {
-            return XCTFail("Expected a remote follow")
-        }
-        XCTAssertTrue(mutations.isEmpty)
-        let first = EpisodeID(feedID: feedID, guid: "one")
-        let second = EpisodeID(feedID: feedID, guid: "two")
-        try store.setPlayback(current: first, position: 0)
-        mutations.removeAll()
-        saveCount = 0
-
-        try assertRemoteProgressBatch(
-            in: store,
-            episodes: (first, second),
-            podcast: podcast,
-            observations: ({ saveCount }, { mutations }),
-            storeURL: storeURL
+    func testBaselineSaveFailureRollsBackAccountAndLibrary() async throws {
+        let failSave = Mutex(false)
+        let store = try await LibraryStore.open(storeURL: storeURL, saveHook: {
+            if failSave.withLock({ $0 }) { throw TestFailure.save }
+        })
+        let original = try await store.configureSyncAccount(
+            serverURL: syncURL,
+            username: "original",
+            deviceID: "phone"
         )
-        XCTAssertEqual(remotePlaybackPositions.count, 1)
-        XCTAssertEqual(remotePlaybackPositions.first?.0, first)
-        XCTAssertEqual(remotePlaybackPositions.first?.1, 23)
+        _ = try await store.follow(podcast)
+        failSave.withLock { $0 = true }
 
-        try assertRemoteReset(in: store, first: first, podcast: podcast)
-        XCTAssertEqual(remotePlaybackPositions.last?.0, first)
-        XCTAssertEqual(remotePlaybackPositions.last?.1, 0)
-        let savesBeforeEqualPosition = saveCount
-        let positionCountBeforeEqualPosition = remotePlaybackPositions.count
-        try store.applyRemoteEpisodeActions([
-            GPodderEpisodeAction(
-                podcast: podcast.requestedURL.absoluteString,
-                episode: "https://example.com/one.mp3",
-                guid: "one",
-                action: "new",
-                timestamp: 4,
-                position: 0
+        var commitError: Error?
+        do {
+            _ = try await store.commitSyncBaseline(
+                configuration: configuration,
+                generation: UUID(),
+                subscriptions: .init(add: [], remove: [], timestamp: 1),
+                actions: .init(actions: [], serverTimestamp: 1),
+                strategy: .useServer,
+                activeEpisodeID: nil,
+                at: .now,
+                validating: {}
             )
-        ])
-        XCTAssertEqual(saveCount, savesBeforeEqualPosition)
-        XCTAssertEqual(remotePlaybackPositions.count, positionCountBeforeEqualPosition + 1)
-        XCTAssertEqual(remotePlaybackPositions.last?.0, first)
-        XCTAssertEqual(remotePlaybackPositions.last?.1, 0)
-        try store.applyRemoteUnfollow(
-            podcastURL: URL(string: "https://EXAMPLE.com/redirect.xml#ignored")!
-        )
-        XCTAssertTrue(mutations.isEmpty)
-        let reloaded = try LibraryStore(storeURL: storeURL)
-        XCTAssertTrue(reloaded.snapshot.podcasts.isEmpty)
-        XCTAssertEqual(reloaded.episode(id: first)?.progress, 0)
-        XCTAssertEqual(reloaded.snapshot.position, 0)
+        } catch {
+            commitError = error
+        }
+        XCTAssertNotNil(commitError)
+        let account = try await store.syncAccount()
+        XCTAssertEqual(account, original)
+        XCTAssertNotNil(store.podcast(url: podcast.requestedURL))
     }
 
     @MainActor
-    func testRefreshDoesNotRefollowPodcastUnfollowedDuringFetch() async throws {
-        let store = try LibraryStore(storeURL: storeURL)
-        guard case let .followed(feedID) = try store.follow(podcast) else {
-            return XCTFail("Expected a follow")
-        }
-        var mutations: [LibrarySyncMutation] = []
-        store.onSyncMutation = { mutations.append($0) }
-        let fetch = HeldPodcastFetch(podcast)
+    func testRemovingAccountDropsScopedRowsAndRetainsLibrary() async throws {
+        let store = try await makeStore()
+        _ = try await store.follow(podcast)
+        let markersBeforeRemoval = try await store.syncMarkers()
+        XCTAssertFalse(markersBeforeRemoval.isEmpty)
 
-        let refresh = Task {
-            await store.refreshFollowedPodcasts { _ in await fetch.fetch() }
-        }
-        await fetch.waitForFetch()
-        try store.unfollow(feedID: feedID)
-        fetch.release()
-        await refresh.value
+        try await store.removeSyncAccount()
 
-        XCTAssertNil(store.podcast(feedID: feedID))
-        XCTAssertEqual(mutations, [.subscription(url: podcast.requestedURL, isSubscribed: false)])
+        let account = try await store.syncAccount()
+        let markers = try await store.syncMarkers()
+        let cursors = try await store.podcastActionCursors()
+        XCTAssertNil(account)
+        XCTAssertTrue(markers.isEmpty)
+        XCTAssertTrue(cursors.isEmpty)
+        XCTAssertEqual(store.snapshot.podcasts.count, 1)
     }
 
     @MainActor
-    func testRemoteCompletePlayKeepsRemoteTotalForUnknownRSSDuration() async throws {
-        let podcast = Podcast(
-            requestedURL: URL(string: "https://example.com/unknown-duration.xml")!,
-            effectiveURL: URL(string: "https://example.com/unknown-duration.xml")!,
-            title: "Unknown duration",
-            episodes: [
-                Episode(
-                    guid: "unknown-duration",
-                    title: "Unknown duration",
-                    enclosureURL: URL(string: "https://example.com/unknown-duration.mp3")!,
-                    duration: nil
-                )
-            ]
-        )
-        let store = try LibraryStore(storeURL: storeURL)
-        guard case let .followed(feedID) = try store.applyRemoteFollow(podcast) else {
-            return XCTFail("Expected a remote follow")
+    func testProgressOnlySaveDoesNotRepublishLibraryList() async throws {
+        let store = try await makeStore()
+        guard case let .followed(feedID) = try await store.follow(podcast) else {
+            return XCTFail("Expected follow")
         }
-        let episodeID = EpisodeID(feedID: feedID, guid: "unknown-duration")
+        let episodeID = EpisodeID(feedID: feedID, guid: "one")
+        let originalList = store.libraryList
+        let listChanged = Mutex(false)
+        withObservationTracking {
+            _ = store.libraryList
+        } onChange: {
+            listChanged.withLock { $0 = true }
+        }
 
-        try store.applyRemoteEpisodeActions([
-            GPodderEpisodeAction(
-                podcast: podcast.requestedURL.absoluteString,
-                episode: "https://example.com/unknown-duration.mp3",
-                guid: "unknown-duration",
-                action: "play",
-                timestamp: 1,
-                position: 90,
-                total: 90
-            )
-        ])
-        XCTAssertEqual(store.episode(id: episodeID)?.duration, 90)
-        XCTAssertEqual(store.episode(id: episodeID)?.progress, 90)
+        try await store.setPlayed(episodeID, isPlayed: true)
+        XCTAssertEqual(store.episode(id: episodeID)?.progress, 60)
+        XCTAssertEqual(store.libraryList, originalList)
+        XCTAssertFalse(listChanged.withLock { $0 })
 
-        await store.refreshFollowedPodcasts { _ in podcast }
-
-        XCTAssertEqual(store.episode(id: episodeID)?.duration, 90)
-        XCTAssertEqual(store.episode(id: episodeID)?.progress, 90)
+        let second = Podcast(
+            requestedURL: URL(string: "https://another.example/feed.xml")!,
+            effectiveURL: URL(string: "https://another.example/feed.xml")!,
+            title: "Another",
+            episodes: []
+        )
+        _ = try await store.follow(second)
+        XCTAssertTrue(listChanged.withLock { $0 }, "The observation must detect an actual library-list change")
     }
 
     @MainActor
-    func testRemoteEpisodeActionsUseNewestResolvedEpisodeRegardlessOfOrder() throws {
-        let newerNew = GPodderEpisodeAction(
-            podcast: podcast.requestedURL.absoluteString,
-            episode: "https://example.com/one.mp3",
-            guid: "missing",
-            action: "new",
-            timestamp: 2,
-            position: 0
+    private func makeStore() async throws -> LibraryStore {
+        let store = try await LibraryStore.open(storeURL: storeURL)
+        _ = try await store.configureSyncAccount(
+            serverURL: syncURL,
+            username: "user",
+            deviceID: "phone"
         )
-        let olderPlay = GPodderEpisodeAction(
-            podcast: podcast.requestedURL.absoluteString,
-            episode: "https://example.com/not-one.mp3",
-            guid: "one",
-            action: "play",
-            timestamp: 1,
-            position: 23
-        )
-
-        for (index, actions) in [[newerNew, olderPlay], [olderPlay, newerNew]].enumerated() {
-            let store = try LibraryStore(
-                storeURL: directory.appendingPathComponent("remote-order-\(index).store")
-            )
-            guard case let .followed(feedID) = try store.applyRemoteFollow(podcast) else {
-                return XCTFail("Expected a remote follow")
-            }
-            let episodeID = EpisodeID(feedID: feedID, guid: "one")
-
-            try store.applyRemoteEpisodeActions(actions)
-
-            XCTAssertEqual(store.episode(id: episodeID)?.progress, 0)
-        }
+        return store
     }
 
-    private var storeURL: URL {
-        directory.appendingPathComponent("library.store")
+    @MainActor
+    private func generation(of store: LibraryStore) async throws -> UUID {
+        let account = try await store.syncAccount()
+        guard let generation = account?.generation else {
+            throw TestFailure.missingAccount
+        }
+        return generation
+    }
+
+    @MainActor
+    private func commitRemoteSubscriptions(
+        _ store: LibraryStore,
+        additions: [URL],
+        removals: [URL],
+        cursor: Int,
+        pulledAt: Date,
+        replaceAll: Bool = false,
+        preservingUnchangedMarkers: Bool = false,
+        explicitlyChangedURLs: [String] = []
+    ) async throws -> [FeedID] {
+        try await store.commitRemoteSubscriptions(
+            additions: additions,
+            removals: removals,
+            cursor: cursor,
+            pulledAt: pulledAt,
+            replaceAll: replaceAll,
+            preservingUnchangedMarkers: preservingUnchangedMarkers,
+            explicitlyChangedURLs: explicitlyChangedURLs,
+            expectedGeneration: try await generation(of: store),
+            validating: {}
+        )
+    }
+
+    @MainActor
+    private func commitRemoteEpisodeActions(
+        _ store: LibraryStore,
+        _ actions: [GPodderEpisodeAction],
+        cursor: Int,
+        pulledAt: Date,
+        isFullPull: Bool,
+        activeEpisodeID: EpisodeID?
+    ) async throws {
+        try await store.commitRemoteEpisodeActions(
+            actions,
+            cursor: cursor,
+            pulledAt: pulledAt,
+            isFullPull: isFullPull,
+            activeEpisodeID: activeEpisodeID,
+            expectedGeneration: try await generation(of: store),
+            validating: {}
+        )
+    }
+
+    @MainActor
+    private func commitRemotePodcastActions(
+        _ store: LibraryStore,
+        _ actions: [GPodderEpisodeAction],
+        feedID: FeedID,
+        cursor: Int,
+        pulledAt: Date,
+        activeEpisodeID: EpisodeID?
+    ) async throws {
+        try await store.commitRemotePodcastActions(
+            actions,
+            feedID: feedID,
+            cursor: cursor,
+            pulledAt: pulledAt,
+            activeEpisodeID: activeEpisodeID,
+            expectedGeneration: try await generation(of: store),
+            validating: {}
+        )
+    }
+
+    private var storeURL: URL { directory.appendingPathComponent("library.store") }
+    private var syncURL: URL { URL(string: "https://sync.example.com")! }
+    private var configuration: GPodderConfiguration {
+        GPodderConfiguration(serverURL: syncURL, username: "new", deviceID: "new-phone")
     }
 
     private var podcast: Podcast {
         Podcast(
             requestedURL: URL(string: "https://example.com/feed.xml")!,
-            effectiveURL: URL(string: "https://example.com/redirect.xml")!,
+            effectiveURL: URL(string: "https://example.com/feed.xml")!,
             title: "Example",
             episodes: [
                 Episode(
@@ -468,156 +525,112 @@ final class LibraryStoreSyncTests: XCTestCase {
                     guid: "two",
                     title: "Two",
                     enclosureURL: URL(string: "https://example.com/two.mp3")!,
-                    duration: 120
-                ),
-                Episode(
-                    guid: "unknown",
-                    title: "Unknown",
-                    enclosureURL: URL(string: "https://example.com/unknown.mp3")!
+                    duration: 60
                 )
             ]
         )
     }
-}
 
-@MainActor
-private final class HeldPodcastFetch {
-    private let podcast: Podcast
-    private var didFetch = false
-    private var didRelease = false
-    private var fetchStarted: CheckedContinuation<Void, Never>?
-    private var fetchRelease: CheckedContinuation<Void, Never>?
-
-    init(_ podcast: Podcast) {
-        self.podcast = podcast
-    }
-
-    func fetch() async -> Podcast {
-        didFetch = true
-        fetchStarted?.resume()
-        fetchStarted = nil
-        if !didRelease {
-            await withCheckedContinuation { fetchRelease = $0 }
-        }
-        return podcast
-    }
-
-    func waitForFetch() async {
-        guard !didFetch else { return }
-        await withCheckedContinuation { fetchStarted = $0 }
-    }
-
-    func release() {
-        didRelease = true
-        fetchRelease?.resume()
-        fetchRelease = nil
-    }
-}
-
-@MainActor
-private func assertFailedFollowDoesNotEmitSyncMutation(
-    in directory: URL,
-    podcast: Podcast
-) throws {
-    let failingStore = try LibraryStore(
-        storeURL: directory.appendingPathComponent("failing.store"),
-        saveHook: { throw NSError(domain: "LibraryStoreIntegrationTests", code: 1) }
-    )
-    var failedMutations: [LibrarySyncMutation] = []
-    failingStore.onSyncMutation = { failedMutations.append($0) }
-
-    XCTAssertThrowsError(try failingStore.follow(podcast))
-    XCTAssertTrue(failedMutations.isEmpty)
-}
-
-@MainActor
-private func assertPlaybackMutation(_ mutation: LibrarySyncMutation, podcast: Podcast) {
-    guard case let .episode(playbackAction) = mutation else {
-        return XCTFail("Expected a playback mutation")
-    }
-    XCTAssertEqual(playbackAction.podcast, podcast.requestedURL.absoluteString)
-    XCTAssertEqual(playbackAction.episode, "https://example.com/one.mp3")
-    XCTAssertEqual(playbackAction.guid, "one")
-    XCTAssertEqual(playbackAction.action, "play")
-    XCTAssertEqual(playbackAction.position, 12)
-    XCTAssertEqual(playbackAction.started, 0)
-    XCTAssertEqual(playbackAction.total, 60)
-}
-
-private func assertPlayedAndUnfollowMutations(
-    _ mutations: [LibrarySyncMutation],
-    requestedURL: URL
-) {
-    guard case let .episode(completedAction) = mutations[2],
-          case let .episode(newAction) = mutations[3],
-          case let .subscription(url: unfollowURL, isSubscribed: isSubscribed) = mutations[4]
-    else {
-        return XCTFail("Expected played, new, and unfollow mutations")
-    }
-    XCTAssertEqual(completedAction.action, "play")
-    XCTAssertEqual(completedAction.position, 60)
-    XCTAssertEqual(newAction.action, "new")
-    XCTAssertEqual(newAction.position, 0)
-    XCTAssertEqual(unfollowURL, requestedURL)
-    XCTAssertFalse(isSubscribed)
-}
-
-@MainActor
-private func assertRemoteProgressBatch(
-    in store: LibraryStore,
-    episodes: (first: EpisodeID, second: EpisodeID),
-    podcast: Podcast,
-    observations: (saveCount: () -> Int, mutations: () -> [LibrarySyncMutation]),
-    storeURL: URL
-) throws {
-    try store.applyRemoteEpisodeActions([
-        GPodderEpisodeAction(
-            podcast: "https://EXAMPLE.com/redirect.xml#ignored",
-            episode: "https://example.com/one.mp3",
-            guid: "missing",
-            action: "play",
-            timestamp: 1,
-            position: 23
-        ),
-        GPodderEpisodeAction(
-            podcast: podcast.requestedURL.absoluteString,
-            episode: "https://example.com/not-two.mp3",
-            guid: "two",
-            action: "play",
-            timestamp: 2,
-            position: 95,
-            total: 100
-        )
-    ])
-    XCTAssertEqual(observations.saveCount(), 1)
-    XCTAssertTrue(observations.mutations().isEmpty)
-    XCTAssertEqual(store.episode(id: episodes.first)?.progress, 23)
-    XCTAssertEqual(store.episode(id: episodes.second)?.progress, 120)
-    XCTAssertEqual(store.snapshot.position, 23)
-    let reloaded = try LibraryStore(storeURL: storeURL)
-    XCTAssertEqual(reloaded.episode(id: episodes.first)?.progress, 23)
-    XCTAssertEqual(reloaded.episode(id: episodes.second)?.progress, 120)
-    XCTAssertEqual(reloaded.snapshot.position, 23)
-}
-
-@MainActor
-private func assertRemoteReset(
-    in store: LibraryStore,
-    first: EpisodeID,
-    podcast: Podcast
-) throws {
-    try store.applyRemoteEpisodeActions([
+    private func playAction(position: Int) -> GPodderEpisodeAction {
         GPodderEpisodeAction(
             podcast: podcast.requestedURL.absoluteString,
             episode: "https://example.com/one.mp3",
             guid: "one",
-            action: "new",
-            timestamp: 3,
-            position: 40
+            action: "play",
+            timestamp: 20,
+            position: position,
+            total: 60
         )
-    ])
-    XCTAssertEqual(store.episode(id: first)?.progress, 0)
-    XCTAssertEqual(store.snapshot.position, 0)
+    }
 }
 
-// swiftlint:enable file_length
+extension LibraryStoreSyncTests {
+    @MainActor
+    func testRemoteActionsPublishChangedEpisodesAndPositionWithoutDisturbingDeviceState() async throws {
+        let store = try await makeStore()
+        guard case let .followed(feedID) = try await store.applyRemoteFollow(podcast) else {
+            return XCTFail("Expected follow")
+        }
+        let first = EpisodeID(feedID: feedID, guid: "one")
+        let second = EpisodeID(feedID: feedID, guid: "two")
+        let deadline = Date(timeIntervalSince1970: 500)
+        let playbackSave = store.enqueuePlaybackState(
+            current: first,
+            position: 12,
+            queue: [second],
+            rate: 1.5,
+            sleepDeadline: deadline,
+            sleepEndEpisode: second
+        )
+        try await playbackSave.value
+        try await store.recordDownload(episodeID: second, relativePath: "two.mp3", byteCount: 7)
+        let firstAction = playAction(position: 30)
+        let secondAction = GPodderEpisodeAction(
+            podcast: podcast.requestedURL.absoluteString,
+            episode: "https://example.com/two.mp3",
+            guid: "two",
+            action: "play",
+            timestamp: 20,
+            position: 60,
+            total: 60
+        )
+
+        try await commitRemoteEpisodeActions(
+            store,
+            [firstAction, secondAction],
+            cursor: 21,
+            pulledAt: Date(timeIntervalSince1970: 21),
+            isFullPull: false,
+            activeEpisodeID: nil
+        )
+        XCTAssertEqual(store.snapshot.episodes.map(\.id), [first, second])
+        XCTAssertEqual(store.episode(id: first)?.progress, 30)
+        XCTAssertEqual(store.episode(id: second)?.progress, 60)
+        XCTAssertEqual(store.snapshot.current, first)
+        XCTAssertEqual(store.snapshot.position, 30)
+        XCTAssertEqual(store.snapshot.queue, [second])
+        XCTAssertEqual(store.snapshot.downloads[second]?.relativePath, "two.mp3")
+        XCTAssertEqual(store.snapshot.rate, 1.5)
+        XCTAssertEqual(store.snapshot.sleepDeadline, deadline)
+        XCTAssertEqual(store.snapshot.sleepEndEpisode, second)
+        XCTAssertEqual(store.snapshot.podcasts.map(\.feedID), [feedID])
+        let accountAfterEpisodeActions = try await store.syncAccount()
+        XCTAssertEqual(accountAfterEpisodeActions?.actionCursor, 21)
+
+        let snapshotChanged = Mutex(false)
+        withObservationTracking {
+            _ = store.snapshot
+        } onChange: {
+            snapshotChanged.withLock { $0 = true }
+        }
+        try await commitRemotePodcastActions(
+            store,
+            [firstAction, secondAction],
+            feedID: feedID,
+            cursor: 22,
+            pulledAt: Date(timeIntervalSince1970: 22),
+            activeEpisodeID: nil
+        )
+        XCTAssertFalse(snapshotChanged.withLock { $0 })
+        let podcastCursors = try await store.podcastActionCursors()
+        XCTAssertEqual(podcastCursors.first?.cursor, 22)
+
+        try await commitRemoteEpisodeActions(
+            store,
+            [playAction(position: 45)],
+            cursor: 23,
+            pulledAt: Date(timeIntervalSince1970: 23),
+            isFullPull: false,
+            activeEpisodeID: first
+        )
+        XCTAssertFalse(snapshotChanged.withLock { $0 })
+        XCTAssertEqual(store.snapshot.position, 30)
+        let finalAccount = try await store.syncAccount()
+        XCTAssertEqual(finalAccount?.actionCursor, 23)
+    }
+}
+
+private enum TestFailure: Error {
+    case save
+    case missingAccount
+}

@@ -15,20 +15,20 @@ struct LibraryView: View {
     @State private var searchText = ""
     @State private var presentingAddPodcast = false
     @State private var unfollowFailed = false
-
+    @State private var pendingUnfollows: Set<FeedID> = []
     private var podcasts: [StoredPodcast] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return libraryStore.snapshot.podcasts }
-
-        return libraryStore.snapshot.podcasts.filter {
+        guard !query.isEmpty else { return libraryStore.libraryList.podcasts }
+        return libraryStore.libraryList.podcasts.filter {
             $0.title.localizedCaseInsensitiveContains(query)
                 || ($0.author?.localizedCaseInsensitiveContains(query) ?? false)
         }
     }
 
     var body: some View {
+        let visiblePodcasts = podcasts
         Group {
-            if libraryStore.snapshot.podcasts.isEmpty {
+            if libraryStore.libraryList.podcasts.isEmpty {
                 ContentUnavailableView {
                     Label("No Podcasts", systemImage: "books.vertical")
                 } description: {
@@ -39,10 +39,10 @@ struct LibraryView: View {
                     }
                     .accessibilityIdentifier("library.addPodcast")
                 }
-            } else if podcasts.isEmpty {
+            } else if visiblePodcasts.isEmpty {
                 ContentUnavailableView.search(text: searchText)
             } else {
-                List(podcasts, id: \.feedID) { podcast in
+                List(visiblePodcasts, id: \.feedID) { podcast in
                     NavigationLink(value: podcast.feedID) {
                         PodcastRow(
                             title: podcast.title,
@@ -80,9 +80,10 @@ struct LibraryView: View {
                         }
                         .tint(.red)
                         .accessibilityIdentifier("library.podcast.unfollow")
+                        .disabled(pendingUnfollows.contains(podcast.feedID))
                     }
                     .overlay(alignment: .bottom) {
-                        if podcast.feedID != podcasts.last?.feedID {
+                        if podcast.feedID != visiblePodcasts.last?.feedID {
                             Divider()
                                 .padding(.leading, 68)
                         }
@@ -106,7 +107,7 @@ struct LibraryView: View {
             prompt: "Search Library"
         )
         .toolbar {
-            if !libraryStore.snapshot.podcasts.isEmpty {
+            if !libraryStore.libraryList.podcasts.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         presentingAddPodcast = true
@@ -132,20 +133,18 @@ struct LibraryView: View {
     }
 
     private func latestEpisode(for podcast: StoredPodcast) -> StoredEpisode? {
-        libraryStore.snapshot.episodes
-            .filter { $0.id.feedID == podcast.feedID }
-            .sorted {
-                ($0.publicationDate ?? .distantPast, $0.id.guid)
-                    > ($1.publicationDate ?? .distantPast, $1.id.guid)
-            }
-            .first
+        libraryStore.libraryList.latestEpisodeByFeed[podcast.feedID].flatMap(libraryStore.episode(id:))
     }
 
     private func unfollow(_ podcast: StoredPodcast) {
-        do {
-            try libraryStore.unfollow(feedID: podcast.feedID)
-        } catch {
-            unfollowFailed = true
+        guard pendingUnfollows.insert(podcast.feedID).inserted else { return }
+        Task { @MainActor in
+            defer { pendingUnfollows.remove(podcast.feedID) }
+            do {
+                try await libraryStore.unfollow(feedID: podcast.feedID)
+            } catch {
+                unfollowFailed = true
+            }
         }
     }
 }

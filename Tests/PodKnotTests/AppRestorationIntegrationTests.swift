@@ -17,8 +17,8 @@ final class AppRestorationIntegrationTests: XCTestCase {
     }
 
     @MainActor
-    func testOfflineQueuePlaybackRestoresPausedWithoutAutoplay() throws {
-        let store = try LibraryStore(storeURL: storeURL)
+    func testOfflineQueuePlaybackRestoresPausedWithoutAutoplay() async throws {
+        let store = try await LibraryStore.open(storeURL: storeURL)
         let podcast = Podcast(
             requestedURL: URL(string: "https://example.com/feed.xml")!,
             effectiveURL: URL(string: "https://example.com/feed.xml")!,
@@ -28,7 +28,7 @@ final class AppRestorationIntegrationTests: XCTestCase {
                 Episode(guid: "two", title: "Two", enclosureURL: URL(string: "https://example.com/two.mp3")!, duration: 60),
             ]
         )
-        guard case let .followed(feedID) = try store.follow(podcast) else {
+        guard case let .followed(feedID) = try await store.follow(podcast) else {
             return XCTFail("Expected follow")
         }
         let current = EpisodeID(feedID: feedID, guid: "one")
@@ -36,8 +36,8 @@ final class AppRestorationIntegrationTests: XCTestCase {
         let localURL = downloadsDirectory.appendingPathComponent("files/offline.mp3")
         try FileManager.default.createDirectory(at: localURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("offline audio".utf8).write(to: localURL)
-        try store.recordDownload(episodeID: current, relativePath: "files/offline.mp3", byteCount: 13)
-        try store.setPlaybackState(
+        try await store.recordDownload(episodeID: current, relativePath: "files/offline.mp3", byteCount: 13)
+        let playbackSave = store.enqueuePlaybackState(
             current: current,
             position: 600,
             queue: [queued],
@@ -45,8 +45,9 @@ final class AppRestorationIntegrationTests: XCTestCase {
             sleepDeadline: nil,
             sleepEndEpisode: nil
         )
+        try await playbackSave.value
 
-        let reloadedStore = try LibraryStore(storeURL: storeURL)
+        let reloadedStore = try await LibraryStore.open(storeURL: storeURL)
         let downloads = try DownloadService(
             library: reloadedStore,
             directory: downloadsDirectory,

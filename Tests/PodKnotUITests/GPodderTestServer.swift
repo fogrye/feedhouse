@@ -29,6 +29,8 @@ final class GPodderTestServer: @unchecked Sendable {
     private var consumedRequests = 0
     private var consumedActionRequests = 0
     private var remoteEpisodeActions: [[String: Any]]
+    private var remoteEpisodeActionTimestamp = 0
+    private var remoteSubscriptions: [String]
     private var acceptedEpisodeActions: [[String: Any]] = []
     private var actionPostFailures: [Int]
     private var subscriptionFailures: [Int]
@@ -42,6 +44,7 @@ final class GPodderTestServer: @unchecked Sendable {
         username: String = "ui-request-user",
         deviceID: String = "podknot-ui-test-device",
         remoteEpisodeActions: [[String: Any]] = [],
+        remoteSubscriptions: [String] = [],
         actionPostFailures: [Int] = [],
         subscriptionFailures: [Int] = [],
         persistentSubscriptionFailure: Int? = nil
@@ -51,6 +54,7 @@ final class GPodderTestServer: @unchecked Sendable {
         self.username = username
         self.deviceID = deviceID
         self.remoteEpisodeActions = remoteEpisodeActions
+        self.remoteSubscriptions = remoteSubscriptions
         self.actionPostFailures = actionPostFailures
         self.subscriptionFailures = subscriptionFailures
         self.persistentSubscriptionFailure = persistentSubscriptionFailure
@@ -98,11 +102,15 @@ final class GPodderTestServer: @unchecked Sendable {
         listener.cancel()
     }
 
-    func setRemoteEpisodeActions(_ actions: [[String: Any]]) throws {
+    func setRemoteEpisodeActions(_ actions: [[String: Any]], serverTimestamp: Int = 0) throws {
         _ = try JSONSerialization.data(withJSONObject: actions)
         withLock {
             remoteEpisodeActions = actions
+            remoteEpisodeActionTimestamp = serverTimestamp
         }
+    }
+    func setRemoteSubscriptions(_ subscriptions: [String]) {
+        withLock { remoteSubscriptions = subscriptions }
     }
 
     func failNextEpisodeActionPost(statusCode: Int = 500) {
@@ -210,6 +218,7 @@ final class GPodderTestServer: @unchecked Sendable {
     private func isSubscriptionPull(_ request: GPodderTestRequest) -> Bool {
         guard request.method == "GET" else { return false }
         return request.path == "/index.php/apps/gpoddersync/subscriptions" ||
+            request.path == "/subscriptions/\(username).json" ||
             request.path == "/api/2/subscriptions/\(username)/\(deviceID).json"
     }
 
@@ -217,16 +226,13 @@ final class GPodderTestServer: @unchecked Sendable {
     private func nextcloudResponse(for request: GPodderTestRequest) -> Response {
         switch request.path {
         case "/index.php/apps/gpoddersync/subscriptions":
-            guard usesBasicAuth(request) else { return .unauthorized }
-            guard request.method == "GET", isSinceQuery(request.query) else { return .badRequest }
+            guard usesBasicAuth(request), request.method == "GET", isSinceQuery(request.query) else { return .badRequest }
             return subscriptionResponse()
         case "/index.php/apps/gpoddersync/subscription_change/create":
-            guard usesBasicAuth(request) else { return .unauthorized }
-            guard request.method == "POST", request.query == "deviceid=\(deviceID)" else { return .badRequest }
+            guard usesBasicAuth(request), request.method == "POST", request.query == "deviceid=\(deviceID)" else { return .badRequest }
             return .json(Data("{}".utf8))
         case "/index.php/apps/gpoddersync/episode_action":
-            guard usesBasicAuth(request) else { return .unauthorized }
-            guard request.method == "GET", request.query == "since=0" else { return .badRequest }
+            guard usesBasicAuth(request), request.method == "GET", isSinceQuery(request.query) else { return .badRequest }
             return .json(episodeActionsResponse())
         case "/index.php/apps/gpoddersync/episode_action/create":
             return episodeActionResponse(for: request, requiresCookie: false)
@@ -235,40 +241,29 @@ final class GPodderTestServer: @unchecked Sendable {
         }
     }
 
-    // swiftlint:disable:next cyclomatic_complexity
     private func standardResponse(for request: GPodderTestRequest) -> Response {
         if request.path == "/index.php/apps/gpoddersync/subscriptions" {
-            guard usesBasicAuth(request) else { return .unauthorized }
-            guard request.method == "GET", request.query == "since=0" else { return .badRequest }
             return .notFound
         }
-
         switch request.path {
         case "/api/2/auth/\(username)/login.json":
-            guard usesBasicAuth(request) else { return .unauthorized }
-            guard request.method == "POST", request.query == nil,
-                  validatesLogin(request.body)
-            else { return .badRequest }
-            return Response(
-                statusCode: 200,
-                headers: ["Set-Cookie": "\(sessionCookie); Path=/"],
-                body: Data()
-            )
-        case "/api/2/devices/\(username)/\(deviceID).json":
-            guard usesSessionCookie(request) else { return .unauthorized }
             guard request.method == "POST", request.query == nil else { return .badRequest }
+            guard usesBasicAuth(request), validatesLogin(request.body) else { return .unauthorized }
+            return Response(statusCode: 200, headers: ["Set-Cookie": "\(sessionCookie); Path=/"], body: Data())
+        case "/api/2/devices/\(username)/\(deviceID).json":
+            guard usesSessionCookie(request), request.method == "POST", request.query == nil else { return .badRequest }
             return .json(Data("{}".utf8))
+        case "/subscriptions/\(username).json":
+            guard usesSessionCookie(request), request.method == "GET", request.query == nil else { return .badRequest }
+            return currentSubscriptionsResponse()
         case "/api/2/subscriptions/\(username)/\(deviceID).json":
             guard usesSessionCookie(request) else { return .unauthorized }
-            if request.method == "GET", isSinceQuery(request.query) {
-                return subscriptionResponse()
-            }
-            guard request.method == "PUT", request.query == nil else { return .badRequest }
+            if request.method == "GET", isSinceQuery(request.query) { return subscriptionResponse() }
+            guard request.method == "POST", request.query == nil else { return .badRequest }
             return .json(Data("{}".utf8))
         case "/api/2/episodes/\(username).json":
             if request.method == "GET" {
-                guard usesSessionCookie(request) else { return .unauthorized }
-                guard isSinceQuery(request.query) else { return .badRequest }
+                guard usesSessionCookie(request), hasActionQuery(request.query) else { return .badRequest }
                 return .json(episodeActionsResponse())
             }
             return episodeActionResponse(for: request, requiresCookie: true)
@@ -332,11 +327,15 @@ final class GPodderTestServer: @unchecked Sendable {
         if !subscriptionFailures.isEmpty {
             return Response(statusCode: subscriptionFailures.removeFirst(), body: Data())
         }
-        return .json(Data("{\"add\":[],\"remove\":[],\"timestamp\":0}".utf8))
+        let payload: [String: Any] = ["add": remoteSubscriptions, "remove": [], "timestamp": 0]
+        return .json((try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{}".utf8))
     }
 
     private func episodeActionsResponse() -> Data {
-        let payload: [String: Any] = ["actions": remoteEpisodeActions, "timestamp": 0]
+        let payload: [String: Any] = [
+            "actions": remoteEpisodeActions,
+            "timestamp": remoteEpisodeActionTimestamp
+        ]
         return (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{}".utf8)
     }
 
@@ -356,8 +355,24 @@ final class GPodderTestServer: @unchecked Sendable {
             completion: .contentProcessed { _ in }
         )
     }
+    private func currentSubscriptionsResponse() -> Response {
+        let data = (try? JSONSerialization.data(withJSONObject: remoteSubscriptions)) ?? Data("[]".utf8)
+        return .json(data)
+    }
 
+    private func hasActionQuery(_ query: String?) -> Bool {
+        guard let query else { return false }
+        let items = query.split(separator: "&").compactMap { part -> (String, String)? in
+            let pieces = part.split(separator: "=", maxSplits: 1)
+            guard pieces.count == 2 else { return nil }
+            return (String(pieces[0]), String(pieces[1]).removingPercentEncoding ?? String(pieces[1]))
+        }
+        let values = Dictionary(items, uniquingKeysWith: { _, last in last })
+        guard values["aggregated"] == "true" else { return false }
+        return values["since"].map { Int($0) != nil } ?? true
+    }
     private static func parse(_ data: Data) -> GPodderTestRequest? {
+
         let separator = Data("\r\n\r\n".utf8)
         guard let headerRange = data.range(of: separator),
               let header = String(data: data[..<headerRange.lowerBound], encoding: .utf8)

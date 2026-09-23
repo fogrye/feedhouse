@@ -135,6 +135,7 @@ struct PodcastEpisodeRows: View {
     let onPlaybackDockScroll: @MainActor @Sendable (PlaybackDockScrollDirection) -> Void
 
     @State private var playedMutationFailed = false
+    @State private var pendingPlayedMutations: Set<EpisodeID> = []
 
     var body: some View {
         LazyVStack(spacing: 0) {
@@ -167,7 +168,7 @@ struct PodcastEpisodeRows: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel(episode.title)
 
-                    if isQueued {
+                    if isQueued && !isPlayed(episode) {
                         Menu {
                             episodeActions(for: episode, isQueued: true)
                         } label: {
@@ -184,7 +185,10 @@ struct PodcastEpisodeRows: View {
                                 .font(.headline)
                                 .frame(width: 52, height: 52)
                         }
-                        .accessibilityLabel("\(playLabel(for: episode)) \(episode.title)")
+                        .accessibilityLabel(
+                            "\(isPlayed(episode) ? "Replay" : playLabel(for: episode)) \(episode.title)"
+                        )
+                        .accessibilityIdentifier("podcast.episode.primaryAction")
                     }
                 }
                 .contextMenu {
@@ -230,11 +234,13 @@ struct PodcastEpisodeRows: View {
                 setPlayed(episode.id, isPlayed: false)
             }
             .accessibilityIdentifier("episode.markUnplayed")
+            .disabled(pendingPlayedMutations.contains(episode.id))
         } else {
             Button("Mark as Played", systemImage: "checkmark.circle") {
                 setPlayed(episode.id, isPlayed: true)
             }
             .accessibilityIdentifier("episode.markPlayed")
+            .disabled(pendingPlayedMutations.contains(episode.id))
         }
 
         NavigationLink {
@@ -278,7 +284,10 @@ struct PodcastEpisodeRows: View {
     }
 
     private func primarySymbol(for episode: StoredEpisode) -> String {
-        isCurrent(episode) && player.playback.state == .playing ? "pause.fill" : "play.fill"
+        if isCurrent(episode), player.playback.state == .playing {
+            return "pause.fill"
+        }
+        return isPlayed(episode) ? "arrow.counterclockwise" : "play.fill"
     }
 
     private func playLabel(for episode: StoredEpisode) -> String {
@@ -295,19 +304,26 @@ struct PodcastEpisodeRows: View {
     private func isCurrent(_ episode: StoredEpisode) -> Bool {
         player.playback.identity?.episodeID == episode.id
     }
-
     private func isPlayed(_ episode: StoredEpisode) -> Bool {
-        ProgressRules.isComplete(position: episode.progress, duration: episode.duration)
+        let position = player.clock.identity?.episodeID == episode.id
+            ? player.clock.position
+            : episode.progress
+        return ProgressRules.isComplete(position: episode.progress, duration: episode.duration)
+            || ProgressRules.isComplete(position: position, duration: episode.duration)
     }
 
     private func setPlayed(_ episodeID: EpisodeID, isPlayed: Bool) {
-        do {
-            try libraryStore.setPlayed(episodeID, isPlayed: isPlayed)
-            if isPlayed {
-                player.removeQueue(episodeID)
+        guard pendingPlayedMutations.insert(episodeID).inserted else { return }
+        Task { @MainActor in
+            defer { pendingPlayedMutations.remove(episodeID) }
+            do {
+                try await libraryStore.setPlayed(episodeID, isPlayed: isPlayed)
+                if isPlayed {
+                    player.removeQueue(episodeID)
+                }
+            } catch {
+                playedMutationFailed = true
             }
-        } catch {
-            playedMutationFailed = true
         }
     }
 }

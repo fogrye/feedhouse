@@ -13,6 +13,7 @@ struct PlayerQueueView: View {
 
     @State private var confirmingClear = false
     @State private var markingPlayedFailed = false
+    @State private var pendingPlayedMutations: Set<EpisodeID> = []
 
     var body: some View {
         VStack(spacing: 0) {
@@ -188,6 +189,7 @@ private extension PlayerQueueView {
             setPlayed(row.episodeID, isPlayed: !isPlayed)
         }
         .accessibilityIdentifier(isPlayed ? "queue.markUnplayed" : "queue.markPlayed")
+        .disabled(pendingPlayedMutations.contains(row.episodeID))
         Button("Episode Info") {
             onOpenEpisode(row.episodeID, false)
         }
@@ -243,6 +245,7 @@ private extension PlayerQueueView {
             )
         }
         .accessibilityIdentifier(isPlayed ? "queue.markUnplayed" : "queue.markPlayed")
+        .disabled(pendingPlayedMutations.contains(row.episodeID))
         Button {
             onOpenEpisode(row.episodeID, false)
         } label: {
@@ -267,6 +270,7 @@ private extension PlayerQueueView {
             )
         }
         .accessibilityIdentifier(isPlayed ? "queue.markUnplayed" : "queue.markPlayed")
+        .disabled(pendingPlayedMutations.contains(row.episodeID))
         .tint(isPlayed ? .orange : .green)
     }
 
@@ -325,13 +329,17 @@ private extension PlayerQueueView {
     }
 
     private func setPlayed(_ episodeID: EpisodeID, isPlayed: Bool) {
-        do {
-            try libraryStore.setPlayed(episodeID, isPlayed: isPlayed)
-            if isPlayed {
-                player.removeQueue(episodeID)
+        guard pendingPlayedMutations.insert(episodeID).inserted else { return }
+        Task { @MainActor in
+            defer { pendingPlayedMutations.remove(episodeID) }
+            do {
+                try await libraryStore.setPlayed(episodeID, isPlayed: isPlayed)
+                if isPlayed {
+                    player.removeQueue(episodeID)
+                }
+            } catch {
+                markingPlayedFailed = true
             }
-        } catch {
-            markingPlayedFailed = true
         }
     }
 

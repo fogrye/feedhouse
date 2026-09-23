@@ -382,7 +382,7 @@ enum DurationDisplayStyle: String, CaseIterable, Identifiable {
 
     static var current: DurationDisplayStyle {
         UserDefaults.standard.string(forKey: storageKey)
-            .flatMap(DurationDisplayStyle.init(rawValue:)) ?? .minutes
+            .flatMap(DurationDisplayStyle.init(rawValue:)) ?? .hoursMinutesSeconds
     }
 }
 

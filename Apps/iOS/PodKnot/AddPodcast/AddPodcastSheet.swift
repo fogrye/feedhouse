@@ -514,6 +514,7 @@ private struct PodcastPreviewView: View {
     let onChooseAnother: () -> Void
 
     @State private var followFailed = false
+    @State private var isFollowing = false
 
     var body: some View {
         ScrollView {
@@ -556,6 +557,7 @@ private struct PodcastPreviewView: View {
                                 .font(.headline)
                             Button("Open Podcast", action: follow)
                                 .buttonStyle(AddPodcastPrimaryButtonStyle())
+                                .disabled(isFollowing)
                                 .accessibilityIdentifier("podcast.follow")
                                 .accessibilityLabel("Open \(podcast.title)")
                         }
@@ -563,6 +565,7 @@ private struct PodcastPreviewView: View {
                 } else {
                     Button("Follow Podcast", action: follow)
                         .buttonStyle(AddPodcastPrimaryButtonStyle())
+                        .disabled(isFollowing)
                         .accessibilityIdentifier("podcast.follow")
                         .accessibilityLabel("Follow \(podcast.title)")
                 }
@@ -630,15 +633,20 @@ private struct PodcastPreviewView: View {
     }
 
     private func follow() {
-        do {
-            let feedID: FeedID
-            switch try libraryStore.follow(podcast) {
-            case .followed(let id), .alreadyFollowing(let id):
-                feedID = id
+        guard !isFollowing else { return }
+        isFollowing = true
+        Task { @MainActor in
+            defer { isFollowing = false }
+            do {
+                let feedID: FeedID
+                switch try await libraryStore.follow(podcast) {
+                case .followed(let id), .alreadyFollowing(let id):
+                    feedID = id
+                }
+                onFollow(feedID)
+            } catch {
+                followFailed = true
             }
-            onFollow(feedID)
-        } catch {
-            followFailed = true
         }
     }
 }

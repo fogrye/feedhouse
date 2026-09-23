@@ -15,7 +15,7 @@ struct QueueView: View {
     @State private var editMode: EditMode = .inactive
     @State private var confirmingClear = false
     @State private var markingPlayedFailed = false
-
+    @State private var pendingPlayedMutations: Set<EpisodeID> = []
     var body: some View {
         Group {
             if player.queue.isEmpty {
@@ -76,6 +76,7 @@ struct QueueView: View {
                                 setPlayed(row.episodeID, isPlayed: !isPlayed)
                             }
                             .accessibilityIdentifier(isPlayed ? "queue.markUnplayed" : "queue.markPlayed")
+                            .disabled(pendingPlayedMutations.contains(row.episodeID))
                             Button("Remove from Queue") {
                                 player.removeQueue(row.episodeID)
                             }
@@ -104,6 +105,7 @@ struct QueueView: View {
                                 )
                             }
                             .accessibilityIdentifier(isPlayed ? "queue.markUnplayed" : "queue.markPlayed")
+                            .disabled(pendingPlayedMutations.contains(row.episodeID))
                             NavigationLink {
                                 EpisodeDetailView(
                                     episodeID: row.episodeID,
@@ -141,6 +143,7 @@ struct QueueView: View {
                                 )
                             }
                             .accessibilityIdentifier(isPlayed ? "queue.markUnplayed" : "queue.markPlayed")
+                            .disabled(pendingPlayedMutations.contains(row.episodeID))
                             .tint(isPlayed ? .orange : .green)
                         }
                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
@@ -253,13 +256,17 @@ private extension QueueView {
     }
 
     func setPlayed(_ episodeID: EpisodeID, isPlayed: Bool) {
-        do {
-            try libraryStore.setPlayed(episodeID, isPlayed: isPlayed)
-            if isPlayed {
-                player.removeQueue(episodeID)
+        guard pendingPlayedMutations.insert(episodeID).inserted else { return }
+        Task { @MainActor in
+            defer { pendingPlayedMutations.remove(episodeID) }
+            do {
+                try await libraryStore.setPlayed(episodeID, isPlayed: isPlayed)
+                if isPlayed {
+                    player.removeQueue(episodeID)
+                }
+            } catch {
+                markingPlayedFailed = true
             }
-        } catch {
-            markingPlayedFailed = true
         }
     }
 

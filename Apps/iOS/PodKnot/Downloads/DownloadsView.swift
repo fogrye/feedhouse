@@ -22,6 +22,7 @@ struct DownloadsView: View {
     }
 
     @State private var filter: Filter = .all
+    @State private var pendingRemovals: Set<EpisodeID> = []
 
     private var items: [DownloadSnapshot] {
         downloads.items.values.sorted {
@@ -181,6 +182,7 @@ struct DownloadsView: View {
                     .labelStyle(.iconOnly)
                     .frame(width: 44, height: 44)
             }
+            .disabled(pendingRemovals.contains(item.episodeID))
         }
         .accessibilityIdentifier(rowIdentifier(for: item.episodeID))
     }
@@ -236,7 +238,7 @@ struct DownloadsView: View {
                 .accessibilityLabel("Download \(title) again")
             }
             Button("Remove", role: .destructive) {
-                downloads.remove(item.episodeID)
+                removeDownload(item.episodeID)
             }
             .accessibilityLabel("Remove download for \(title)")
         case .failed, .cancelled:
@@ -248,9 +250,17 @@ struct DownloadsView: View {
                 .accessibilityLabel("Retry download for \(title)")
             }
             Button("Remove", role: .destructive) {
-                downloads.remove(item.episodeID)
+                removeDownload(item.episodeID)
             }
             .accessibilityLabel("Remove download for \(title)")
+        }
+    }
+
+    private func removeDownload(_ episodeID: EpisodeID) {
+        guard pendingRemovals.insert(episodeID).inserted else { return }
+        Task { @MainActor in
+            defer { pendingRemovals.remove(episodeID) }
+            await downloads.remove(episodeID)
         }
     }
 

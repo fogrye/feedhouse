@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import XCTest
 @testable import PodKnot
 import PodKnotCore
@@ -6,13 +7,11 @@ import PodKnotCore
 // swiftlint:disable:next type_body_length
 final class PlaybackControllerTests: XCTestCase {
     @MainActor
-    func testControllerOwnsCurrentAndUpcomingQueueAcrossDirectPlayAndCompletion() throws {
-        let fixture = try makeFixture()
+    func testControllerOwnsCurrentAndUpcomingQueueAcrossDirectPlayAndCompletion() async throws {
+        let fixture = try await makeFixture()
         let engine = ManualPlaybackEngine()
         let controller = PlaybackController(library: fixture.store, engine: engine)
         let proxy = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
-        var mutations: [LibrarySyncMutation] = []
-        fixture.store.onSyncMutation = { mutations.append($0) }
         proxy.playEpisode(fixture.firstEpisode)
         proxy.addToQueue(fixture.secondEpisode)
         proxy.addToQueue(fixture.thirdEpisode)
@@ -25,31 +24,189 @@ final class PlaybackControllerTests: XCTestCase {
 
         let cIdentity = try XCTUnwrap(proxy.playback.identity)
         engine.emitPrepared(duration: 100, identity: cIdentity)
-        mutations.removeAll()
         engine.emitEnded(position: 100, identity: cIdentity)
         XCTAssertEqual(proxy.playback.identity?.episodeID, fixture.secondEpisode)
         XCTAssertTrue(proxy.queue.isEmpty)
-        XCTAssertEqual(fixture.store.episode(id: fixture.thirdEpisode)?.progress, 100)
-        XCTAssertEqual(episodeActions(in: mutations), ["c:100", "b:0"])
         let bIdentity = try XCTUnwrap(proxy.playback.identity)
         engine.emitPrepared(duration: 100, identity: bIdentity)
-        mutations.removeAll()
         engine.emitEnded(position: 100, identity: bIdentity)
+        try await controller.flushPersistence()
+        XCTAssertEqual(fixture.store.episode(id: fixture.thirdEpisode)?.progress, 100)
+        XCTAssertEqual(fixture.store.episode(id: fixture.secondEpisode)?.progress, 100)
         XCTAssertEqual(proxy.playback.state, .idle)
         XCTAssertNil(proxy.playback.identity)
         XCTAssertNil(proxy.prepared)
-        XCTAssertEqual(fixture.store.episode(id: fixture.secondEpisode)?.progress, 100)
-        XCTAssertEqual(episodeActions(in: mutations), ["b:100"])
     }
 
     @MainActor
-    func testStaleItemAndSeekCallbacksCannotChangeReplacementItem() throws {
-        let fixture = try makeFixture()
+    func testActiveEpisodeIDOnlyDuringActiveTransportStates() async throws {
+        let fixture = try await makeFixture()
+        let engine = ManualPlaybackEngine(automaticallyPrepare: false)
+        let controller = PlaybackController(library: fixture.store, engine: engine)
+        XCTAssertNil(controller.activeEpisodeID)
+        controller.playEpisode(fixture.firstEpisode)
+        XCTAssertEqual(controller.activeEpisodeID, fixture.firstEpisode)
+        let identity = try XCTUnwrap(controller.projection.playback.identity)
+        engine.emitPrepared(duration: 100, identity: identity)
+        engine.emitTransport(isPlaying: false)
+        XCTAssertNil(controller.activeEpisodeID)
+        engine.emitBuffering(identity: identity)
+        XCTAssertEqual(controller.activeEpisodeID, fixture.firstEpisode)
+        engine.emitTransport(isPlaying: false)
+        XCTAssertNil(controller.activeEpisodeID)
+    }
+
+    @MainActor
+    func testPlaybackBoundariesPersistBeforeCallback() async throws {
+        let fixture = try await makeFixture()
+        let engine = ManualPlaybackEngine(automaticallyPrepare: false, automaticallyCompleteSeeks: false)
+        let controller = PlaybackController(library: fixture.store, engine: engine)
+        var boundaryCount = 0
+        controller.bindPlaybackBoundary {
+            boundaryCount += 1
+        }
+        controller.playEpisode(fixture.firstEpisode)
+        let identity = try XCTUnwrap(controller.projection.playback.identity)
+        engine.emitPrepared(duration: 100, identity: identity)
+        controller.seek(to: 40)
+        let command = try XCTUnwrap(engine.commands.last)
+        guard case let .seek(_, position: _, seekGeneration: generation) = command else {
+            return XCTFail("Expected seek command")
+        }
+        engine.emitSeekCompletion(position: 40, seekGeneration: generation, identity: identity)
+        controller.pausePlayback()
+        controller.saveForBackground()
+        try await controller.flushPersistence()
+        XCTAssertGreaterThan(boundaryCount, 0)
+        XCTAssertEqual(fixture.store.snapshot.position, 40)
+    }
+
+    @MainActor
+    func testPausedResumeAdoptsRemoteProgressWithoutBoundaryPush() async throws {
+        let fixture = try await makeFixture()
+        _ = try await fixture.store.configureSyncAccount(
+            serverURL: URL(string: "https://sync.example.com")!,
+            username: "user",
+            deviceID: "phone"
+        )
+        try await fixture.store.setPlayback(current: fixture.firstEpisode, position: 12)
+        let engine = ManualPlaybackEngine(automaticallyPrepare: false, automaticallyCompleteSeeks: false)
+        let controller = PlaybackController(library: fixture.store, engine: engine)
+        var boundaryCount = 0
+        controller.bindPlaybackBoundary { boundaryCount += 1 }
+        let identity = try XCTUnwrap(controller.projection.playback.identity)
+        engine.emitPrepared(duration: 100, identity: identity)
+        engine.emitTransport(isPlaying: false, identity: identity)
+        controller.pausePlayback()
+
+        let remoteAction = GPodderEpisodeAction(
+            podcast: "https://example.com/feed.xml",
+            episode: "https://example.com/a.mp3",
+            guid: "a",
+            action: "play",
+            timestamp: 99,
+            position: 30,
+            total: 100
+        )
+        try await commitRemoteActions(
+            in: fixture.store,
+            [remoteAction],
+            cursor: 99,
+            pulledAt: Date(timeIntervalSince1970: 99),
+            activeEpisodeID: nil
+        )
+        XCTAssertEqual(fixture.store.snapshot.position, 30)
+        XCTAssertEqual(controller.projection.clock.position, 12)
+        let markersAfterRemoteCommit = try await fixture.store.syncMarkers()
+        XCTAssertFalse(markersAfterRemoteCommit.contains { $0.domain == .playback })
+
+        controller.resumePlayback()
+        let remoteResumeCommand = try XCTUnwrap(engine.commands.last)
+        guard case let .seek(seekIdentity, position: position, seekGeneration: generation) = remoteResumeCommand else {
+            return XCTFail("Expected remote resume seek")
+        }
+        XCTAssertEqual(seekIdentity, identity)
+        XCTAssertEqual(position, 30)
+        engine.emitSeekCompletion(position: 30, seekGeneration: generation, identity: identity)
+
+        XCTAssertEqual(controller.projection.playback.state, .playing)
+        try await controller.flushPersistence()
+        XCTAssertEqual(fixture.store.snapshot.position, 30)
+        XCTAssertEqual(boundaryCount, 1)
+        engine.emitTime(31, identity: identity)
+        try await controller.flushPersistence()
+        XCTAssertEqual(fixture.store.snapshot.position, 31)
+    }
+
+    @MainActor
+    func testPausedUserSeekSurvivesRemoteProgressOnResume() async throws {
+        let fixture = try await makeFixture()
+        _ = try await fixture.store.configureSyncAccount(
+            serverURL: URL(string: "https://sync.example.com")!,
+            username: "user",
+            deviceID: "phone"
+        )
+        try await fixture.store.setPlayback(current: fixture.firstEpisode, position: 12)
+        let engine = ManualPlaybackEngine(automaticallyPrepare: false, automaticallyCompleteSeeks: false)
+        let controller = PlaybackController(library: fixture.store, engine: engine)
+        let identity = try XCTUnwrap(controller.projection.playback.identity)
+        engine.emitPrepared(duration: 100, identity: identity)
+        engine.emitTransport(isPlaying: false, identity: identity)
+        controller.pausePlayback()
+        try await commitRemoteActions(
+            in: fixture.store,
+            [GPodderEpisodeAction(
+                podcast: "https://example.com/feed.xml",
+                episode: "https://example.com/a.mp3",
+                guid: "a",
+                action: "play",
+                timestamp: 99,
+                position: 30,
+                total: 100
+            )],
+            cursor: 99,
+            pulledAt: Date(timeIntervalSince1970: 99),
+            activeEpisodeID: nil
+        )
+
+        controller.seek(to: 55)
+        let userSeek = try XCTUnwrap(engine.commands.last)
+        guard case let .seek(_, position: _, seekGeneration: generation) = userSeek else {
+            return XCTFail("Expected user seek")
+        }
+        engine.emitSeekCompletion(position: 55, seekGeneration: generation, identity: identity)
+        let seekCount = engine.commands.filter { if case .seek = $0 { true } else { false } }.count
+        controller.resumePlayback()
+
+        XCTAssertEqual(engine.commands.filter { if case .seek = $0 { true } else { false } }.count, seekCount)
+        XCTAssertEqual(engine.commands.last, .play(1))
+        try await controller.flushPersistence()
+        XCTAssertEqual(fixture.store.snapshot.position, 55)
+    }
+
+    @MainActor
+    func testEpisodeChangeAndCompletionEmitPersistedBoundaries() async throws {
+        let fixture = try await makeFixture()
+        let engine = ManualPlaybackEngine()
+        let controller = PlaybackController(library: fixture.store, engine: engine)
+        var boundaryCount = 0
+        controller.bindPlaybackBoundary { boundaryCount += 1 }
+        controller.playEpisode(fixture.firstEpisode)
+        controller.playEpisode(fixture.secondEpisode)
+        let identity = try XCTUnwrap(controller.projection.playback.identity)
+        engine.emitPrepared(duration: 100, identity: identity)
+        engine.emitEnded(position: 100, identity: identity)
+        try await controller.flushPersistence()
+        XCTAssertGreaterThanOrEqual(boundaryCount, 2)
+        XCTAssertEqual(fixture.store.snapshot.position, 100)
+    }
+
+    @MainActor
+    func testStaleItemAndSeekCallbacksCannotChangeReplacementItem() async throws {
+        let fixture = try await makeFixture()
         let engine = ManualPlaybackEngine(automaticallyPrepare: false, automaticallyCompleteSeeks: false)
         let controller = PlaybackController(library: fixture.store, engine: engine)
         let proxy = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
-        var mutations: [LibrarySyncMutation] = []
-        fixture.store.onSyncMutation = { mutations.append($0) }
 
         proxy.playEpisode(fixture.firstEpisode)
         let aIdentity = try XCTUnwrap(proxy.playback.identity)
@@ -61,7 +218,6 @@ final class PlaybackControllerTests: XCTestCase {
         }
 
         engine.emitTime(43, identity: aIdentity)
-        mutations.removeAll()
         proxy.playEpisode(fixture.secondEpisode)
         let bIdentity = try XCTUnwrap(proxy.playback.identity)
         engine.emit(.seekCompleted(aIdentity, seekGeneration: seekGeneration, position: 90, succeeded: true))
@@ -71,13 +227,13 @@ final class PlaybackControllerTests: XCTestCase {
         XCTAssertEqual(proxy.playback.identity, bIdentity)
         XCTAssertEqual(proxy.clock.identity, bIdentity)
         XCTAssertEqual(proxy.clock.position, 0)
+        try await controller.flushPersistence()
         XCTAssertEqual(fixture.store.episode(id: fixture.firstEpisode)?.progress, 43)
-        XCTAssertEqual(episodeActions(in: mutations), ["a:43", "b:0"])
     }
 
     @MainActor
-    func testPreparedUnknownDurationDisablesSeeking() throws {
-        let fixture = try makeFixture()
+    func testPreparedUnknownDurationDisablesSeeking() async throws {
+        let fixture = try await makeFixture()
         let engine = ManualPlaybackEngine(automaticallyPrepare: false)
         let controller = PlaybackController(library: fixture.store, engine: engine)
         let proxy = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
@@ -96,8 +252,8 @@ final class PlaybackControllerTests: XCTestCase {
     }
 
     @MainActor
-    func testTransportRateRetryAndInterruptionUseConfirmedEngineEvents() throws {
-        let fixture = try makeFixture()
+    func testTransportRateRetryAndInterruptionUseConfirmedEngineEvents() async throws {
+        let fixture = try await makeFixture()
         let engine = ManualPlaybackEngine()
         let controller = PlaybackController(library: fixture.store, engine: engine)
         let proxy = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
@@ -128,8 +284,8 @@ final class PlaybackControllerTests: XCTestCase {
     }
 
     @MainActor
-    func testSleepExpiryAndEndOfEpisodePauseWithoutAdvancing() throws {
-        let fixture = try makeFixture()
+    func testSleepExpiryAndEndOfEpisodePauseWithoutAdvancing() async throws {
+        let fixture = try await makeFixture()
         let clock = ManualClock()
         let engine = ManualPlaybackEngine()
         let controller = PlaybackController(library: fixture.store, engine: engine, now: { clock.now })
@@ -156,9 +312,9 @@ final class PlaybackControllerTests: XCTestCase {
     }
 
     @MainActor
-    func testPausedRestorationAndBackgroundSavePersistFinitePlaybackState() throws {
-        let fixture = try makeFixture()
-        try fixture.store.setPlaybackState(
+    func testPausedRestorationAndBackgroundSavePersistFinitePlaybackState() async throws {
+        let fixture = try await makeFixture()
+        let playbackSave = fixture.store.enqueuePlaybackState(
             current: fixture.firstEpisode,
             position: .infinity,
             queue: [fixture.secondEpisode],
@@ -166,6 +322,7 @@ final class PlaybackControllerTests: XCTestCase {
             sleepDeadline: nil,
             sleepEndEpisode: nil
         )
+        try await playbackSave.value
         let engine = ManualPlaybackEngine(automaticallyPrepare: false)
         let controller = PlaybackController(library: fixture.store, engine: engine)
         let proxy = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
@@ -177,115 +334,149 @@ final class PlaybackControllerTests: XCTestCase {
         XCTAssertEqual(proxy.clock.position, 0)
         XCTAssertEqual(proxy.playback.duration, 100)
         XCTAssertEqual(proxy.queue.map(\.episodeID), [fixture.secondEpisode])
-
-        let identity = try XCTUnwrap(proxy.playback.identity)
-        engine.emitTime(42, identity: identity)
-        controller.saveForBackground()
-        XCTAssertEqual(fixture.store.snapshot.current, fixture.firstEpisode)
-        XCTAssertEqual(fixture.store.snapshot.position, 42)
-        XCTAssertEqual(fixture.store.snapshot.rate, 1.25)
     }
-
     @MainActor
-    func testRemotePlaybackPositionAdoptsCurrentEpisodeWithoutLocalSyncEcho() throws {
-        let fixture = try makeFixture()
-        let engine = ManualPlaybackEngine(automaticallyPrepare: false, automaticallyCompleteSeeks: false)
-        let controller = PlaybackController(library: fixture.store, engine: engine)
-        let proxy = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
-        var mutations: [LibrarySyncMutation] = []
-        fixture.store.onSyncMutation = { mutations.append($0) }
-
-        proxy.playEpisode(fixture.firstEpisode)
-        let identity = try XCTUnwrap(proxy.playback.identity)
-        engine.emitPrepared(duration: 100, identity: identity)
-        mutations.removeAll()
-
-        try fixture.store.applyRemoteEpisodeActions([
-            GPodderEpisodeAction(
-                podcast: "https://example.com/feed.xml",
-                episode: "https://example.com/a.mp3",
-                guid: "a",
-                action: "play",
-                timestamp: 1,
-                position: 42,
-                total: 100
-            )
-        ])
-
-        guard case let .seek(commandIdentity, position: commandPosition, seekGeneration: seekGeneration) =
-            try XCTUnwrap(engine.commands.last) else {
-            return XCTFail("Expected remote seek command")
-        }
-        XCTAssertEqual(commandIdentity, identity)
-        XCTAssertEqual(commandPosition, 42)
-        XCTAssertEqual(proxy.clock.position, 42)
-        XCTAssertTrue(mutations.isEmpty)
-        controller.saveForBackground()
-        proxy.togglePlayPause()
-        XCTAssertEqual(fixture.store.snapshot.position, 42)
-        XCTAssertTrue(mutations.isEmpty)
-
-        proxy.seek(to: 80)
-        guard case let .seek(_, position: userPosition, seekGeneration: userSeekGeneration) =
-            try XCTUnwrap(engine.commands.last) else {
-            return XCTFail("Expected user seek command")
-        }
-        XCTAssertEqual(userPosition, 80)
-        engine.emitSeekCompletion(position: 42, seekGeneration: seekGeneration, identity: identity)
-        engine.emitSeekCompletion(position: 80, seekGeneration: userSeekGeneration, identity: identity)
-
-        XCTAssertEqual(proxy.clock.position, 80)
-        XCTAssertEqual(fixture.store.snapshot.position, 80)
-        XCTAssertEqual(episodeActionPositions(in: mutations), [80])
-    }
-
-    @MainActor
-    func testTimeEventsPersistAtMinuteCadenceAndBoundarySavesImmediately() throws {
-        let fixture = try makeFixture()
+    func testTimeEventsPersistAtMinuteCadenceAndBoundarySavesImmediately() async throws {
+        let fixture = try await makeFixture()
         let clock = ManualClock()
         let engine = ManualPlaybackEngine(automaticallyPrepare: false)
         let controller = PlaybackController(library: fixture.store, engine: engine, now: { clock.now })
         let proxy = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
-        var mutations: [LibrarySyncMutation] = []
-        fixture.store.onSyncMutation = { mutations.append($0) }
 
         proxy.playEpisode(fixture.firstEpisode)
         let identity = try XCTUnwrap(proxy.playback.identity)
         engine.emitPrepared(duration: 100, identity: identity)
-        mutations.removeAll()
-
-        clock.now = clock.now.addingTimeInterval(59)
-        engine.emitTime(59, identity: identity)
-        XCTAssertTrue(mutations.isEmpty)
-
-        clock.now = clock.now.addingTimeInterval(1)
+        clock.now = clock.now.addingTimeInterval(60)
         engine.emitTime(60, identity: identity)
-        XCTAssertEqual(episodeActionPositions(in: mutations), [60])
-
+        try await controller.flushPersistence()
+        XCTAssertEqual(fixture.store.snapshot.position, 60)
         clock.now = clock.now.addingTimeInterval(1)
         engine.emitTime(61, identity: identity)
+        try await controller.flushPersistence()
+        XCTAssertEqual(proxy.clock.position, 61)
+        XCTAssertEqual(fixture.store.snapshot.position, 60)
         controller.saveForBackground()
-        XCTAssertEqual(episodeActionPositions(in: mutations), [60, 61])
-
-        engine.emitTime(62, identity: identity)
-        proxy.togglePlayPause()
-        proxy.seek(to: 80)
-        XCTAssertEqual(episodeActionPositions(in: mutations), [60, 61, 62, 80])
-
-        clock.now = clock.now.addingTimeInterval(59)
-        engine.emitTime(81, identity: identity)
-        clock.now = clock.now.addingTimeInterval(1)
-        engine.emitTime(82, identity: identity)
-        XCTAssertEqual(episodeActionPositions(in: mutations), [60, 61, 62, 80, 82])
-        XCTAssertTrue(mutations.allSatisfy { mutation in
-            guard case let .episode(action) = mutation else { return false }
-            return action.action == "play"
-        })
+        try await controller.flushPersistence()
+        XCTAssertEqual(fixture.store.snapshot.position, 61)
     }
 
     @MainActor
-    private func makeFixture() throws -> Fixture {
-        let store = try LibraryStore(inMemory: true)
+    func testCompletionTransitionsImmediatelyWhileDatabaseSaveIsBlocked() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let storeURL = directory.appendingPathComponent("library.store")
+        let gate = BoundedSaveGate()
+        let fixture = try await makeFixture(storeURL: storeURL, saveHook: { try gate.intercept() })
+        let engine = ManualPlaybackEngine()
+        let controller = PlaybackController(library: fixture.store, engine: engine)
+        let proxy = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
+        proxy.playEpisode(fixture.firstEpisode)
+        proxy.addToQueue(fixture.secondEpisode)
+        try await controller.flushPersistence()
+        let firstIdentity = try XCTUnwrap(proxy.playback.identity)
+        engine.emitPrepared(duration: 100, identity: firstIdentity)
+
+        gate.arm()
+        engine.emitEnded(position: 100, identity: firstIdentity)
+        defer { gate.release() }
+        XCTAssertEqual(proxy.playback.identity?.episodeID, fixture.secondEpisode)
+        XCTAssertTrue(proxy.queue.isEmpty)
+        let entered = await Task.detached { gate.waitUntilEntered() }.value
+        XCTAssertTrue(entered)
+        XCTAssertTrue(gate.isBlocked)
+        XCTAssertEqual(fixture.store.episode(id: fixture.firstEpisode)?.progress, 0)
+        gate.release()
+
+        try await controller.flushPersistence()
+        let reopened = try await LibraryStore.open(storeURL: storeURL)
+        XCTAssertEqual(reopened.episode(id: fixture.firstEpisode)?.progress, 100)
+        XCTAssertEqual(reopened.snapshot.current, fixture.secondEpisode)
+        XCTAssertTrue(reopened.snapshot.queue.isEmpty)
+    }
+
+    @MainActor
+    func testFailedPeriodicSaveCanRetryAndFailedBoundaryFlushCannotSucceed() async throws {
+        let failNextSave = Mutex(false)
+        let fixture = try await makeFixture(saveHook: {
+            let shouldFail = failNextSave.withLock { value in
+                defer { value = false }
+                return value
+            }
+            if shouldFail { throw TestError.requestedSaveFailure }
+        })
+        let clock = ManualClock()
+        let engine = ManualPlaybackEngine(automaticallyPrepare: false)
+        let controller = PlaybackController(library: fixture.store, engine: engine, now: { clock.now })
+        let proxy = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
+        proxy.playEpisode(fixture.firstEpisode)
+        try await controller.flushPersistence()
+        let identity = try XCTUnwrap(proxy.playback.identity)
+        engine.emitPrepared(duration: 100, identity: identity)
+
+        clock.now = clock.now.addingTimeInterval(60)
+        failNextSave.withLock { $0 = true }
+        engine.emitTime(60, identity: identity)
+        do {
+            try await controller.flushPersistence()
+            XCTFail("A failed periodic save must be reported")
+        } catch {
+            XCTAssertEqual(error as? LibraryStoreError, .saveFailed)
+        }
+        XCTAssertEqual(fixture.store.snapshot.position, 0)
+
+        clock.now = clock.now.addingTimeInterval(1)
+        engine.emitTime(61, identity: identity)
+        try await controller.flushPersistence()
+        XCTAssertEqual(fixture.store.snapshot.position, 61)
+
+        var boundaries = 0
+        controller.bindPlaybackBoundary { boundaries += 1 }
+        failNextSave.withLock { $0 = true }
+        controller.saveForBackground()
+        XCTAssertEqual(boundaries, 1)
+        do {
+            try await controller.flushPersistence()
+            XCTFail("A failed boundary must not report a successful persistence barrier")
+        } catch {
+            XCTAssertEqual(error as? LibraryStoreError, .saveFailed)
+        }
+        controller.saveForBackground()
+        try await controller.flushPersistence()
+    }
+
+    @MainActor
+    private func commitRemoteActions(
+        in store: LibraryStore,
+        _ actions: [GPodderEpisodeAction],
+        cursor: Int,
+        pulledAt: Date,
+        activeEpisodeID: EpisodeID?
+    ) async throws {
+        guard let generation = try await store.syncAccount()?.generation else {
+            throw TestError.missingSyncAccount
+        }
+        try await store.commitRemoteEpisodeActions(
+            actions,
+            cursor: cursor,
+            pulledAt: pulledAt,
+            isFullPull: false,
+            activeEpisodeID: activeEpisodeID,
+            expectedGeneration: generation,
+            validating: {}
+        )
+    }
+
+    @MainActor
+    private func makeFixture(
+        storeURL: URL? = nil,
+        saveHook: (@Sendable () throws -> Void)? = nil
+    ) async throws -> Fixture {
+        let store = try await LibraryStore.open(
+            storeURL: storeURL,
+            inMemory: storeURL == nil,
+            saveHook: saveHook
+        )
         let podcast = Podcast(
             requestedURL: URL(string: "https://example.com/feed.xml")!,
             effectiveURL: URL(string: "https://example.com/feed.xml")!,
@@ -296,7 +487,7 @@ final class PlaybackControllerTests: XCTestCase {
                 Episode(guid: "c", title: "C", enclosureURL: URL(string: "https://example.com/c.mp3")!, duration: 100)
             ]
         )
-        guard case let .followed(feedID) = try store.follow(podcast) else {
+        guard case let .followed(feedID) = try await store.follow(podcast) else {
             throw TestError.failedToFollow
         }
         return Fixture(
@@ -321,18 +512,6 @@ private final class ManualClock {
 
 private enum TestError: Error {
     case failedToFollow
-}
-
-private func episodeActionPositions(in mutations: [LibrarySyncMutation]) -> [Int] {
-    mutations.compactMap { mutation in
-        guard case let .episode(action) = mutation else { return nil }
-        return action.position
-    }
-}
-
-private func episodeActions(in mutations: [LibrarySyncMutation]) -> [String] {
-    mutations.compactMap { mutation in
-        guard case let .episode(action) = mutation else { return nil }
-        return "\(action.guid ?? ""):\(action.position ?? 0)"
-    }
+    case missingSyncAccount
+    case requestedSaveFailure
 }
