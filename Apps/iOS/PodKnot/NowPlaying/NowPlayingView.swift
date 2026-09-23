@@ -16,6 +16,8 @@ struct NowPlayingView: View {
     @State private var dialRate: Double?
     @State private var dialOrigin = 1.0
     @State private var dialOffset: CGFloat = 0
+    @State private var spinStage = 0
+    @State private var menuOpen = false
     var body: some View {
         GeometryReader { viewport in
             Group {
@@ -76,22 +78,18 @@ private extension NowPlayingView {
             .opacity(PlayerMorphCoordinator.shared.chromeVisible ? 1 : 0)
             .transaction { $0.animation = nil }
         }
-        .overlay(alignment: .bottomLeading) { speedDialOverlay }
-        .frame(width: viewport.width, height: viewport.height)
-    }
-    @ViewBuilder
-    private var speedDialOverlay: some View {
-        if let dialRate {
-            Color.clear
-                .contentShape(Rectangle())
-                .onTapGesture { self.dialRate = nil }
-                .overlay(alignment: .bottomLeading) {
-                    PlaybackSpeedDial(rate: dialRate, origin: dialOrigin, offset: dialOffset, onSelect: selectDialRate)
-                        .padding(.leading, 10)
-                        .padding(.bottom, 108)
-                }
-                .accessibilityIdentifier("player.speedDial")
+        .overlay(alignment: .bottomLeading) {
+            if let dialRate {
+                PlaybackSpeedOverlay(
+                    rate: dialRate,
+                    origin: dialOrigin,
+                    offset: dialOffset,
+                    spinStage: spinStage,
+                    onSelect: selectDialRate, onDismiss: { self.dialRate = nil }
+                )
+            }
         }
+        .frame(width: viewport.width, height: viewport.height)
     }
     private func playbackMode(_ prepared: PreparedSnapshot) -> some View {
         ViewThatFits(in: .vertical) {
@@ -168,8 +166,11 @@ private extension NowPlayingView {
                 .frame(width: width)
                 .padding(.top, 16)
                 .padding(.bottom, 16)
+                .opacity(dialRate == nil && !menuOpen ? 1 : 0)
+                .allowsHitTesting(dialRate == nil && !menuOpen)
+                .accessibilityHidden(dialRate != nil || menuOpen)
+                .overlay(alignment: .bottom) { if menuOpen { PlaybackSpeedMenuHint() } }
         }
-        .frame(width: width)
     }
     private func ambient(for prepared: PreparedSnapshot) -> some View {
         PlayerAmbient(artworkColor: prepared.palette.background)
@@ -342,6 +343,8 @@ private extension NowPlayingView {
             dialRate: $dialRate,
             dialOrigin: $dialOrigin,
             dialOffset: $dialOffset,
+            spinStage: $spinStage,
+            menuOpen: $menuOpen,
             onSelect: selectDialRate
         )
     }
@@ -393,8 +396,5 @@ private extension NowPlayingView {
         case .endOfEpisode:
             "Sleep at end of episode"
         }
-    }
-    private static func rateText(_ rate: Double) -> String {
-        PlaybackSpeedRates.text(rate)
     }
 }

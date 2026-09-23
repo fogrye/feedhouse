@@ -5,6 +5,15 @@ enum PlaybackSpeedRates {
     static let presets: [Double] = [0.5, 1, 1.25, 1.5, 2]
     static let range = 0.5 ... 3.0
     static let stepHeight: CGFloat = 44
+    static let spinMultipliers: [CGFloat] = [1, 2.5, 4]
+    static let downwardMultiplier: CGFloat = 1.5
+    static let spinLabels = ["Slow", "Medium", "Fast"]
+
+    static func spinStage(for displacement: CGFloat) -> Int {
+        if displacement >= 245 { return 3 }
+        if displacement >= 145 { return 2 }
+        return 1
+    }
     private static let fractionalFormat = FloatingPointFormatStyle<Double>.number
         .precision(.fractionLength(0 ... 2))
         .locale(Locale(identifier: "en_US_POSIX"))
@@ -125,11 +134,64 @@ struct PlaybackSpeedDial: View {
     }
 }
 
+struct PlaybackSpeedOverlay: View {
+    let rate: Double
+    let origin: Double
+    let offset: CGFloat
+    let spinStage: Int
+    let onSelect: (Double) -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        Color.clear
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onDismiss)
+            .overlay(alignment: .bottomLeading) {
+                PlaybackSpeedDial(rate: rate, origin: origin, offset: offset, onSelect: onSelect)
+                    .accessibilityIdentifier("player.speedDial")
+                    .padding(.leading, 10)
+                    .padding(.bottom, 108)
+            }
+            .overlay(alignment: .bottom) {
+                HStack(spacing: 0) {
+                    ForEach(1 ... 3, id: \.self) { stage in
+                        Text(PlaybackSpeedRates.spinLabels[stage - 1])
+                            .font(.system(size: 12, weight: .medium, design: .rounded))
+                            .foregroundStyle(Color.primary.opacity(spinStage == stage ? 0.75 : 0.3))
+                            .frame(maxWidth: .infinity)
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.bottom, 35)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Spin speed")
+                .accessibilityValue(spinStage == 0 ? "Off" : PlaybackSpeedRates.spinLabels[spinStage - 1])
+                .accessibilityIdentifier("player.spinSpeed")
+            }
+    }
+}
+
+struct PlaybackSpeedMenuHint: View {
+    var body: some View {
+        Text("Hold the speed number on the player for precise control")
+            .font(.system(size: 12, weight: .medium, design: .rounded))
+            .foregroundStyle(Color.primary.opacity(0.45))
+            .multilineTextAlignment(.center)
+            .lineLimit(2)
+            .frame(width: 230, height: 44)
+            .offset(y: -6)
+            .allowsHitTesting(false)
+            .accessibilityIdentifier("player.speedHint")
+    }
+}
+
 struct PlaybackSpeedButton: UIViewRepresentable {
     let player: PlayerProxy
     @Binding var dialRate: Double?
     @Binding var dialOrigin: Double
     @Binding var dialOffset: CGFloat
+    @Binding var spinStage: Int
+    @Binding var menuOpen: Bool
     let onSelect: (Double) -> Void
 
     @AppStorage("playback.customRate") private var customRate = 0.0
@@ -140,7 +202,7 @@ struct PlaybackSpeedButton: UIViewRepresentable {
         let button = UIButton(type: .system)
         button.accessibilityIdentifier = "player.speed"
         button.accessibilityLabel = "Playback speed"
-        button.accessibilityHint = "Tap for speeds, or hold and drag vertically for precise control."
+        button.accessibilityHint = "Tap for speeds, or hold and drag for precise control."
         let hold = UILongPressGestureRecognizer(
             target: context.coordinator,
             action: #selector(Coordinator.handleHold(_:))
@@ -170,7 +232,10 @@ struct PlaybackSpeedButton: UIViewRepresentable {
     final class Coordinator: NSObject, @preconcurrency UIEditMenuInteractionDelegate {
         var parent: PlaybackSpeedButton
         private var startRate = 1.0
-        private var startY: CGFloat = 0
+        private var startX: CGFloat = 0
+        private var lastY: CGFloat = 0
+        private var travel: CGFloat = 0
+        private var stageFeedback: UISelectionFeedbackGenerator?
 
         init(_ parent: PlaybackSpeedButton) { self.parent = parent }
 
@@ -202,27 +267,60 @@ struct PlaybackSpeedButton: UIViewRepresentable {
             })
         }
 
+        func editMenuInteraction(
+            _ interaction: UIEditMenuInteraction,
+            willPresentMenuFor configuration: UIEditMenuConfiguration,
+            animator: any UIEditMenuInteractionAnimating
+        ) {
+            parent.menuOpen = true
+        }
+
+        func editMenuInteraction(
+            _ interaction: UIEditMenuInteraction,
+            willDismissMenuFor configuration: UIEditMenuConfiguration,
+            animator: any UIEditMenuInteractionAnimating
+        ) {
+            parent.menuOpen = false
+        }
+
         @objc func handleHold(_ recognizer: UILongPressGestureRecognizer) {
             guard let button = recognizer.view else { return }
             switch recognizer.state {
             case .began:
                 button.interactions.compactMap { $0 as? UIEditMenuInteraction }.first?.dismissMenu()
+                parent.menuOpen = false
                 startRate = parent.player.playback.rate
                 parent.dialOrigin = startRate
-                startY = recognizer.location(in: button).y
+                let location = recognizer.location(in: button)
+                startX = location.x
+                lastY = location.y
+                travel = 0
+                parent.spinStage = 1
+                stageFeedback = UISelectionFeedbackGenerator()
+                stageFeedback?.prepare()
                 parent.dialRate = startRate
                 parent.dialOffset = 0
             case .changed:
-                let translation = PlaybackSpeedRates.boundedTranslation(
-                    recognizer.location(in: button).y - startY,
+                let location = recognizer.location(in: button)
+                let stage = PlaybackSpeedRates.spinStage(for: location.x - startX)
+                if stage != parent.spinStage {
+                    parent.spinStage = stage
+                    stageFeedback?.selectionChanged()
+                    stageFeedback?.prepare()
+                }
+                let delta = location.y - lastY
+                lastY = location.y
+                guard delta != 0 else { break }
+                let directionalMultiplier = delta > 0 ? PlaybackSpeedRates.downwardMultiplier : 1
+                travel = PlaybackSpeedRates.boundedTranslation(
+                    travel + delta * directionalMultiplier * PlaybackSpeedRates.spinMultipliers[stage - 1],
                     from: startRate
                 )
-                parent.dialOffset = translation
-                parent.onSelect(PlaybackSpeedRates.adjusted(
-                    from: startRate,
-                    translation: translation
-                ))
+                parent.dialOffset = travel
+                parent.onSelect(PlaybackSpeedRates.adjusted(from: startRate, translation: travel))
             case .ended, .cancelled, .failed:
+                stageFeedback = nil
+                parent.spinStage = 0
                 parent.dialOffset = 0
                 parent.dialRate = nil
             default:
