@@ -12,6 +12,10 @@ struct NowPlayingView: View {
     @State private var presentingQueue = false
     @State private var markingPlayedFailed = false
     @State private var pendingPlayedMutations: Set<EpisodeID> = []
+    @AppStorage("playback.customRate") private var customRate = 0.0
+    @State private var dialRate: Double?
+    @State private var dialOrigin = 1.0
+    @State private var dialOffset: CGFloat = 0
     var body: some View {
         GeometryReader { viewport in
             Group {
@@ -72,7 +76,22 @@ private extension NowPlayingView {
             .opacity(PlayerMorphCoordinator.shared.chromeVisible ? 1 : 0)
             .transaction { $0.animation = nil }
         }
+        .overlay(alignment: .bottomLeading) { speedDialOverlay }
         .frame(width: viewport.width, height: viewport.height)
+    }
+    @ViewBuilder
+    private var speedDialOverlay: some View {
+        if let dialRate {
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture { self.dialRate = nil }
+                .overlay(alignment: .bottomLeading) {
+                    PlaybackSpeedDial(rate: dialRate, origin: dialOrigin, offset: dialOffset, onSelect: selectDialRate)
+                        .padding(.leading, 10)
+                        .padding(.bottom, 108)
+                }
+                .accessibilityIdentifier("player.speedDial")
+        }
     }
     private func playbackMode(_ prepared: PreparedSnapshot) -> some View {
         ViewThatFits(in: .vertical) {
@@ -139,7 +158,7 @@ private extension NowPlayingView {
     private func playerControls(_ prepared: PreparedSnapshot, width: CGFloat) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 26) {
-                speedMenu
+                speedControl
                 PlaybackControls(player: player)
                 sleepMenu
             }
@@ -317,26 +336,20 @@ private extension NowPlayingView {
             "Unable to play this episode"
         }
     }
-    private var speedMenu: some View {
-        Menu {
-            ForEach(Self.rates, id: \.self) { rate in
-                Button {
-                    player.setRate(rate)
-                } label: {
-                    if player.playback.rate == rate {
-                        Label(Self.rateText(rate), systemImage: "checkmark")
-                    } else {
-                        Text(Self.rateText(rate))
-                    }
-                }
-            }
-        } label: {
-            Text(Self.rateText(player.playback.rate)).foregroundStyle(Color.primary.opacity(0.72))
-                .frame(width: 44, height: 44)
-        }
-        .tint(Color.primary.opacity(0.72))
-        .accessibilityLabel("Playback speed").accessibilityValue(Self.rateText(player.playback.rate))
-        .accessibilityHint("Choose a playback speed.")
+    private var speedControl: some View {
+        PlaybackSpeedButton(
+            player: player,
+            dialRate: $dialRate,
+            dialOrigin: $dialOrigin,
+            dialOffset: $dialOffset,
+            onSelect: selectDialRate
+        )
+    }
+    private func selectDialRate(_ rate: Double) {
+        guard rate != dialRate else { return }
+        dialRate = rate
+        customRate = rate
+        player.setRate(rate)
     }
     private var sleepMenu: some View {
         Menu {
@@ -381,8 +394,7 @@ private extension NowPlayingView {
             "Sleep at end of episode"
         }
     }
-    private static let rates = [0.5, 1, 1.25, 1.5, 2]
     private static func rateText(_ rate: Double) -> String {
-        rate == rate.rounded() ? "\(Int(rate))×" : "\(rate)×"
+        PlaybackSpeedRates.text(rate)
     }
 }

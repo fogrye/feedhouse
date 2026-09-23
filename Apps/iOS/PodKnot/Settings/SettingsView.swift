@@ -9,17 +9,16 @@ struct SettingsView: View {
 
     @Environment(PlayerProxy.self) private var player
 
-    private let rates = [0.5, 1.0, 1.25, 1.5, 2.0]
-
     @AppStorage(AppTheme.storageKey) private var themeRawValue = AppTheme.petrol.rawValue
     @AppStorage(DurationDisplayStyle.storageKey)
     private var durationDisplayStyleRawValue = DurationDisplayStyle.hoursMinutesSeconds.rawValue
+    @AppStorage("playback.customRate") private var customRate = 0.0
 
     var body: some View {
         Form {
             Section("Playback") {
                 Picker("Default Playback Speed", selection: rate) {
-                    ForEach(rates, id: \.self) { value in
+                    ForEach(PlaybackSpeedRates.options(custom: customRate), id: \.self) { value in
                         Text(rateLabel(value)).tag(value)
                     }
                 }
@@ -101,7 +100,10 @@ struct SettingsView: View {
     private var rate: Binding<Double> {
         Binding(
             get: { player.playback.rate },
-            set: { player.setRate($0) }
+            set: { value in
+                if value != customRate { customRate = 0 }
+                player.setRate(value)
+            }
         )
     }
 
@@ -120,7 +122,7 @@ struct SettingsView: View {
     }
 
     private func rateLabel(_ value: Double) -> String {
-        value == value.rounded() ? "\(Int(value))×" : "\(value)×"
+        PlaybackSpeedRates.text(value)
     }
 
     private var currentTheme: AppTheme {
