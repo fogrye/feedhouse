@@ -217,9 +217,8 @@ struct MiniPlayerChrome: View {
                 .accessibilityHint("Opens Now Playing")
 
                 Button(action: onPlayPause) {
-                    Image(systemName: model.controlSymbol)
+                    PlaybackControlSymbol(systemName: model.controlSymbol)
                         .font(.system(size: 14, weight: .semibold))
-                        .contentTransition(.symbolEffect(.replace, options: .speed(2)))
                         .foregroundStyle(.white)
                         .frame(width: 36, height: 36)
                         .background(Circle().fill(model.primary))
@@ -277,8 +276,7 @@ struct MiniPlayerChrome: View {
                 .accessibilityHint("Opens Now Playing")
 
                 Button(action: onPlayPause) {
-                    Image(systemName: model.controlSymbol)
-                        .contentTransition(.symbolEffect(.replace, options: .speed(2)))
+                    PlaybackControlSymbol(systemName: model.controlSymbol)
                         .foregroundStyle(.white)
                         .frame(width: 44, height: 44)
                         .background(Circle().fill(model.primary))

@@ -61,6 +61,26 @@ final class PlayerUITests: PodKnotUITestCase {
     }
 
     @MainActor
+    func testExpandedPlayerPlayPauseTransitions() {
+        launch(scenario: "playerPaused")
+
+        let player = openPlayer()
+        let playPause = app.buttons["player.playPause"]
+        reveal(playPause, in: player)
+        XCTAssertEqual(playPause.label, "Play")
+
+        playPause.tap()
+        XCTAssertEqual(playPause.label, "Pause")
+        let playingAppearance = XCTAttachment(screenshot: app.screenshot())
+        playingAppearance.name = "Expanded player pause control"
+        playingAppearance.lifetime = .keepAlways
+        add(playingAppearance)
+
+        playPause.tap()
+        XCTAssertEqual(playPause.label, "Play")
+    }
+
+    @MainActor
     func testRestoredPausedPositionDoesNotAutoplay() {
         launch(scenario: "playerPaused")
 

@@ -19,7 +19,7 @@ struct PlaybackControls: View {
             .accessibilityLabel("Skip backward 15 seconds")
 
             Button(action: primaryAction) {
-                Image(systemName: primaryIcon)
+                PlaybackControlSymbol(systemName: primaryIcon)
                     .font(.title2.weight(.semibold))
                     .frame(width: 64, height: 64)
                     .background(.tint, in: Circle())
@@ -76,5 +76,15 @@ struct PlaybackControls: View {
         default:
             player.togglePlayPause()
         }
+    }
+}
+
+struct PlaybackControlSymbol: View {
+    let systemName: String
+
+    var body: some View {
+        Image(systemName: systemName)
+            .contentTransition(.symbolEffect(.replace, options: .speed(2)))
+            .animation(.default, value: systemName)
     }
 }
