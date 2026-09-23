@@ -23,7 +23,7 @@ struct PodcastRow: View {
                 HStack(alignment: .center, spacing: 12) {
                     ArtworkView(url: artworkURL, size: 56, accessibilityLabel: "Artwork for \(title)")
                     details
-                    Spacer(minLength: 0)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     if newEpisodeCount > 0 {
                         newBadge
                     }
@@ -36,11 +36,18 @@ struct PodcastRow: View {
 
     private var details: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .font(.headline)
-                .foregroundStyle(.primary)
-                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
-                .truncationMode(.tail)
+            if dynamicTypeSize.isAccessibilitySize {
+                Text(title)
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+            } else {
+                Text(title)
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .staticTrailingFade()
+                    .frame(height: UIFont.preferredFont(forTextStyle: .headline).lineHeight)
+            }
 
             if let subtitle, !subtitle.isEmpty {
                 Text(subtitle)

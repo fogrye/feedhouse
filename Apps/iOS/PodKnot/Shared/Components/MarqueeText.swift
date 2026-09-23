@@ -181,3 +181,28 @@ enum MarqueeMetrics {
         ]
     }
 }
+
+struct StaticTrailingFade: ViewModifier {
+    let width: CGFloat
+
+    func body(content: Content) -> some View {
+        GeometryReader { geometry in
+            content
+                .frame(width: geometry.size.width, alignment: .leading)
+                .mask {
+                    HStack(spacing: 0) {
+                        Color.black
+                        LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: min(width, geometry.size.width))
+                    }
+                }
+                .clipped()
+        }
+    }
+}
+
+extension View {
+    func staticTrailingFade(width: CGFloat = 16) -> some View {
+        modifier(StaticTrailingFade(width: width))
+    }
+}

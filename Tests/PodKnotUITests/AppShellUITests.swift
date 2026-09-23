@@ -107,6 +107,19 @@ final class AppShellUITests: PodKnotUITestCase {
     }
 
     @MainActor
+    func testLongLibraryTitleFadesBesideNewBadge() {
+        app.launchArguments.append("--podknot-detail-long-titles")
+        launch(scenario: "populated")
+        tab("Library").tap()
+
+        let title = "Field Atlas: Stories of Nature, Science, and the Places We Call Home"
+        let podcast = app.descendants(matching: .any)["\(title), PodKnot"]
+        XCTAssertTrue(podcast.waitForExistence(timeout: 5))
+        XCTAssertEqual(podcast.value as? String, "3 new")
+        attachScreenshot(named: "Long library title beside badge")
+    }
+
+    @MainActor
     func testDraggingDockHighlightSelectsDestinationTab() {
         launch(scenario: "populated")
 
