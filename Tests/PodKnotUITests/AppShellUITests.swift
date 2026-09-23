@@ -79,6 +79,34 @@ final class AppShellUITests: PodKnotUITestCase {
     }
 
     @MainActor
+    func testLibraryBadgeCountsOnlyEpisodesNewerThanPlayback() {
+        launch(scenario: "populated")
+        tab("Library").tap()
+        let podcast = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
+        XCTAssertTrue(podcast.waitForExistence(timeout: 5))
+        XCTAssertEqual(podcast.value as? String, "3 new")
+        attachScreenshot(named: "Library recent unplayed badge")
+
+        launch(scenario: "playerPaused")
+        tab("Library").tap()
+        let datedPodcast = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
+        XCTAssertTrue(datedPodcast.waitForExistence(timeout: 5))
+        XCTAssertTrue((datedPodcast.value as? String ?? "").isEmpty)
+
+        launch(scenario: "populated", environment: ["PODKNOT_BADGE_EPISODES": "99"])
+        tab("Library").tap()
+        let ninetyNine = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
+        XCTAssertTrue(ninetyNine.waitForExistence(timeout: 5))
+        XCTAssertEqual(ninetyNine.value as? String, "99 new")
+
+        launch(scenario: "populated", environment: ["PODKNOT_BADGE_EPISODES": "100"])
+        tab("Library").tap()
+        let hundred = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
+        XCTAssertTrue(hundred.waitForExistence(timeout: 5))
+        XCTAssertEqual(hundred.value as? String, "99+ new")
+    }
+
+    @MainActor
     func testDraggingDockHighlightSelectsDestinationTab() {
         launch(scenario: "populated")
 

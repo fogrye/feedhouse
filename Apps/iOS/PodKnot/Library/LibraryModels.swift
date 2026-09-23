@@ -58,6 +58,7 @@ struct LibrarySnapshot: Equatable, Sendable {
 struct LibraryListProjection: Equatable, Sendable {
     let podcasts: [StoredPodcast]
     let latestEpisodeByFeed: [FeedID: EpisodeID]
+    let recentUnplayedCountByFeed: [FeedID: Int]
 }
 
 enum FollowOutcome: Equatable, Sendable {

@@ -37,6 +37,58 @@ final class LibraryStoreIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testLibraryNewCountStopsAtFirstPartiallyPlayedEpisodeAndUpdatesOnRefresh() async throws {
+        let store = try await LibraryStore.open(storeURL: storeURL)
+        let episodes = (1 ... 4).map { number in
+            Episode(
+                guid: "episode-\(number)",
+                title: "Episode \(number)",
+                enclosureURL: URL(string: "https://example.com/episode-\(number).mp3")!,
+                publicationDate: Date(timeIntervalSince1970: TimeInterval(number * 86_400)),
+                duration: 60
+            )
+        }
+        let feed = Podcast(
+            requestedURL: podcast.requestedURL,
+            effectiveURL: podcast.effectiveURL,
+            title: podcast.title,
+            episodes: episodes
+        )
+        guard case let .followed(feedID) = try await store.follow(feed) else {
+            return XCTFail("Expected a new follow")
+        }
+        XCTAssertEqual(store.libraryList.recentUnplayedCountByFeed[feedID], 4)
+
+        let middle = EpisodeID(feedID: feedID, guid: "episode-2")
+        try await store.setPlayback(current: middle, position: 12)
+        XCTAssertEqual(store.libraryList.recentUnplayedCountByFeed[feedID], 2)
+        try await store.setPlayback(current: middle, position: 20)
+        XCTAssertEqual(store.libraryList.recentUnplayedCountByFeed[feedID], 2)
+
+        let newest = EpisodeID(feedID: feedID, guid: "episode-4")
+        try await store.setPlayed(newest, isPlayed: true)
+        XCTAssertNil(store.libraryList.recentUnplayedCountByFeed[feedID])
+        try await store.setPlayed(newest, isPlayed: false)
+        XCTAssertEqual(store.libraryList.recentUnplayedCountByFeed[feedID], 2)
+
+        await store.refreshFollowedPodcasts { _ in
+            Podcast(
+                requestedURL: feed.requestedURL,
+                effectiveURL: feed.effectiveURL,
+                title: feed.title,
+                episodes: episodes + [Episode(
+                    guid: "episode-5",
+                    title: "Episode 5",
+                    enclosureURL: URL(string: "https://example.com/episode-5.mp3")!,
+                    publicationDate: Date(timeIntervalSince1970: 5 * 86_400),
+                    duration: 60
+                )]
+            )
+        }
+        XCTAssertEqual(store.libraryList.recentUnplayedCountByFeed[feedID], 3)
+    }
+
+    @MainActor
     func testCreatesParentDirectoryForNestedPersistentStore() async throws {
         let nestedStoreURL = directory
             .appendingPathComponent("nested")

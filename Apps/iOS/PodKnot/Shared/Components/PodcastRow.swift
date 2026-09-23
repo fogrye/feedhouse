@@ -5,21 +5,9 @@ struct PodcastRow: View {
     let title: String
     let subtitle: String?
     let artworkURL: URL?
-    let hasNewEpisodes: Bool
+    let newEpisodeCount: Int
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
-    init(
-        title: String,
-        subtitle: String? = nil,
-        artworkURL: URL? = nil,
-        hasNewEpisodes: Bool = false
-    ) {
-        self.title = title
-        self.subtitle = subtitle
-        self.artworkURL = artworkURL
-        self.hasNewEpisodes = hasNewEpisodes
-    }
 
     var body: some View {
         Group {
@@ -27,12 +15,18 @@ struct PodcastRow: View {
                 VStack(alignment: .leading, spacing: 12) {
                     ArtworkView(url: artworkURL, size: 56, accessibilityLabel: "Artwork for \(title)")
                     details
+                    if newEpisodeCount > 0 {
+                        newBadge
+                    }
                 }
             } else {
                 HStack(alignment: .center, spacing: 12) {
                     ArtworkView(url: artworkURL, size: 56, accessibilityLabel: "Artwork for \(title)")
                     details
                     Spacer(minLength: 0)
+                    if newEpisodeCount > 0 {
+                        newBadge
+                    }
                 }
             }
         }
@@ -55,12 +49,23 @@ struct PodcastRow: View {
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                     .truncationMode(.tail)
             }
-
-            if hasNewEpisodes {
-                Label("New episodes", systemImage: "circle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.tint)
-            }
         }
+    }
+
+    private var newBadge: some View {
+        HStack(spacing: 6) {
+            Circle()
+                .frame(width: 6, height: 6)
+            Text(Self.badgeLabel(for: newEpisodeCount))
+        }
+        .font(.subheadline.weight(.medium))
+        .foregroundStyle(.tint)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(Color.accentColor.opacity(0.12), in: Capsule())
+    }
+
+    static func badgeLabel(for count: Int) -> String {
+        count > 99 ? "99+ new" : "\(count) new"
     }
 }

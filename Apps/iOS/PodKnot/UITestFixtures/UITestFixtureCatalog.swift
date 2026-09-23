@@ -446,9 +446,21 @@ enum UITestFixtureCatalog {
     private static func atlas(for scenario: Scenario) -> Podcast {
         let episodeCount = hasManyEpisodesFixture ? atlasEpisodeData.count :
             (scenario == .syncUseServer || scenario == .syncMerge ? 4 : 3)
-        let episodes = atlasEpisodeData.prefix(episodeCount).enumerated().map {
+        var episodes = atlasEpisodeData.prefix(episodeCount).enumerated().map {
             atlasEpisode(number: $0.offset + 1, data: $0.element, scenario: scenario)
-        } + dockScrollEpisodes(for: scenario)
+        }
+        if let badgeCount = Int(ProcessInfo.processInfo.environment["PODKNOT_BADGE_EPISODES"] ?? ""),
+           badgeCount > episodes.count {
+            episodes += ((episodes.count + 1) ... badgeCount).map { number in
+                Episode(
+                    guid: String(format: "atlas-%03d", number),
+                    title: "Episode \(number)",
+                    enclosureURL: URL(string: "https://fixtures.podknot.example/atlas-\(number).mp3")!,
+                    duration: 1200
+                )
+            }
+        }
+        episodes += dockScrollEpisodes(for: scenario)
 
         return Podcast(
             requestedURL: atlasDirectory.feedURL,

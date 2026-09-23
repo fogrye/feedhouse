@@ -10,7 +10,9 @@ actor LibraryDatabase {
     private var openedContext: ModelContext?
     private var context: ModelContext { openedContext! }
     private var snapshot: LibrarySnapshot = .empty
-    private var libraryList = LibraryListProjection(podcasts: [], latestEpisodeByFeed: [:])
+    private var libraryList = LibraryListProjection(
+        podcasts: [], latestEpisodeByFeed: [:], recentUnplayedCountByFeed: [:]
+    )
     private var publishedSnapshot: LibrarySnapshot?
     private var publishedLibraryList: LibraryListProjection?
     private var syncRequests: [LibrarySyncRequest] = []
@@ -465,7 +467,8 @@ actor LibraryDatabase {
             try removeMatchingMarkers(settledMarkers)
             try saveAndPublish(
                 publishSnapshot: !changes.episodes.isEmpty || changes.position != nil,
-                updatedSnapshot: remoteActionSnapshot(for: changes)
+                updatedSnapshot: remoteActionSnapshot(for: changes),
+                publishLibraryList: !changes.episodes.isEmpty
             )
         } catch {
             rollbackChanges()
@@ -497,7 +500,8 @@ actor LibraryDatabase {
             record.lastPulledAt = pulledAt
             try saveAndPublish(
                 publishSnapshot: !changes.episodes.isEmpty || changes.position != nil,
-                updatedSnapshot: remoteActionSnapshot(for: changes)
+                updatedSnapshot: remoteActionSnapshot(for: changes),
+                publishLibraryList: !changes.episodes.isEmpty
             )
         } catch {
             rollbackChanges()
@@ -1070,6 +1074,7 @@ actor LibraryDatabase {
         playback.rate = rate.isFinite && rate > 0 ? rate : 1
         playback.sleepDeadline = sleepDeadline
         playback.sleepEndEpisodeKey = sleepEndEpisode.map(Self.episodeIDString)
+        let crossedUnplayedBoundary = currentRecord.map { ($0.progress == 0) != (normalized == 0) } ?? false
         currentRecord?.progress = normalized
         let recordsSyncMutation = currentRecord != nil
             && (episodeID != snapshot.current || normalized != snapshot.position)
@@ -1094,7 +1099,7 @@ actor LibraryDatabase {
             rate: playback.rate,
             sleepDeadline: sleepDeadline,
             sleepEndEpisode: sleepEndEpisode
-        ))
+        ), publishLibraryList: crossedUnplayedBoundary)
         if syncNeeded {
             syncRequests.append(LibrarySyncRequest(domain: .playback, urgency: .deferred))
         }
@@ -1143,6 +1148,7 @@ actor LibraryDatabase {
             throw LibraryStoreError.unknownEpisode(episodeID)
         }
 
+        let wasUnplayed = record.progress == 0
         if isPlayed {
             guard let duration = record.duration, ProgressRules.hasKnownDuration(duration) else {
                 throw LibraryStoreError.durationUnavailable
@@ -1158,7 +1164,10 @@ actor LibraryDatabase {
             record.progress = 0
         }
         let syncNeeded = try upsertSyncMarker(domain: .playback, entityID: record.stableID)
-        try saveAndPublish(updatedSnapshot: snapshotReplacingEpisode(record))
+        try saveAndPublish(
+            updatedSnapshot: snapshotReplacingEpisode(record),
+            publishLibraryList: wasUnplayed != (record.progress == 0)
+        )
         if syncNeeded {
             syncRequests.append(LibrarySyncRequest(domain: .playback, urgency: .immediate))
         }
@@ -1449,15 +1458,25 @@ actor LibraryDatabase {
 
     private static func makeLibraryList(_ snapshot: LibrarySnapshot) -> LibraryListProjection {
         let followedFeeds = Set(snapshot.podcasts.map(\.feedID))
-        var latest: [FeedID: (date: Date, guid: String, id: EpisodeID)] = [:]
-        for episode in snapshot.episodes where followedFeeds.contains(episode.id.feedID) {
-            let date = episode.publicationDate ?? .distantPast
+        let episodes = snapshot.episodes.enumerated().sorted { lhs, rhs in
+            let leftDate = lhs.element.publicationDate ?? .distantPast
+            let rightDate = rhs.element.publicationDate ?? .distantPast
+            return leftDate == rightDate ? lhs.offset < rhs.offset : leftDate > rightDate
+        }
+        var latest: [FeedID: (date: Date, id: EpisodeID)] = [:]
+        var recentUnplayedCountByFeed: [FeedID: Int] = [:]
+        var reachedPlayedEpisode: Set<FeedID> = []
+        for (_, episode) in episodes where followedFeeds.contains(episode.id.feedID) {
             let feedID = episode.id.feedID
-            if let current = latest[feedID],
-               (current.date, current.guid) >= (date, episode.id.guid) {
-                continue
+            if latest[feedID] == nil {
+                latest[feedID] = (episode.publicationDate ?? .distantPast, episode.id)
             }
-            latest[feedID] = (date, episode.id.guid, episode.id)
+            guard !reachedPlayedEpisode.contains(feedID) else { continue }
+            if episode.progress > 0 {
+                reachedPlayedEpisode.insert(feedID)
+            } else {
+                recentUnplayedCountByFeed[feedID, default: 0] += 1
+            }
         }
         let podcasts = snapshot.podcasts.enumerated().sorted { lhs, rhs in
             let leftDate = latest[lhs.element.feedID]?.date ?? .distantPast
@@ -1466,7 +1485,8 @@ actor LibraryDatabase {
         }.map(\.element)
         return LibraryListProjection(
             podcasts: podcasts,
-            latestEpisodeByFeed: latest.mapValues { $0.id }
+            latestEpisodeByFeed: latest.mapValues { $0.id },
+            recentUnplayedCountByFeed: recentUnplayedCountByFeed
         )
     }
 

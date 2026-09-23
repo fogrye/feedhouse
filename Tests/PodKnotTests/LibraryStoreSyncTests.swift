@@ -390,36 +390,6 @@ final class LibraryStoreSyncTests: XCTestCase {
     }
 
     @MainActor
-    func testProgressOnlySaveDoesNotRepublishLibraryList() async throws {
-        let store = try await makeStore()
-        guard case let .followed(feedID) = try await store.follow(podcast) else {
-            return XCTFail("Expected follow")
-        }
-        let episodeID = EpisodeID(feedID: feedID, guid: "one")
-        let originalList = store.libraryList
-        let listChanged = Mutex(false)
-        withObservationTracking {
-            _ = store.libraryList
-        } onChange: {
-            listChanged.withLock { $0 = true }
-        }
-
-        try await store.setPlayed(episodeID, isPlayed: true)
-        XCTAssertEqual(store.episode(id: episodeID)?.progress, 60)
-        XCTAssertEqual(store.libraryList, originalList)
-        XCTAssertFalse(listChanged.withLock { $0 })
-
-        let second = Podcast(
-            requestedURL: URL(string: "https://another.example/feed.xml")!,
-            effectiveURL: URL(string: "https://another.example/feed.xml")!,
-            title: "Another",
-            episodes: []
-        )
-        _ = try await store.follow(second)
-        XCTAssertTrue(listChanged.withLock { $0 }, "The observation must detect an actual library-list change")
-    }
-
-    @MainActor
     private func makeStore() async throws -> LibraryStore {
         let store = try await LibraryStore.open(storeURL: storeURL)
         _ = try await store.configureSyncAccount(

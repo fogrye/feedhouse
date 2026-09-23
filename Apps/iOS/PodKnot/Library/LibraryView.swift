@@ -47,7 +47,8 @@ struct LibraryView: View {
                         PodcastRow(
                             title: podcast.title,
                             subtitle: podcast.author,
-                            artworkURL: podcast.artworkURL
+                            artworkURL: podcast.artworkURL,
+                            newEpisodeCount: libraryStore.libraryList.recentUnplayedCountByFeed[podcast.feedID] ?? 0
                         )
                     }
                     .contextMenu {
@@ -91,6 +92,10 @@ struct LibraryView: View {
                     .listRowSeparator(.hidden)
                     .listRowInsets(.init(top: 0, leading: 20, bottom: 0, trailing: 20))
                     .accessibilityLabel([podcast.title, podcast.author].compactMap { $0 }.joined(separator: ", "))
+                    .accessibilityValue(
+                        libraryStore.libraryList.recentUnplayedCountByFeed[podcast.feedID]
+                            .map { PodcastRow.badgeLabel(for: $0) } ?? ""
+                    )
                 }
                 .listStyle(.plain)
                 .listSectionSeparator(.hidden, edges: .top)
