@@ -156,9 +156,10 @@ struct PlaybackSpeedButton: UIViewRepresentable {
     func updateUIView(_ button: UIButton, context: Context) {
         context.coordinator.parent = self
         let rate = player.playback.rate
-        button.setTitle(PlaybackSpeedRates.text(rate), for: .normal)
+        button.setTitle(dialRate == nil ? PlaybackSpeedRates.text(rate) : "", for: .normal)
         button.setTitleColor(UIColor.label.withAlphaComponent(0.72), for: .normal)
         button.accessibilityValue = PlaybackSpeedRates.text(rate)
+        button.accessibilityElementsHidden = dialRate != nil
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIButton, context: Context) -> CGSize? {
@@ -174,6 +175,7 @@ struct PlaybackSpeedButton: UIViewRepresentable {
         init(_ parent: PlaybackSpeedButton) { self.parent = parent }
 
         @objc func showMenu(_ button: UIButton) {
+            guard parent.dialRate == nil else { return }
             guard let interaction = button.interactions.compactMap({ $0 as? UIEditMenuInteraction }).first else {
                 return
             }
@@ -204,6 +206,7 @@ struct PlaybackSpeedButton: UIViewRepresentable {
             guard let button = recognizer.view else { return }
             switch recognizer.state {
             case .began:
+                button.interactions.compactMap { $0 as? UIEditMenuInteraction }.first?.dismissMenu()
                 startRate = parent.player.playback.rate
                 parent.dialOrigin = startRate
                 startY = recognizer.location(in: button).y

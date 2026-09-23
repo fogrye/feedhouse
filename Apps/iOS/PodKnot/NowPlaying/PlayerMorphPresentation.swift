@@ -1232,6 +1232,16 @@ final class PlayerInteractionController: NSObject, UIGestureRecognizerDelegate {
         presentationController = nil
     }
 
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard gestureRecognizer === panGesture else { return true }
+        var target = touch.view
+        while let view = target, view !== playerView {
+            if view.accessibilityIdentifier == "player.speed" { return false }
+            target = view.superview
+        }
+        return true
+    }
+
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard let pan = gestureRecognizer as? UIPanGestureRecognizer, let view = playerView else { return false }
         let velocity = pan.velocity(in: view)

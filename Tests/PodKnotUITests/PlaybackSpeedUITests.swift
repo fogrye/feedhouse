@@ -32,4 +32,24 @@ final class PlaybackSpeedUITests: PodKnotUITestCase {
         XCTAssertFalse(app.menuItems["0.8×"].exists)
         XCTAssertTrue(app.menuItems["1×"].waitForExistence(timeout: 5))
     }
+
+    @MainActor
+    func testDraggingSpeedDownDoesNotDismissPlayer() {
+        launch(scenario: "playerPaused")
+        let miniPlayer = app.buttons["player.mini"]
+        XCTAssertTrue(miniPlayer.waitForExistence(timeout: 5))
+        miniPlayer.tap()
+
+        let player = app.descendants(matching: .any)["player.nowPlaying"]
+        let speed = app.buttons["player.speed"]
+        XCTAssertTrue(speed.waitForExistence(timeout: 5))
+        for _ in 0 ..< 3 where !speed.isHittable { player.swipeUp() }
+
+        let center = speed.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        center.press(forDuration: 0.6, thenDragTo: center.withOffset(CGVector(dx: 0, dy: 88)))
+
+        XCTAssertTrue(speed.isHittable)
+        XCTAssertEqual(speed.value as? String, "1.2×")
+        XCTAssertFalse(app.descendants(matching: .any)["player.speedDial"].exists)
+    }
 }
