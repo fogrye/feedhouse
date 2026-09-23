@@ -13,14 +13,18 @@ final class ChapterSeekBarView: UISlider {
     private static let remaining = UIColor(red: 199 / 255, green: 199 / 255, blue: 204 / 255, alpha: 1)
     private static let trackHeight: CGFloat = 6
     private static let segmentGap: CGFloat = 2
+    private static let chapterSnapDistance: CGFloat = 8
     private static let thumbDiameter: CGFloat = 22
     private static let accessibilityStep: TimeInterval = 15
     nonisolated static let minimumChapterSegmentFraction: TimeInterval = 1 / 30
 
     private var duration: TimeInterval?
     private var chapters: [Chapter] = []
-    private var dragStartPosition: TimeInterval = 0
+    private var dragStartTrackX: CGFloat = 0
     private var dragStartX: CGFloat = 0
+    private var dragChapterStarts: [TimeInterval] = []
+    private var dragChapterIndex = 0
+    private var chapterFeedback: UISelectionFeedbackGenerator?
 
     private(set) var position: TimeInterval = 0
 
@@ -88,8 +92,14 @@ final class ChapterSeekBarView: UISlider {
             return false
         }
 
-        dragStartPosition = position
+        dragStartTrackX = thumbCenter.x
         dragStartX = location.x
+        dragChapterStarts = Self.visualChapterStarts(chapters: chapters, duration: duration ?? 0)
+        if dragChapterStarts.count > 1 {
+            dragChapterIndex = dragChapterStarts.lastIndex(where: { $0 <= position }) ?? 0
+            chapterFeedback = UISelectionFeedbackGenerator()
+            chapterFeedback?.prepare()
+        }
         sendActions(for: .editingDidBegin)
         return true
     }
@@ -103,10 +113,14 @@ final class ChapterSeekBarView: UISlider {
         if let touch {
             updatePosition(for: touch)
         }
+        chapterFeedback = nil
+        dragChapterStarts = []
         sendActions(for: .editingDidEnd)
     }
 
     override func cancelTracking(with event: UIEvent?) {
+        chapterFeedback = nil
+        dragChapterStarts = []
         sendActions(for: .editingDidEnd)
     }
 
@@ -294,7 +308,7 @@ final class ChapterSeekBarView: UISlider {
         return segment.frame.minX + segment.frame.width * fraction
     }
 
-    private func position(forTrackX x: CGFloat) -> TimeInterval {
+    func position(forTrackX x: CGFloat) -> TimeInterval {
         guard let duration, duration > 0 else { return 0 }
         let track = trackFrame
         let x = min(max(x, track.minX), track.maxX)
@@ -305,6 +319,9 @@ final class ChapterSeekBarView: UISlider {
 
         let segments = chapterSegments(in: track)
         guard let first = segments.first, let last = segments.last else { return 0 }
+        if let snappedStart = nearestChapterStart(to: x, in: segments) {
+            return snappedStart
+        }
         if x <= first.frame.minX { return first.start }
         if x >= last.frame.maxX { return last.end }
 
@@ -324,12 +341,33 @@ final class ChapterSeekBarView: UISlider {
         return duration
     }
 
+    private func nearestChapterStart(to x: CGFloat, in segments: [Segment]) -> TimeInterval? {
+        var nearestDistance = Self.chapterSnapDistance
+        var snappedStart: TimeInterval?
+        for segment in segments.dropFirst() {
+            let distance = abs(x - segment.frame.minX)
+            if distance <= nearestDistance {
+                nearestDistance = distance
+                snappedStart = segment.start
+            }
+        }
+        return snappedStart
+    }
+
     private func updatePosition(for touch: UITouch) {
-        let x = trackX(for: dragStartPosition) + touch.location(in: self).x - dragStartX
+        let x = dragStartTrackX + touch.location(in: self).x - dragStartX
         let nextPosition = clamped(position(forTrackX: x))
         guard nextPosition != position else { return }
 
         position = nextPosition
+        if let chapterFeedback {
+            let chapterIndex = dragChapterStarts.lastIndex(where: { $0 <= nextPosition }) ?? 0
+            if chapterIndex != dragChapterIndex {
+                dragChapterIndex = chapterIndex
+                chapterFeedback.selectionChanged()
+                chapterFeedback.prepare()
+            }
+        }
         value = Float(position)
         updateAccessibility()
         setNeedsDisplay()

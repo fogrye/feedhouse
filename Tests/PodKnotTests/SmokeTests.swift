@@ -116,6 +116,29 @@ final class SmokeTests: XCTestCase {
         )
     }
 
+    @MainActor
+    func testChapterSeekbarSnapsToChapterStartFromEitherSideOfGap() {
+        let bar = ChapterSeekBarView(frame: CGRect(x: 0, y: 0, width: 320, height: 44))
+        bar.configure(
+            duration: 1_800,
+            position: 0,
+            chapters: [
+                Chapter(title: "First", startTime: 0),
+                Chapter(title: "Second", startTime: 600),
+                Chapter(title: "Third", startTime: 1_200)
+            ],
+            isEnabled: true,
+            accent: .systemTeal
+        )
+
+        // The first gap is x=109...111: within 8pt of the next chapter's start.
+        XCTAssertEqual(bar.position(forTrackX: 105), 600)
+        XCTAssertEqual(bar.position(forTrackX: 117), 600)
+        XCTAssertLessThan(bar.position(forTrackX: 99), 600)
+        XCTAssertGreaterThan(bar.position(forTrackX: 123), 600)
+        XCTAssertEqual(bar.position(forTrackX: 205), 1_200)
+    }
+
     func testDurationDisplayStyleDefaultsToHoursAndPersistsUserChoice() {
         let defaults = UserDefaults.standard
         let previous = defaults.object(forKey: DurationDisplayStyle.storageKey)
