@@ -41,39 +41,55 @@ extension View {
 
 @MainActor
 private struct PlaybackDockScrollBehavior: ViewModifier {
+    private static let collapseDistance: CGFloat = 50
     let onDirection: @MainActor @Sendable (PlaybackDockScrollDirection) -> Void
 
-    @State private var lastReportedDragTranslation: CGFloat = 0
+    @State private var downwardDistance: CGFloat = 0
     @State private var isAtTop = true
+
     func body(content: Content) -> some View {
         content
-            .onScrollGeometryChange(for: Bool.self) { geometry in
-                geometry.contentOffset.y + geometry.contentInsets.top <= 0
-            } action: { _, atTop in
-                isAtTop = atTop
-                if atTop {
-                    onDirection(.top)
+            .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                geometry.contentOffset.y + geometry.contentInsets.top
+            } action: { oldOffset, offset in
+                if offset <= 0 {
+                    downwardDistance = 0
+                    if !isAtTop {
+                        onDirection(.top)
+                    }
+                    isAtTop = true
+                    return
+                }
+
+                isAtTop = false
+                let delta = offset - max(oldOffset, 0)
+                if delta > 0 {
+                    downwardDistance += delta
+                    if downwardDistance >= Self.collapseDistance {
+                        downwardDistance = 0
+                        onDirection(.downward)
+                    }
+                } else if delta < 0 {
+                    downwardDistance = 0
                 }
             }
             .onScrollPhaseChange { _, phase, context in
-                guard !isAtTop, phase != .idle,
-                      let velocity = context.velocity, velocity.dy <= -12
+                if phase == .idle {
+                    downwardDistance = 0
+                    return
+                }
+                guard !isAtTop,
+                      let velocity = context.velocity, velocity.dy <= -500
                 else { return }
+                downwardDistance = 0
                 onDirection(.downward)
             }
             .simultaneousGesture(
-                DragGesture()
-                    .onChanged { value in
-                        let delta = value.translation.height - lastReportedDragTranslation
-                        guard abs(delta) >= 12 else { return }
-                        lastReportedDragTranslation = value.translation.height
-                        if delta < 0, !isAtTop {
-                            onDirection(.downward)
-                        }
-                    }
-                    .onEnded { _ in
-                        lastReportedDragTranslation = 0
-                    }
+                DragGesture().onChanged { value in
+                    guard !isAtTop, value.velocity.height <= -500 else { return }
+                    downwardDistance = 0
+                    onDirection(.downward)
+                }
             )
     }
 }

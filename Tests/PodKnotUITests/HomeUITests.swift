@@ -76,4 +76,38 @@ final class HomeUITests: PodKnotUITestCase {
                 .waitForExistence(timeout: 5)
         )
     }
+
+    @MainActor
+    func testSlowScrollCollapsesDockByTravel() {
+        app.launchArguments.append("--podknot-dock-scroll-fixture")
+        launch(scenario: "populated")
+
+        tab("Home").tap()
+        let home = app.collectionViews.firstMatch
+        XCTAssertTrue(home.waitForExistence(timeout: 5))
+        let expandedDock = app.descendants(matching: .any)["playback.dock.expanded"]
+        XCTAssertTrue(expandedDock.waitForExistence(timeout: 5))
+
+        let shortStart = home.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.82))
+        let shortEnd = home.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.79))
+        shortStart.press(
+            forDuration: 0.2,
+            thenDragTo: shortEnd,
+            withVelocity: .slow,
+            thenHoldForDuration: 0.3
+        )
+        XCTAssertTrue(expandedDock.exists)
+
+        let longStart = home.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.82))
+        let longEnd = home.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.62))
+        longStart.press(
+            forDuration: 0.2,
+            thenDragTo: longEnd,
+            withVelocity: .slow,
+            thenHoldForDuration: 0.3
+        )
+        XCTAssertTrue(
+            app.descendants(matching: .any)["playback.dock.compact"].waitForExistence(timeout: 5)
+        )
+    }
 }
