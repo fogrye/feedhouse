@@ -143,7 +143,7 @@ struct AppShell: View {
 
     private func setPlaybackDockCompact(_ isCompact: Bool) {
         guard isPlaybackDockCompact != isCompact else { return }
-        withAnimation(.snappy) {
+        withAnimation(.easeInOut(duration: 0.28)) {
             isPlaybackDockCompact = isCompact
         }
     }

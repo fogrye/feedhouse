@@ -78,6 +78,39 @@ private struct PlaybackDockScrollBehavior: ViewModifier {
     }
 }
 
+private struct SelectedDockMotion: ViewModifier, Animatable {
+    var progress: CGFloat
+    let horizontalDistance: CGFloat
+
+    nonisolated var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        let fraction = min(max(progress, 0), 1)
+        let upwardFraction = min(max((fraction - 0.25) / 0.75, 0), 1)
+        content.offset(x: horizontalDistance * fraction, y: 2 * (fraction - upwardFraction))
+    }
+}
+
+private struct SelectedIconAlignment: ViewModifier, Animatable {
+    var progress: CGFloat
+
+    nonisolated var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        let fraction = min(max(progress, 0), 1)
+        let alignment = min(fraction / 0.25, 1)
+        content
+            .offset(y: -8 * (1 - alignment))
+            .scaleEffect(1 + fraction / 17)
+    }
+}
+
 struct PlaybackDock: View {
     let player: PlayerProxy
     let theme: AppTheme
@@ -118,37 +151,31 @@ struct PlaybackDock: View {
     }
 
     private var dockContent: some View {
-        Group {
-            if isCompact, player.prepared != nil {
-                compactLayout
-            } else {
-                expandedLayout
-            }
-        }
-        .transition(.identity)
-        .padding(.top, isCompact ? 0 : 4)
-        .padding(.bottom, isCompact ? 0 : 4)
-        .animation(.snappy, value: isCompact)
-    }
-
-    private var expandedLayout: some View {
-        VStack(spacing: 0) {
+        ZStack(alignment: .topLeading) {
             if player.prepared != nil {
                 MiniPlayer(
                     player: player,
                     primary: theme.primary,
-                    placement: .expanded,
+                    placement: isCompact ? .inline : .expanded,
                     showsBackground: false,
                     onOpen: onOpen
                 )
-                .padding(.horizontal, 12)
-
+                .frame(width: isCompact ? 294 : 346, height: isCompact ? 56 : 58)
+                .position(x: isCompact ? 223 : 185, y: isCompact ? 28 : 33)
             }
 
             navigationTabs
+                .frame(width: 370, height: isCompact ? 56 : 60)
+                .position(x: 185, y: player.prepared == nil ? 34 : isCompact ? 28 : 92)
         }
+        .frame(
+            width: 370,
+            height: Self.contentHeight(isCompact: isCompact, hasPlayer: player.prepared != nil),
+            alignment: .topLeading
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("playback.dock.expanded")
+        .accessibilityIdentifier(isCompact ? "playback.dock.compact" : "playback.dock.expanded")
     }
 
     private var navigationTabs: some View {
@@ -157,13 +184,17 @@ struct PlaybackDock: View {
             let tabWidth = geometry.size.width / CGFloat(tabs.count)
             let selectedIndex = tabs.firstIndex(of: selection) ?? 0
             let selectedCenter = (CGFloat(selectedIndex) + 0.5) * tabWidth
+            let selectedMotion = SelectedDockMotion(
+                progress: isCompact ? 1 : 0,
+                horizontalDistance: 34 - selectedCenter
+            )
             let highlightCenter = min(
                 max(draggedTabX ?? selectedCenter, tabWidth / 2),
                 geometry.size.width - tabWidth / 2
             )
             let highlightWidth = tabWidth - 16
             let highlightOffset = highlightCenter - highlightWidth / 2
-
+            let compactHighlightOffset = selectedCenter - 55 / 2
             ZStack(alignment: .leading) {
                 selectionSurface(
                     RoundedRectangle(cornerRadius: 23, style: .continuous)
@@ -171,29 +202,27 @@ struct PlaybackDock: View {
                 .frame(width: highlightWidth, height: 50)
                 .padding(.leading, highlightOffset)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .modifier(selectedMotion)
+                .opacity(isCompact ? 0 : 1)
                 .animation(Self.tabSelectionAnimation, value: selection)
+
+                selectionSurface(
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                )
+                .frame(width: 55, height: 44)
+                .padding(.leading, compactHighlightOffset)
+                .modifier(selectedMotion)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .opacity(isCompact ? 1 : 0)
 
                 HStack(spacing: 0) {
                     ForEach(tabs, id: \.self) { tab in
                         tabButton(tab)
+                            .opacity(isCompact && tab != selection ? 0 : 1)
                     }
                 }
+                .modifier(selectedMotion)
 
-                HStack(spacing: 0) {
-                    ForEach(tabs, id: \.self) { tab in
-                        tabLabel(tab)
-                    }
-                }
-                .foregroundStyle(theme.primary)
-                .mask(alignment: .leading) {
-                    RoundedRectangle(cornerRadius: 23, style: .continuous)
-                        .frame(width: highlightWidth, height: 50)
-                        .padding(.leading, highlightOffset)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .animation(Self.tabSelectionAnimation, value: selection)
-                }
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
             }
             .frame(
                 maxHeight: .infinity,
@@ -203,74 +232,56 @@ struct PlaybackDock: View {
             .highPriorityGesture(
                 DragGesture(minimumDistance: 8)
                     .onChanged { value in
-                        draggedTabX = value.location.x
+                        if !isCompact {
+                            draggedTabX = value.location.x
+                        }
                     }
                     .onEnded { value in
-                        selection = tab(at: value.location.x, width: geometry.size.width)
+                        if !isCompact {
+                            selection = tab(at: value.location.x, width: geometry.size.width)
+                        }
                         draggedTabX = nil
                     }
             )
         }
-        .frame(height: 60)
+        .frame(height: isCompact ? 56 : 60)
         .padding(.horizontal, 4)
-    }
-
-    private var compactLayout: some View {
-        HStack(spacing: 0) {
-            Button(action: onExpand) {
-                Image(systemName: selection.systemImage)
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(theme.primary)
-                    .frame(width: 24, height: 24)
-                    .frame(width: 55, height: 44)
-                    .background {
-                        selectionSurface(
-                            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        )
-                    }
-                    .frame(width: 76, height: 56)
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("playback.dock.selectedTab")
-            .accessibilityLabel("\(selection.label) tab selected")
-            .accessibilityAddTraits(.isSelected)
-            MiniPlayer(
-                player: player,
-                primary: theme.primary,
-                placement: .inline,
-                showsBackground: false,
-                onOpen: onOpen
-            )
-        }
-        .frame(width: 370, height: 56)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("playback.dock.compact")
     }
 
     private func tabButton(_ tab: PlaybackDockTab) -> some View {
         Button(
             action: {
-                selection = tab
+                if isCompact, selection == tab {
+                    onExpand()
+                } else {
+                    selection = tab
+                }
             },
             label: {
                 tabLabel(tab)
-                    .foregroundStyle(Color.secondary)
+                    .foregroundStyle(tab == selection ? theme.primary : Color.secondary)
                     .contentShape(Rectangle())
             }
         )
         .buttonStyle(.plain)
-        .accessibilityLabel(tab.label)
+        .allowsHitTesting(!isCompact || selection == tab)
+        .accessibilityHidden(isCompact && selection != tab)
+        .accessibilityIdentifier(isCompact && selection == tab ? "playback.dock.selectedTab" : "")
+        .accessibilityLabel(isCompact && selection == tab ? "\(tab.label) tab selected" : tab.label)
         .accessibilityValue(selection == tab ? "Selected" : "")
         .accessibilityAddTraits(selection == tab ? .isSelected : [])
     }
 
     private func tabLabel(_ tab: PlaybackDockTab) -> some View {
-        VStack(spacing: 3) {
+        ZStack {
             Image(systemName: tab.systemImage)
-                .font(.body.weight(.semibold))
+                .font(.system(size: 17, weight: .semibold))
+                .modifier(SelectedIconAlignment(progress: isCompact ? 1 : 0))
             Text(tab.label)
                 .font(.caption2)
                 .lineLimit(1)
+                .offset(y: 12)
+                .opacity(isCompact ? 0 : 1)
         }
         .frame(maxWidth: .infinity, minHeight: 56)
     }

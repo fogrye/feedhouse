@@ -160,6 +160,7 @@ final class AppShellUITests: PodKnotUITestCase {
         let expandedDock = app.descendants(matching: .any)["playback.dock.expanded"]
         XCTAssertTrue(expandedDock.waitForExistence(timeout: 5))
         XCTAssertTrue(expandedDock.buttons["player.mini"].waitForExistence(timeout: 5))
+        let expandedPlayerY = expandedDock.buttons["player.mini"].frame.midY
         for label in ["Home", "Library", "Up Next", "Settings"] {
             XCTAssertTrue(
                 expandedDock.buttons
@@ -180,6 +181,13 @@ final class AppShellUITests: PodKnotUITestCase {
         XCTAssertTrue(compactDock.waitForExistence(timeout: 5))
         XCTAssertEqual(compactDock.frame.height, 56, accuracy: 1)
         XCTAssertTrue(expandedDock.waitForNonExistence(timeout: 5))
+        let compactPlayer = compactDock.buttons["player.mini"]
+        let compactPlayPause = compactDock.buttons["player.mini.playPause"]
+        XCTAssertTrue(compactPlayer.waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(compactPlayer.frame.midY, expandedPlayerY + 20)
+        XCTAssertGreaterThanOrEqual(compactPlayer.frame.minY, compactDock.frame.minY - 1)
+        XCTAssertLessThanOrEqual(compactPlayer.frame.maxY, compactDock.frame.maxY + 1)
+        XCTAssertLessThanOrEqual(compactPlayPause.frame.maxX, compactDock.frame.maxX + 1)
 
         let start = home.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
         let end = home.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.42))

@@ -179,19 +179,18 @@ struct MiniPlayerChrome: View {
     let onPlayPause: () -> Void
 
     var body: some View {
-        Group {
-        if model.placement == .inline {
-            HStack(alignment: .top, spacing: 22) {
-                Button(action: onOpen) {
-                    HStack(alignment: .top, spacing: 8) {
-                        artwork
-                            .frame(
-                                width: MiniPlayerChromeMetrics.artworkSize(for: model.placement),
-                                height: MiniPlayerChromeMetrics.artworkSize(for: model.placement)
-                            )
-                            .opacity(showsArtwork ? 1 : 0)
-                            .padding(.top, 10)
+        let inline = model.placement == .inline
+        HStack(alignment: .center, spacing: inline ? 22 : 8) {
+            Button(action: onOpen) {
+                HStack(alignment: .center, spacing: inline ? 8 : 10) {
+                    artwork
+                        .frame(
+                            width: MiniPlayerChromeMetrics.artworkSize(for: model.placement),
+                            height: MiniPlayerChromeMetrics.artworkSize(for: model.placement)
+                        )
+                        .opacity(showsArtwork ? 1 : 0)
 
+                    VStack(alignment: .leading, spacing: 0) {
                         MarqueeText(
                             model.title,
                             uiFont: .systemFont(
@@ -204,89 +203,54 @@ struct MiniPlayerChrome: View {
                             resetToken: marqueeResetToken
                         )
                         .accessibilityHidden(true)
-                        .frame(width: 182, alignment: .leading)
-                        .padding(.top, 9)
+                        .frame(width: inline ? 182 : nil, alignment: .leading)
+
+                        Text(model.subtitle)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .opacity(inline ? 0 : 1)
+                            .frame(height: inline ? 0 : nil)
+                            .clipped()
                     }
-                    .frame(width: 226, height: 56, alignment: .topLeading)
-                    .contentShape(Rectangle())
+                    // The accessory owns this finite viewport. Long episode
+                    // metadata must truncate here rather than resizing native
+                    // tab-bar chrome.
+                    .frame(minWidth: 0, maxWidth: inline ? 182 : .infinity, alignment: .leading)
+                    .layoutPriority(0)
+                    .offset(y: inline ? -9 : 0)
                 }
-                .buttonStyle(.plain)
-                .frame(width: 226, height: 56, alignment: .leading)
-                .accessibilityIdentifier("player.mini")
-                .accessibilityLabel("\(model.title), \(model.subtitle)")
-                .accessibilityHint("Opens Now Playing")
-
-                Button(action: onPlayPause) {
-                    PlaybackControlSymbol(systemName: model.controlSymbol)
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 36, height: 36)
-                        .background(Circle().fill(model.primary))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(model.controlLabel)
-                .accessibilityIdentifier("player.mini.playPause")
-                .padding(.top, 10)
+                .frame(minWidth: 0, maxWidth: inline ? nil : .infinity, alignment: .leading)
+                .frame(width: inline ? 226 : nil, height: inline ? 56 : nil, alignment: .center)
+                .contentShape(Rectangle())
             }
-            .frame(maxWidth: .infinity, minHeight: 56, maxHeight: 56, alignment: .topLeading)
-            .padding(.trailing, 10)
-        } else {
-            HStack(spacing: 8) {
-                Button(action: onOpen) {
-                    HStack(spacing: 10) {
-                        artwork
-                            .frame(
-                                width: MiniPlayerChromeMetrics.artworkSize,
-                                height: MiniPlayerChromeMetrics.artworkSize
-                            )
-                            .opacity(showsArtwork ? 1 : 0)
+            .buttonStyle(.plain)
+            .frame(minWidth: 0, maxWidth: inline ? nil : .infinity, alignment: .leading)
+            .frame(width: inline ? 226 : nil, height: inline ? 56 : nil, alignment: .leading)
+            .accessibilityIdentifier("player.mini")
+            .accessibilityLabel("\(model.title), \(model.subtitle)")
+            .accessibilityHint("Opens Now Playing")
 
-                        VStack(alignment: .leading, spacing: 0) {
-                            MarqueeText(
-                                model.title,
-                                uiFont: .systemFont(
-                                    ofSize: UIFont.preferredFont(forTextStyle: .subheadline).pointSize,
-                                    weight: .regular
-                                ),
-                                isActive: marqueeActive,
-                                viewportStyle: .miniPlayer,
-                                progressIdentity: "mini-player:\(marqueeProgressIdentity)",
-                                resetToken: marqueeResetToken
-                            )
-                            .accessibilityHidden(true)
-                            Text(model.subtitle)
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                        }
-                        // The accessory owns this finite viewport. Long episode
-                        // metadata must truncate here rather than resizing native
-                        // tab-bar chrome.
-                        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                        .layoutPriority(0)
-                    }
-                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                .accessibilityIdentifier("player.mini")
-                .accessibilityLabel("\(model.title), \(model.subtitle)")
-                .accessibilityHint("Opens Now Playing")
-
-                Button(action: onPlayPause) {
-                    PlaybackControlSymbol(systemName: model.controlSymbol)
-                        .foregroundStyle(.white)
-                        .frame(width: 44, height: 44)
-                        .background(Circle().fill(model.primary))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(model.controlLabel)
-                .accessibilityIdentifier("player.mini.playPause")
+            Button(action: onPlayPause) {
+                PlaybackControlSymbol(systemName: model.controlSymbol)
+                    .font(.system(size: 14, weight: .semibold))
+                    .scaleEffect(inline ? 1 : 1.15)
+                    .foregroundStyle(.white)
+                    .frame(width: inline ? 36 : 44, height: inline ? 36 : 44)
+                    .background(Circle().fill(model.primary))
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel(model.controlLabel)
+            .accessibilityIdentifier("player.mini.playPause")
         }
-        }
+        .frame(
+            maxWidth: .infinity,
+            minHeight: MiniPlayerChromeMetrics.height(for: model.placement),
+            maxHeight: MiniPlayerChromeMetrics.height(for: model.placement),
+            alignment: .center
+        )
+        .padding(.trailing, inline ? 10 : 0)
         .background {
             if reportsMorphEndpoint {
                 PlayerMorphEndpointProbe(
@@ -296,7 +260,7 @@ struct MiniPlayerChrome: View {
             }
         }
         .frame(height: MiniPlayerChromeMetrics.height(for: model.placement))
-        .padding(.horizontal, model.placement == .inline ? 0 : 2)
+        .padding(.horizontal, inline ? 0 : 2)
     }
 }
 

@@ -482,7 +482,7 @@ enum UITestFixtureCatalog {
             return []
         }
 
-        return (4 ... 9).map {
+        return (4 ... 15).map {
             Episode(
                 guid: "atlas-00\($0)",
                 title: "Fixture Episode \($0)",
