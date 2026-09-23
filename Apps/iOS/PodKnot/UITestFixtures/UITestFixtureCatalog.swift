@@ -149,13 +149,17 @@ enum UITestFixtureCatalog {
 
     static var playerChapters: [Chapter] {
         let longTimes = ProcessInfo.processInfo.arguments.contains("--podknot-long-chapter-times")
+        let closingTitle = ProcessInfo.processInfo.arguments.contains("--podknot-long-chapter-title")
+            ? "Closing notes on the quiet signals we followed through the forest and across the map, "
+                + "including every landmark, conversation, and unexpected turn that brought us back home"
+            : "Closing notes"
         return [
             Chapter(title: "Opening map", startTime: 0),
             Chapter(title: "Designing for focus", startTime: 330),
             Chapter(title: "Forest signals", startTime: 650),
             Chapter(title: "Quiet infrastructure", startTime: 980),
             Chapter(title: "Returning home", startTime: longTimes ? 4_271 : 1_310),
-            Chapter(title: "Closing notes", startTime: longTimes ? 36_660 : 1_640)
+            Chapter(title: closingTitle, startTime: longTimes ? 36_660 : 1_640)
         ]
     }
 

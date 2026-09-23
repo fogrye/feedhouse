@@ -431,7 +431,7 @@ final class GPodderProtocolUITests: PodKnotUITestCase {
         ).firstMatch
         XCTAssertTrue(episode.waitForExistence(timeout: 5))
         episode.tap()
-        XCTAssertTrue(app.navigationBars["Episode Info"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["episode.detail.title"].waitForExistence(timeout: 5))
     }
     @MainActor
     private func queueEpisode(named title: String, in queue: XCUIElement) -> XCUIElement {

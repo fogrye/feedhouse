@@ -79,7 +79,7 @@ final class EpisodeRowUITests: PodKnotUITestCase {
         XCTAssertTrue(markPlayed.waitForExistence(timeout: 5))
         markPlayed.tap()
 
-        let episodeInfo = app.navigationBars["Episode Info"]
+        let episodeInfo = app.navigationBars.firstMatch
         let back = episodeInfo.buttons["BackButton"].exists
             ? episodeInfo.buttons["BackButton"]
             : episodeInfo.buttons.firstMatch

@@ -74,7 +74,7 @@ final class EpisodeDetailUITests: PodKnotUITestCase {
         XCTAssertTrue(replay.waitForExistence(timeout: 5))
         XCTAssertEqual(replay.label, "Play Again")
 
-        let episodeInfo = app.navigationBars["Episode Info"]
+        let episodeInfo = app.navigationBars.firstMatch
         let back = episodeInfo.buttons["BackButton"].exists
             ? episodeInfo.buttons["BackButton"]
             : episodeInfo.buttons.firstMatch
@@ -118,9 +118,11 @@ final class EpisodeDetailUITests: PodKnotUITestCase {
     @MainActor
     func testEpisodeDetailShowsChaptersAtCurrentPlaybackPosition() {
         app.launchArguments.append("--podknot-long-chapter-times")
+        app.launchArguments.append("--podknot-long-chapter-title")
         app.launchArguments.append("--podknot-hours-duration")
         launch(scenario: "playerChapters")
         openEpisode(named: "First Coordinates")
+        XCTAssertFalse(app.navigationBars.firstMatch.staticTexts["Episode Info"].exists)
 
         let resume = app.buttons["episode.play"]
         XCTAssertTrue(resume.waitForExistence(timeout: 5))
@@ -145,6 +147,9 @@ final class EpisodeDetailUITests: PodKnotUITestCase {
         let tenHourChapter = app.descendants(matching: .any)["episode.chapter.5"]
         scrollToHittable(tenHourChapter)
         XCTAssertTrue(tenHourChapter.label.contains("10:11:00"))
+        XCTAssertTrue(tenHourChapter.label.contains("Closing notes on the quiet signals we followed"))
+        XCTAssertGreaterThan(tenHourChapter.frame.height, 60)
+        XCTAssertLessThanOrEqual(tenHourChapter.frame.height, activeChapter.frame.height * 2)
     }
 
     @MainActor
@@ -416,7 +421,7 @@ final class EpisodeDetailUITests: PodKnotUITestCase {
         let episode = app.buttons[title]
         XCTAssertTrue(episode.waitForExistence(timeout: 5))
         episode.tap()
-        XCTAssertTrue(app.navigationBars["Episode Info"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["episode.detail.title"].waitForExistence(timeout: 5))
     }
 
     @MainActor
@@ -446,7 +451,7 @@ final class EpisodeDetailUITests: PodKnotUITestCase {
         ).firstMatch
         XCTAssertTrue(episode.waitForExistence(timeout: 5))
         episode.tap()
-        XCTAssertTrue(app.navigationBars["Episode Info"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["episode.detail.title"].waitForExistence(timeout: 5))
     }
 
     @MainActor

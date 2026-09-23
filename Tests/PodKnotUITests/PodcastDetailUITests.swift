@@ -177,7 +177,7 @@ final class PodcastDetailUITests: PodKnotUITestCase {
         XCTAssertTrue(episodeTitle.waitForExistence(timeout: 5))
         XCTAssertEqual(episodeTitle.label, "Fifth Beacon")
 
-        let episode = app.navigationBars["Episode Info"]
+        let episode = app.navigationBars.firstMatch
         let backButton = episode.buttons["BackButton"].exists
             ? episode.buttons["BackButton"]
             : episode.buttons.firstMatch

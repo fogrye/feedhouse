@@ -77,8 +77,8 @@ final class RealGPodderServerUITests: PodKnotUITestCase {
         let connected = app.descendants(matching: .any)["sync.connected"]
         XCTAssertTrue(connected.waitForExistence(timeout: 20), app.descendants(matching: .any)["sync.failed"].label)
         tab("Home").tap()
-        if app.navigationBars["Episode Info"].exists {
-            app.navigationBars["Episode Info"].buttons["BackButton"].tap()
+        if app.buttons["episode.more"].exists {
+            app.navigationBars.firstMatch.buttons["BackButton"].tap()
         }
         let secondPlayed = app.buttons.matching(
             NSPredicate(format: "identifier ENDSWITH %@ AND value CONTAINS %@", ":atlas-002", "played")
@@ -115,7 +115,7 @@ final class RealGPodderServerUITests: PodKnotUITestCase {
         let first = app.buttons.matching(NSPredicate(format: "identifier ENDSWITH %@", ":atlas-001")).firstMatch
         XCTAssertTrue(first.waitForExistence(timeout: 5))
         first.tap()
-        XCTAssertTrue(app.navigationBars["Episode Info"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["episode.detail.title"].waitForExistence(timeout: 5))
         app.buttons["episode.more"].tap()
         let markPlayed = app.buttons["episode.markPlayed"]
         XCTAssertTrue(markPlayed.waitForExistence(timeout: 5))

@@ -78,7 +78,7 @@ final class PlayerUITests: PodKnotUITestCase {
         reveal(progress, in: player)
         XCTAssertEqual(progress.value as? String, "12:48 of 32:59")
         description.tap()
-        XCTAssertTrue(app.navigationBars["Episode Info"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["episode.detail.title"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Show less"].waitForExistence(timeout: 5))
     }
 
@@ -91,7 +91,7 @@ final class PlayerUITests: PodKnotUITestCase {
         XCTAssertTrue(episodeTitle.waitForExistence(timeout: 5))
         XCTAssertEqual(episodeTitle.label, "First Coordinates")
         episodeTitle.tap()
-        XCTAssertTrue(app.navigationBars["Episode Info"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["episode.detail.title"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Show more"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Show less"].exists)
 
@@ -136,7 +136,7 @@ final class PlayerUITests: PodKnotUITestCase {
         reveal(infoMore, in: infoPlayer)
         infoMore.tap()
         app.buttons["player.episodeInfo"].tap()
-        XCTAssertTrue(app.navigationBars["Episode Info"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["episode.detail.title"].waitForExistence(timeout: 5))
 
         launch(scenario: "playerPaused")
         let podcastPlayer = openPlayer()

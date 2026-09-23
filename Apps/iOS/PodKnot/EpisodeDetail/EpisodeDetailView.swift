@@ -67,7 +67,7 @@ struct EpisodeDetailView: View {
                 }
                 .playbackDockScrollBehavior(onDirection: onPlaybackDockScroll)
                 .background(Color(uiColor: .systemGroupedBackground))
-                .navigationTitle("Episode Info")
+                .navigationTitle("")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -86,7 +86,7 @@ struct EpisodeDetailView: View {
                     systemImage: "waveform",
                     description: Text("This episode is no longer in your library.")
                 )
-                .navigationTitle("Episode Info")
+                .navigationTitle("")
             }
         }
         .alert("Couldn’t Update Episode", isPresented: $markingPlayedFailed) {
@@ -208,12 +208,14 @@ private extension EpisodeDetailView {
                                     .padding(.leading, 8)
                             }
 
-                            HStack(spacing: 10) {
+                            HStack(alignment: .center, spacing: 10) {
                                 Text(PlaybackProgressFormat.time(chapter.startTime))
                                     .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
                                     .frame(width: chapterTimestampWidth, alignment: .leading)
-                                Text(chapter.title).foregroundStyle(.primary)
-                                    .lineLimit(1)
+                                Text(chapter.title)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(3)
+                                    .fixedSize(horizontal: false, vertical: true)
                                 Spacer(minLength: 8)
                                 if active {
                                     Text("Playing")
@@ -224,7 +226,8 @@ private extension EpisodeDetailView {
                             .padding(.horizontal, 16)
                         }
                         .frame(maxWidth: .infinity)
-                        .frame(height: 36)
+                        .frame(minHeight: 36)
+                        .padding(.vertical, 6)
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("episode.chapter.\(index)")
