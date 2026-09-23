@@ -167,6 +167,21 @@ struct PlaybackDock: View {
             navigationTabs
                 .frame(width: 370, height: isCompact ? 56 : 60)
                 .position(x: 185, y: player.prepared == nil ? 34 : isCompact ? 28 : 92)
+                .allowsHitTesting(!isCompact)
+                .accessibilityHidden(isCompact)
+
+            if isCompact {
+                Button(action: onExpand) {
+                    Color.clear
+                        .frame(width: 76, height: 56)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("playback.dock.selectedTab")
+                .accessibilityLabel("\(selection.label) tab selected")
+                .accessibilityAddTraits(.isSelected)
+                .position(x: 38, y: 28)
+            }
         }
         .frame(
             width: 370,
@@ -250,13 +265,7 @@ struct PlaybackDock: View {
 
     private func tabButton(_ tab: PlaybackDockTab) -> some View {
         Button(
-            action: {
-                if isCompact, selection == tab {
-                    onExpand()
-                } else {
-                    selection = tab
-                }
-            },
+            action: { selection = tab },
             label: {
                 tabLabel(tab)
                     .foregroundStyle(tab == selection ? theme.primary : Color.secondary)
@@ -264,10 +273,7 @@ struct PlaybackDock: View {
             }
         )
         .buttonStyle(.plain)
-        .allowsHitTesting(!isCompact || selection == tab)
-        .accessibilityHidden(isCompact && selection != tab)
-        .accessibilityIdentifier(isCompact && selection == tab ? "playback.dock.selectedTab" : "")
-        .accessibilityLabel(isCompact && selection == tab ? "\(tab.label) tab selected" : tab.label)
+        .accessibilityLabel(tab.label)
         .accessibilityValue(selection == tab ? "Selected" : "")
         .accessibilityAddTraits(selection == tab ? .isSelected : [])
     }

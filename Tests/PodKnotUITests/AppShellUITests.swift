@@ -219,6 +219,30 @@ final class AppShellUITests: PodKnotUITestCase {
     }
 
     @MainActor
+    func testCompactDockMiniPlayerControlsRemainTappable() {
+        app.launchArguments.append("--podknot-dock-scroll-fixture")
+        launch(scenario: "populated")
+
+        tab("Home").tap()
+        let home = app.collectionViews.firstMatch
+        XCTAssertTrue(home.waitForExistence(timeout: 5))
+        home.swipeUp()
+
+        let compactDock = app.descendants(matching: .any)["playback.dock.compact"]
+        XCTAssertTrue(compactDock.waitForExistence(timeout: 5))
+        let playPause = compactDock.buttons["player.mini.playPause"]
+        XCTAssertTrue(playPause.waitForExistence(timeout: 5))
+        XCTAssertEqual(playPause.label, "Play")
+        playPause.tap()
+        XCTAssertEqual(playPause.label, "Pause")
+
+        let miniPlayer = compactDock.buttons["player.mini"]
+        XCTAssertTrue(miniPlayer.isHittable)
+        miniPlayer.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["player.nowPlaying"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testCompactDockKeepsLastSettingsRowClear() {
         launch(scenario: "populated")
 
