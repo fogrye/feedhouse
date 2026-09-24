@@ -88,12 +88,20 @@ public struct DirectoryPodcast: Codable, Hashable, Sendable {
     public let author: String?
     public let artworkURL: URL?
     public let feedURL: URL
+    public let latestReleaseDate: Date?
 
-    public init(title: String, author: String? = nil, artworkURL: URL? = nil, feedURL: URL) {
+    public init(
+        title: String,
+        author: String? = nil,
+        artworkURL: URL? = nil,
+        feedURL: URL,
+        latestReleaseDate: Date? = nil
+    ) {
         self.title = title
         self.author = author
         self.artworkURL = artworkURL
         self.feedURL = feedURL
+        self.latestReleaseDate = latestReleaseDate
     }
 }
 

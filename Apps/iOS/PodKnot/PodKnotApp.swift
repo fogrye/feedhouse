@@ -312,6 +312,7 @@ struct PodKnotApp: App {
     @State private var loadID = UUID()
     @State private var phase: RuntimePhase = .loading
     @State private var didStartRuntime = false
+    @State private var studioDirectory = StudioDirectory()
 
     init() {
         let task = AppRuntimeLoader.start()
@@ -368,6 +369,7 @@ struct PodKnotApp: App {
         .environment(runtime.playerProxy)
         .environment(runtime.downloadService)
         .environment(runtime.gPodderSyncService)
+        .environment(studioDirectory)
         .task {
             appDelegate.connect(runtime)
             guard !didStartRuntime else { return }

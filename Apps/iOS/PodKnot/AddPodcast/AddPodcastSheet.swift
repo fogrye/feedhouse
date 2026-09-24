@@ -15,6 +15,7 @@ struct AddPodcastSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(LibraryStore.self) private var libraryStore
 
     private let directoryClient: PodcastDirectoryClient
     private let rssClient: RSSClient
@@ -62,8 +63,6 @@ struct AddPodcastSheet: View {
                         PodcastPreviewView(podcast: podcast) { feedID in
                             path.removeLast()
                             path.append(Destination.detail(feedID))
-                        } onChooseAnother: {
-                            path.removeLast()
                         }
                     case .detail(let feedID):
                         PodcastDetailView(feedID: feedID)
@@ -421,8 +420,14 @@ struct AddPodcastSheet: View {
         requestTask?.cancel()
         let id = UUID()
         requestID = id
-        loading = true
         feedFailure = nil
+        if let followed = libraryStore.podcast(url: url) {
+            loading = false
+            loadingFeed = false
+            path.append(Destination.detail(followed.feedID))
+            return
+        }
+        loading = true
         loadingFeed = true
         selectedFeedURL = url
         let client = rssClient
@@ -434,7 +439,12 @@ struct AddPodcastSheet: View {
                 loading = false
                 switch outcome {
                 case .success(let podcast):
-                    path.append(Destination.preview(podcast))
+                    if let followed = libraryStore.podcast(url: podcast.requestedURL)
+                        ?? libraryStore.podcast(url: podcast.effectiveURL) {
+                        path.append(Destination.detail(followed.feedID))
+                    } else {
+                        path.append(Destination.preview(podcast))
+                    }
                 case .failure(let failure):
                     feedFailure = failure
                 }
@@ -505,13 +515,12 @@ struct AddPodcastSheet: View {
     }
 }
 
-private struct PodcastPreviewView: View {
+struct PodcastPreviewView: View {
     @Environment(LibraryStore.self) private var libraryStore
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     let podcast: Podcast
     let onFollow: (FeedID) -> Void
-    let onChooseAnother: () -> Void
 
     @State private var followFailed = false
     @State private var isFollowing = false
@@ -550,33 +559,17 @@ private struct PodcastPreviewView: View {
                     }
                 }
 
-                if alreadyFollowing {
-                    AddPodcastCard {
-                        VStack(alignment: .leading, spacing: 12) {
-                            Text("You’re already following this podcast.")
-                                .font(.headline)
-                            Button("Open Podcast", action: follow)
-                                .buttonStyle(AddPodcastPrimaryButtonStyle())
-                                .disabled(isFollowing)
-                                .accessibilityIdentifier("podcast.follow")
-                                .accessibilityLabel("Open \(podcast.title)")
-                        }
-                    }
-                } else {
-                    Button("Follow Podcast", action: follow)
-                        .buttonStyle(AddPodcastPrimaryButtonStyle())
-                        .disabled(isFollowing)
-                        .accessibilityIdentifier("podcast.follow")
-                        .accessibilityLabel("Follow \(podcast.title)")
-                }
-
-                AddPodcastMethodSwitch(title: "Choose Another Podcast", action: onChooseAnother)
+                Button("Follow Podcast", action: follow)
+                    .buttonStyle(AddPodcastPrimaryButtonStyle())
+                    .disabled(isFollowing)
+                    .accessibilityIdentifier("podcast.follow")
+                    .accessibilityLabel("Follow \(podcast.title)")
             }
             .padding(16)
         }
         .background(Color(uiColor: .systemGroupedBackground))
         .accessibilityIdentifier("podcast.preview")
-        .navigationTitle("Podcast Preview")
+        .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .alert("Couldn’t Follow Podcast", isPresented: $followFailed) {
             Button("OK", role: .cancel) {}
@@ -622,13 +615,6 @@ private struct PodcastPreviewView: View {
             Text("\(podcast.episodes.count) \(podcast.episodes.count == 1 ? "Episode" : "Episodes")")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
-        }
-    }
-
-    private var alreadyFollowing: Bool {
-        let previewURLs = Set([podcast.requestedURL, podcast.effectiveURL])
-        return libraryStore.snapshot.podcasts.contains {
-            !previewURLs.isDisjoint(with: [$0.requestedURL, $0.effectiveURL])
         }
     }
 

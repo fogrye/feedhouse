@@ -10,7 +10,6 @@ final class EpisodeDetailUITests: PodKnotUITestCase {
         openEpisode(named: "First Coordinates")
         let primaryAction = app.buttons["episode.play"]
         XCTAssertTrue(primaryAction.waitForExistence(timeout: 5))
-        XCTAssertEqual(primaryAction.label, "Play Episode")
 
         let about = app.staticTexts["ABOUT THIS EPISODE"]
         scrollToHittable(about)
@@ -24,23 +23,32 @@ final class EpisodeDetailUITests: PodKnotUITestCase {
         ).firstMatch
         XCTAssertTrue(renderedNotes.waitForExistence(timeout: 5))
         let collapsedHeight = renderedNotes.frame.height
+        renderedNotes.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.12)).tap()
+        let showLess = app.buttons["Show less"]
+        XCTAssertTrue(showLess.waitForExistence(timeout: 5))
+        let expandedNotes = app.staticTexts["episode.notes"]
+        XCTAssertGreaterThan(expandedNotes.frame.height, collapsedHeight)
+        renderedNotes.coordinate(withNormalizedOffset: CGVector(dx: 1.02, dy: 0.18)).tap()
+
         let showMore = app.buttons["Show more"]
         XCTAssertTrue(showMore.waitForExistence(timeout: 5))
         showMore.tap()
-        XCTAssertTrue(app.buttons["Show less"].waitForExistence(timeout: 5))
-        let expandedNotes = app.staticTexts["episode.notes"]
-        XCTAssertGreaterThan(expandedNotes.frame.height, collapsedHeight)
+        XCTAssertTrue(showLess.waitForExistence(timeout: 5))
         let fieldNotes = app.links["Atlas field notes"]
         scrollToHittable(fieldNotes)
+        fieldNotes.tap()
+        app.activate()
+        XCTAssertTrue(showLess.waitForExistence(timeout: 5))
         XCTAssertTrue(fieldNotes.isHittable)
         scrollToHittable(unavailable)
 
         XCTAssertFalse(app.staticTexts["Episode Website"].exists)
 
         launch(scenario: "populated")
-        openEpisode(named: "Second Bearings")
+        openLibraryEpisode(named: "Second Bearings")
         let play = app.buttons["episode.play"]
         XCTAssertTrue(play.waitForExistence(timeout: 5))
+        XCTAssertEqual(play.value as? String, "24 min")
         play.tap()
         let miniPlayer = app.buttons["player.mini"]
         XCTAssertTrue(miniPlayer.waitForExistence(timeout: 5))
@@ -48,9 +56,69 @@ final class EpisodeDetailUITests: PodKnotUITestCase {
     }
 
     @MainActor
+    func testEpisodePlaybackCardShowsRemainingTimeAndPauseState() {
+        launch(scenario: "playerPaused")
+        openEpisode(named: "First Coordinates")
+
+        let card = app.buttons["episode.play"]
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        XCTAssertEqual(card.value as? String, "21 min left")
+        XCTAssertEqual(card.label, "Resume Episode")
+        let pausedCapture = XCTAttachment(screenshot: app.screenshot())
+        pausedCapture.name = "Episode playback card paused"
+        pausedCapture.lifetime = .keepAlways
+        add(pausedCapture)
+
+        card.tap()
+        XCTAssertEqual(app.buttons["player.mini.playPause"].label, "Pause")
+        XCTAssertEqual(card.value as? String, "21 min left")
+        XCTAssertEqual(card.label, "Pause Episode")
+        let playingCapture = XCTAttachment(screenshot: app.screenshot())
+        playingCapture.name = "Episode playback card playing"
+        playingCapture.lifetime = .keepAlways
+        add(playingCapture)
+
+        card.tap()
+        XCTAssertEqual(app.buttons["player.mini.playPause"].label, "Play")
+        XCTAssertEqual(card.value as? String, "21 min left")
+        XCTAssertEqual(card.label, "Resume Episode")
+    }
+
+    @MainActor
+    func testEpisodePlaybackCardShowsFullDurationAfterMarkingPlayed() {
+        launch(scenario: "playerPaused")
+        openEpisode(named: "First Coordinates")
+
+        app.buttons["episode.more"].tap()
+        let markPlayed = app.buttons["episode.markPlayed"]
+        XCTAssertTrue(markPlayed.waitForExistence(timeout: 5))
+        markPlayed.tap()
+
+        let card = app.buttons["episode.play"]
+        XCTAssertEqual(card.value as? String, "33 min")
+        let capture = XCTAttachment(screenshot: app.screenshot())
+        capture.name = "Episode playback card played"
+        capture.lifetime = .keepAlways
+        add(capture)
+    }
+
+    @MainActor
+    func testUnplayedEpisodeCard() {
+        launch(scenario: "playerPaused")
+        openLibraryEpisode(named: "Second Bearings")
+
+        let card = app.buttons["episode.play"]
+        XCTAssertEqual(card.value as? String, "24 min")
+        let capture = XCTAttachment(screenshot: app.screenshot())
+        capture.name = "Episode playback card unplayed"
+        capture.lifetime = .keepAlways
+        add(capture)
+    }
+
+    @MainActor
     func testEpisodeMoreChangesUpNextAndPlayedState() {
         launch(scenario: "alreadyFollowing")
-        openEpisode(named: "First Coordinates")
+        openLibraryEpisode(named: "First Coordinates")
 
         let more = app.buttons["episode.more"]
         XCTAssertTrue(more.waitForExistence(timeout: 5))
@@ -63,7 +131,7 @@ final class EpisodeDetailUITests: PodKnotUITestCase {
         XCTAssertTrue(app.buttons["episode.removeFromUpNext"].waitForExistence(timeout: 5))
 
         launch(scenario: "alreadyFollowing")
-        openEpisode(named: "First Coordinates")
+        openLibraryEpisode(named: "First Coordinates")
         let refreshedMore = app.buttons["episode.more"]
         XCTAssertTrue(refreshedMore.waitForExistence(timeout: 5))
         refreshedMore.tap()
@@ -72,17 +140,13 @@ final class EpisodeDetailUITests: PodKnotUITestCase {
         markPlayed.tap()
         let replay = app.buttons["episode.play"]
         XCTAssertTrue(replay.waitForExistence(timeout: 5))
-        XCTAssertEqual(replay.label, "Play Again")
+        XCTAssertEqual(replay.value as? String, "33 min")
 
         let episodeInfo = app.navigationBars.firstMatch
         let back = episodeInfo.buttons["BackButton"].exists
             ? episodeInfo.buttons["BackButton"]
             : episodeInfo.buttons.firstMatch
         back.tap()
-        tab("Library").tap()
-        let podcast = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
-        XCTAssertTrue(podcast.waitForExistence(timeout: 5))
-        podcast.tap()
         let rowReplay = app.buttons["Replay First Coordinates"]
         XCTAssertTrue(rowReplay.waitForExistence(timeout: 5))
         rowReplay.tap()
@@ -126,7 +190,6 @@ final class EpisodeDetailUITests: PodKnotUITestCase {
 
         let resume = app.buttons["episode.play"]
         XCTAssertTrue(resume.waitForExistence(timeout: 5))
-        XCTAssertEqual(resume.label, "Resume Episode")
 
         let chapters = app.staticTexts["CHAPTERS"]
         scrollToHittable(chapters)
@@ -299,13 +362,16 @@ final class EpisodeDetailUITests: PodKnotUITestCase {
     @MainActor
     func testRemotePlaybackStateIsAppliedFromServer() throws {
         let played = Self.remotePlaybackAction(position: 1_979, timestamp: 1)
-        let server = try GPodderTestServer(remoteEpisodeActions: [played])
+        let server = try GPodderTestServer(
+            remoteEpisodeActions: [played],
+            remoteSubscriptions: ["https://fixtures.podknot.example/atlas.xml"]
+        )
         defer { server.stop() }
         let environment = ["PODKNOT_GPO_SERVER_URL": server.url.absoluteString]
 
         launch(scenario: "alreadyFollowing", environment: environment)
         openLibraryEpisode(named: "First Coordinates")
-        assertPrimaryAction(label: "Play Again")
+        assertPlayedMenuState(true)
 
         try server.setRemoteEpisodeActions([
             played,
@@ -313,21 +379,22 @@ final class EpisodeDetailUITests: PodKnotUITestCase {
         ])
         launch(scenario: "alreadyFollowing", resetState: false, environment: environment)
         openLibraryEpisode(named: "First Coordinates")
-        assertPrimaryAction(label: "Play Episode")
+        assertPlayedMenuState(false)
     }
 
     @MainActor
     func testMarkUnplayedSendsNextcloudCompatibleReset() throws {
-        let server = try GPodderTestServer(remoteEpisodeActions: [
-            Self.remotePlaybackAction(position: 1_979, timestamp: 1)
-        ])
+        let server = try GPodderTestServer(
+            remoteEpisodeActions: [Self.remotePlaybackAction(position: 1_979, timestamp: 1)],
+            remoteSubscriptions: ["https://fixtures.podknot.example/atlas.xml"]
+        )
         defer { server.stop() }
         launch(
             scenario: "alreadyFollowing",
             environment: ["PODKNOT_GPO_SERVER_URL": server.url.absoluteString]
         )
         openLibraryEpisode(named: "First Coordinates")
-        assertPrimaryAction(label: "Play Again")
+        XCTAssertEqual(app.buttons["episode.play"].value as? String, "33 min")
 
         let more = app.buttons["episode.more"]
         XCTAssertTrue(more.waitForExistence(timeout: 5))
@@ -441,11 +508,11 @@ final class EpisodeDetailUITests: PodKnotUITestCase {
     }
 
     @MainActor
-    private func assertPrimaryAction(label: String) {
-        let action = app.buttons.matching(
-            NSPredicate(format: "identifier == %@ AND label == %@", "episode.play", label)
-        ).firstMatch
-        XCTAssertTrue(action.waitForExistence(timeout: 10))
+    private func assertPlayedMenuState(_ played: Bool) {
+        let more = app.buttons["episode.more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        more.tap()
+        XCTAssertTrue(app.buttons[played ? "episode.markUnplayed" : "episode.markPlayed"].waitForExistence(timeout: 5))
     }
 
     @MainActor

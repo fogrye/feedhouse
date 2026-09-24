@@ -606,6 +606,7 @@ private final class FixtureURLProtocol: URLProtocol {
         let status: Int
         let contentType: String
         let body: String
+        var effectiveURL: URL? = nil
     }
 
     override static func canInit(with request: URLRequest) -> Bool {
@@ -624,7 +625,7 @@ private final class FixtureURLProtocol: URLProtocol {
               let url = request.url,
               let fixture = response(for: url),
               let response = HTTPURLResponse(
-                  url: url,
+                  url: fixture.effectiveURL ?? url,
                   statusCode: fixture.status,
                   httpVersion: nil,
                   headerFields: ["Content-Type": fixture.contentType]
@@ -654,6 +655,38 @@ private final class FixtureURLProtocol: URLProtocol {
                 body: "{\"results\":[{\"collectionName\":\"Atlas Signals\",\"artistName\":\"PodKnot\","
                     + "\"feedUrl\":\"https://fixtures.podknot.example/atlas.xml\"}]}"
             )
+        case ("itunes.apple.com", .populated):
+            let atlas = "{\"collectionName\":\"Atlas Signals\",\"artistName\":\"PodKnot\","
+                + "\"releaseDate\":\"2026-07-01T06:00:00Z\","
+                + "\"feedUrl\":\"https://fixtures.podknot.example/atlas.xml\"}"
+            guard ProcessInfo.processInfo.arguments.contains("--podknot-studio-matches") else {
+                return FixtureResponse(status: 200, contentType: "application/json", body: "{\"results\":[\(atlas)]}")
+            }
+            let others = [
+                ("Tomorrow’s Materials", "tomorrow", "2026-09-20T06:00:00Z"),
+                ("Night Shift", "night", "2026-09-10T06:00:00Z"),
+                ("The Long Route", "route", "2026-08-01T06:00:00Z")
+            ].map { title, path, date in
+                "{\"collectionName\":\"\(title)\",\"artistName\":\"PodKnot\","
+                    + "\"releaseDate\":\"\(date)\","
+                    + "\"feedUrl\":\"https://fixtures.podknot.example/\(path).xml\"}"
+            }
+            let more = ProcessInfo.processInfo.arguments.contains("--podknot-studio-many")
+                ? (1 ... 4).map { number in
+                    "{\"collectionName\":\"Field Report \(number)\",\"artistName\":\"PodKnot\","
+                        + "\"releaseDate\":\"2025-01-0\(number)T06:00:00Z\","
+                        + "\"feedUrl\":\"https://fixtures.podknot.example/report-\(number).xml\"}"
+                } : []
+            let duplicate = "{\"collectionName\":\"Atlas Signals\",\"artistName\":\"PodKnot\","
+                + "\"releaseDate\":\"2025-01-01T06:00:00Z\","
+                + "\"feedUrl\":\"https://fixtures.podknot.example/atlas.xml\"}"
+            let unrelated = "{\"collectionName\":\"Other Studio\",\"artistName\":\"Other\","
+                + "\"feedUrl\":\"https://fixtures.podknot.example/other.xml\"}"
+            return FixtureResponse(
+                status: 200,
+                contentType: "application/json",
+                body: "{\"results\":[\(([atlas] + others + more + [duplicate, unrelated]).joined(separator: ","))]}"
+            )
         case ("itunes.apple.com", .searchNoResults):
             return FixtureResponse(
                 status: 200,
@@ -662,6 +695,23 @@ private final class FixtureURLProtocol: URLProtocol {
             )
         case ("itunes.apple.com", .directoryFailure), ("fixtures.podknot.example", .rssFailure):
             return FixtureResponse(status: 503, contentType: "text/plain", body: "")
+        case ("fixtures.podknot.example", .populated)
+            where ["/tomorrow.xml", "/night.xml", "/route.xml"].contains(url.path):
+            let title: String
+            switch url.path {
+            case "/tomorrow.xml": title = "Tomorrow’s Materials"
+            case "/night.xml": title = "Night Shift"
+            default: title = "The Long Route"
+            }
+            return FixtureResponse(
+                status: 200,
+                contentType: "application/rss+xml",
+                body: "<rss version=\"2.0\"><channel><title>\(title)</title>"
+                    + "<itunes:author xmlns:itunes=\"http://www.itunes.com/dtds/podcast-1.0.dtd\">PodKnot</itunes:author>"
+                    + "<description>Studio podcast preview.</description>"
+                    + "<item><guid>\(url.lastPathComponent)-001</guid><title>First episode</title>"
+                    + "<enclosure url=\"https://fixtures.podknot.example/studio.mp3\"/></item></channel></rss>"
+            )
         case ("fixtures.podknot.example", .directorySearch),
              ("fixtures.podknot.example", .alreadyFollowing):
             return FixtureResponse(
@@ -670,7 +720,9 @@ private final class FixtureURLProtocol: URLProtocol {
                 body: "<rss version=\"2.0\"><channel><title>Atlas Signals</title>"
                     + "<author>PodKnot</author><description>Dispatches from the edge of the map.</description>"
                     + "<item><guid>atlas-001</guid><title>First Coordinates</title>"
-                    + "<enclosure url=\"https://fixtures.podknot.example/atlas-001.mp3\"/></item></channel></rss>"
+                    + "<enclosure url=\"https://fixtures.podknot.example/atlas-001.mp3\"/></item></channel></rss>",
+                effectiveURL: url.path == "/atlas-alias.xml"
+                    ? URL(string: "https://fixtures.podknot.example/atlas.xml") : nil
             )
         case ("fixtures.podknot.example", .downloadFailure)
             where url.pathExtension == "mp3":

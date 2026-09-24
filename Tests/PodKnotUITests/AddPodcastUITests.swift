@@ -73,12 +73,12 @@ final class AddPodcastUITests: PodKnotUITestCase {
         let follow = app.buttons["podcast.follow"]
         XCTAssertTrue(follow.waitForExistence(timeout: 5))
         XCTAssertTrue(follow.isEnabled)
+        let capture = XCTAttachment(screenshot: app.screenshot())
+        capture.name = "Podcast preview"
+        capture.lifetime = .keepAlways
+        add(capture)
         preview.swipeUp()
         XCTAssertTrue(follow.isHittable)
-        let chooseAnother = app.buttons["Choose Another Podcast"]
-        XCTAssertTrue(chooseAnother.waitForExistence(timeout: 5))
-        XCTAssertTrue(chooseAnother.isEnabled)
-        XCTAssertTrue(chooseAnother.isHittable)
     }
 
     @MainActor
@@ -173,7 +173,7 @@ final class AddPodcastUITests: PodKnotUITestCase {
     }
 
     @MainActor
-    func testAlreadyFollowingUsesMessageAndOpenPodcastAction() {
+    func testAlreadyFollowingOpensPodcastDetailWithoutPreview() {
         launch(scenario: "alreadyFollowing")
         tab("Library").tap()
         app.buttons["library.addPodcast"].tap()
@@ -186,18 +186,43 @@ final class AddPodcastUITests: PodKnotUITestCase {
         XCTAssertTrue(result.waitForExistence(timeout: 5))
         result.tap()
 
-        let preview = app.descendants(matching: .any)["podcast.preview"]
-        XCTAssertTrue(preview.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["You’re already following this podcast."].waitForExistence(timeout: 5))
-        let openPodcast = app.buttons["podcast.follow"]
-        XCTAssertTrue(openPodcast.waitForExistence(timeout: 5))
-        XCTAssertEqual(openPodcast.label, "Open Atlas Signals")
-        XCTAssertTrue(openPodcast.isEnabled)
-        preview.swipeUp()
-        XCTAssertTrue(openPodcast.isHittable)
-        let chooseAnother = app.buttons["Choose Another Podcast"]
-        XCTAssertTrue(chooseAnother.waitForExistence(timeout: 5))
-        XCTAssertTrue(chooseAnother.isEnabled)
-        XCTAssertTrue(chooseAnother.isHittable)
+        let detail = app.staticTexts["podcast.detail.title"]
+        XCTAssertTrue(detail.waitForExistence(timeout: 5))
+        XCTAssertEqual(detail.label, "Atlas Signals")
+        XCTAssertFalse(app.descendants(matching: .any)["podcast.preview"].exists)
+    }
+
+    @MainActor
+    func testAlreadyFollowingRSSLinkOpensPodcastDetail() {
+        launch(scenario: "alreadyFollowing")
+        tab("Library").tap()
+        app.buttons["library.addPodcast"].tap()
+        app.buttons["Add by RSS Link"].tap()
+
+        let address = app.textFields["rss.address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 5))
+        address.tap()
+        address.typeText("https://fixtures.podknot.example/atlas.xml")
+        app.buttons["rss.preview"].tap()
+
+        XCTAssertTrue(app.staticTexts["podcast.detail.title"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.descendants(matching: .any)["podcast.preview"].exists)
+    }
+
+    @MainActor
+    func testAlreadyFollowingRedirectedRSSLinkOpensPodcastDetail() {
+        launch(scenario: "alreadyFollowing")
+        tab("Library").tap()
+        app.buttons["library.addPodcast"].tap()
+        app.buttons["Add by RSS Link"].tap()
+
+        let address = app.textFields["rss.address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 5))
+        address.tap()
+        address.typeText("https://fixtures.podknot.example/atlas-alias.xml")
+        app.buttons["rss.preview"].tap()
+
+        XCTAssertTrue(app.staticTexts["podcast.detail.title"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.descendants(matching: .any)["podcast.preview"].exists)
     }
 }

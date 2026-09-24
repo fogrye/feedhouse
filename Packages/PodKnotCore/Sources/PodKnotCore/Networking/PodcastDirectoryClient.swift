@@ -47,6 +47,7 @@ public struct PodcastDirectoryClient: Sendable {
                 return .failure(.decoding)
             }
 
+            let dateFormatter = ISO8601DateFormatter()
             let results = decoded.results.compactMap { result -> DirectoryPodcast? in
                 guard let title = result.collectionName?.nonEmpty,
                       let rawFeedURL = result.feedURL,
@@ -57,8 +58,10 @@ public struct PodcastDirectoryClient: Sendable {
                 return DirectoryPodcast(
                     title: title,
                     author: result.artistName?.nonEmpty,
-                    artworkURL: result.artworkURL600.flatMap(URL.init(string:)) ?? result.artworkURL100.flatMap(URL.init(string:)),
-                    feedURL: feedURL
+                    artworkURL: result.artworkURL600.flatMap(URL.init(string:))
+                        ?? result.artworkURL100.flatMap(URL.init(string:)),
+                    feedURL: feedURL,
+                    latestReleaseDate: result.releaseDate.flatMap(dateFormatter.date(from:))
                 )
             }
             return results.isEmpty ? .noResults : .success(results)
@@ -83,6 +86,7 @@ private struct Response: Decodable {
         let artworkURL600: String?
         let artworkURL100: String?
         let feedURL: String?
+        let releaseDate: String?
 
         enum CodingKeys: String, CodingKey {
             case collectionName
@@ -90,6 +94,7 @@ private struct Response: Decodable {
             case artworkURL600 = "artworkUrl600"
             case artworkURL100 = "artworkUrl100"
             case feedURL = "feedUrl"
+            case releaseDate
         }
     }
 }

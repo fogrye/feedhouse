@@ -11,11 +11,13 @@ struct LibraryView: View {
 
     @Environment(LibraryStore.self) private var libraryStore
     @Environment(PlayerProxy.self) private var player
+    @Environment(StudioDirectory.self) private var studioDirectory
 
     @State private var searchText = ""
     @State private var presentingAddPodcast = false
     @State private var unfollowFailed = false
     @State private var pendingUnfollows: Set<FeedID> = []
+    @State private var selectedStudio: StudioRoute?
     private var podcasts: [StoredPodcast] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return libraryStore.libraryList.podcasts }
@@ -51,6 +53,11 @@ struct LibraryView: View {
                             newEpisodeCount: libraryStore.libraryList.recentUnplayedCountByFeed[podcast.feedID] ?? 0
                         )
                     }
+                    .task(id: podcast.author) {
+                        if let author = podcast.author {
+                            studioDirectory.load(author: author)
+                        }
+                    }
                     .contextMenu {
                         PodcastActionMenu(
                             episodes: libraryStore.snapshot.episodes.filter { $0.id.feedID == podcast.feedID },
@@ -58,6 +65,12 @@ struct LibraryView: View {
                             player: player,
                             isUnfollowing: pendingUnfollows.contains(podcast.feedID),
                             identifierPrefix: "library.podcast",
+                            studioName: studioName(for: podcast),
+                            openStudio: {
+                                if let author = podcast.author {
+                                    selectedStudio = StudioRoute(name: author)
+                                }
+                            },
                             unfollow: { unfollow(podcast) }
                         )
                     }
@@ -113,6 +126,15 @@ struct LibraryView: View {
         .navigationDestination(for: FeedID.self) { feedID in
             PodcastDetailView(feedID: feedID, onPlaybackDockScroll: onPlaybackDockScroll)
         }
+        .navigationDestination(item: $selectedStudio) { studio in
+            StudioView(name: studio.name, onPlaybackDockScroll: onPlaybackDockScroll)
+        }
+    }
+
+    private func studioName(for podcast: StoredPodcast) -> String? {
+        guard let author = podcast.author, !author.isEmpty else { return nil }
+        return studioDirectory.podcasts(for: author, library: libraryStore.snapshot.podcasts).count > 1
+            ? author : nil
     }
 
     private func unfollow(_ podcast: StoredPodcast) {

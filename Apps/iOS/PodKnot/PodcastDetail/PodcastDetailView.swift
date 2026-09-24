@@ -6,6 +6,7 @@ struct PodcastDetailView: View {
     @Environment(LibraryStore.self) private var libraryStore
     @Environment(GPodderSyncService.self) private var sync
     @Environment(PlayerProxy.self) private var player
+    @Environment(StudioDirectory.self) private var studioDirectory
     let feedID: FeedID
     let onPlaybackDockScroll: @MainActor @Sendable (PlaybackDockScrollDirection) -> Void
 
@@ -21,6 +22,7 @@ struct PodcastDetailView: View {
     @State private var isUnfollowing = false
     @State private var titleMinY = CGFloat.infinity
     @State private var toolbarBottomY: CGFloat = 0
+    @State private var showsStudio = false
 
     private var podcast: StoredPodcast? {
         libraryStore.podcast(feedID: feedID)
@@ -124,6 +126,8 @@ struct PodcastDetailView: View {
                                 player: player,
                                 isUnfollowing: isUnfollowing,
                                 identifierPrefix: "podcast",
+                                studioName: studioName(for: podcast),
+                                openStudio: { showsStudio = true },
                                 unfollow: unfollow
                             )
                         } label: {
@@ -131,6 +135,11 @@ struct PodcastDetailView: View {
                         }
                         .accessibilityLabel("More")
                         .accessibilityIdentifier("podcast.more")
+                    }
+                }
+                .navigationDestination(isPresented: $showsStudio) {
+                    if let author = podcast.author {
+                        StudioView(name: author, onPlaybackDockScroll: onPlaybackDockScroll)
                     }
                 }
             } else {
@@ -149,6 +158,11 @@ struct PodcastDetailView: View {
         }
         .task(id: feedID) {
             await sync.syncPodcast(feedID)
+        }
+        .task(id: podcast?.author) {
+            if let author = podcast?.author {
+                studioDirectory.load(author: author)
+            }
         }
     }
 
@@ -178,9 +192,21 @@ struct PodcastDetailView: View {
     private func podcastDetails(_ podcast: StoredPodcast, episodeSummary: String) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             if let author = podcast.author, !author.isEmpty {
-                Text(author)
-                    .font(.body)
-                    .foregroundStyle(.secondary)
+                if studioName(for: podcast) != nil {
+                    NavigationLink {
+                        StudioView(name: author, onPlaybackDockScroll: onPlaybackDockScroll)
+                    } label: {
+                        Text(author)
+                            .font(.body)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("podcast.studio")
+                } else {
+                    Text(author)
+                        .font(.body)
+                        .foregroundStyle(.secondary)
+                }
             }
             Text(podcast.title)
                 .font(.title.weight(.semibold))
@@ -202,6 +228,12 @@ struct PodcastDetailView: View {
                 .accessibilityLabel("Following")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func studioName(for podcast: StoredPodcast) -> String? {
+        guard let author = podcast.author, !author.isEmpty else { return nil }
+        return studioDirectory.podcasts(for: author, library: libraryStore.snapshot.podcasts).count > 1
+            ? author : nil
     }
 
     private func episodeSummary(for episodes: [StoredEpisode]) -> String {
@@ -236,6 +268,8 @@ struct PodcastActionMenu: View {
     let player: PlayerProxy
     let isUnfollowing: Bool
     let identifierPrefix: String
+    let studioName: String?
+    let openStudio: () -> Void
     let unfollow: () -> Void
 
     var body: some View {
@@ -266,6 +300,10 @@ struct PodcastActionMenu: View {
         }
         .accessibilityIdentifier("\(identifierPrefix).queueCatchUp")
         .disabled(catchUp.isEmpty)
+        if studioName != nil {
+            Button("View Studio", systemImage: "building.2", action: openStudio)
+                .accessibilityIdentifier("\(identifierPrefix).viewStudio")
+        }
 
         Divider()
 

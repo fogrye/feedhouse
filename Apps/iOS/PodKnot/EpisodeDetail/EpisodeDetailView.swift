@@ -6,6 +6,7 @@ import UIKit
 struct EpisodeDetailView: View {
     @Environment(LibraryStore.self) private var libraryStore
     @Environment(PlayerProxy.self) private var player
+    @Environment(StudioDirectory.self) private var studioDirectory
 
     let episodeID: EpisodeID
     let onPlaybackDockScroll: @MainActor @Sendable (PlaybackDockScrollDirection) -> Void
@@ -32,18 +33,39 @@ struct EpisodeDetailView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
                         episodeHeader(episode)
+                        let time = primaryTime(for: episode)
+                        let playing = isPlaying(episode)
 
                         Button {
                             primaryAction(for: episode)
                         } label: {
-                            Text(primaryLabel(for: episode))
-                                .font(.body.weight(.semibold))
-                                .foregroundStyle(.white)
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 52)
-                                .background(Color.accentColor, in: Capsule())
-                                .contentShape(Capsule())
+                            HStack(spacing: 12) {
+                                Text(time)
+                                    .font(.title3.weight(.medium))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
+                                Spacer(minLength: 8)
+                                Text(primaryButtonTitle(for: episode))
+                                    .font(.body.weight(.semibold))
+                                    .foregroundStyle(playing ? Color.primary : .white)
+                                    .frame(minWidth: 108)
+                                    .frame(height: 48)
+                                    .padding(.horizontal, 12)
+                                    .background(
+                                        playing ? Color(uiColor: .systemGroupedBackground) : Color.accentColor,
+                                        in: Capsule()
+                                    )
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(16)
+                            .background(
+                                Color(uiColor: .secondarySystemGroupedBackground),
+                                in: RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            )
+                            .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                         }
+                        .accessibilityLabel(primaryLabel(for: episode))
+                        .accessibilityValue(time)
                         .accessibilityIdentifier("episode.play")
                         .buttonStyle(.plain)
                         .padding(.top, 22)
@@ -94,6 +116,11 @@ struct EpisodeDetailView: View {
         } message: {
             Text("Try again.")
         }
+        .task(id: podcast?.author ?? episode?.author) {
+            if let author = podcast?.author ?? episode?.author {
+                studioDirectory.load(author: author)
+            }
+        }
     }
 }
 
@@ -109,35 +136,58 @@ private extension EpisodeDetailView {
     var podcast: StoredPodcast? {
         libraryStore.podcast(feedID: episodeID.feedID)
     }
+    func hasStudio(_ author: String) -> Bool {
+        studioDirectory.podcasts(for: author, library: libraryStore.snapshot.podcasts).count > 1
+    }
 
     func episodeHeader(_ episode: StoredEpisode) -> some View {
         let metadata = metadata(for: episode).joined(separator: " · ")
 
         return VStack(alignment: .leading, spacing: 12) {
-            NavigationLink {
-                PodcastDetailView(
-                    feedID: episode.id.feedID,
-                    onPlaybackDockScroll: onPlaybackDockScroll
-                )
-            } label: {
-                HStack(spacing: 12) {
+            HStack(spacing: 12) {
+                NavigationLink {
+                    PodcastDetailView(
+                        feedID: episode.id.feedID,
+                        onPlaybackDockScroll: onPlaybackDockScroll
+                    )
+                } label: {
                     episodeArtwork(episode)
+                }
+                .buttonStyle(.plain)
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        if let podcastTitle = podcast?.title, !podcastTitle.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    if let podcastTitle = podcast?.title, !podcastTitle.isEmpty {
+                        NavigationLink {
+                            PodcastDetailView(
+                                feedID: episode.id.feedID,
+                                onPlaybackDockScroll: onPlaybackDockScroll
+                            )
+                        } label: {
                             Text(podcastTitle)
                                 .font(.subheadline.weight(.semibold))
                         }
-                        if let author = podcast?.author ?? episode.author, !author.isEmpty {
+                        .buttonStyle(.plain)
+                    }
+                    if let author = podcast?.author ?? episode.author, !author.isEmpty {
+                        if hasStudio(author) {
+                            NavigationLink {
+                                StudioView(name: author, onPlaybackDockScroll: onPlaybackDockScroll)
+                            } label: {
+                                Text(author)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("episode.studio")
+                        } else {
                             Text(author)
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .buttonStyle(.plain)
 
             Text(episode.title)
                 .font(.title3.weight(.bold))
@@ -185,6 +235,10 @@ private extension EpisodeDetailView {
             Color(uiColor: .secondarySystemGroupedBackground),
             in: RoundedRectangle(cornerRadius: 18, style: .continuous)
         )
+        .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .onTapGesture {
+            showsNotes.toggle()
+        }
     }
 
     @ViewBuilder
@@ -236,13 +290,44 @@ private extension EpisodeDetailView {
             .padding(.horizontal, 12)
     }
 
+    func isPlaying(_ episode: StoredEpisode) -> Bool {
+        isCurrent(episode) && player.playback.state == .playing
+    }
+    func hasProgress(_ episode: StoredEpisode) -> Bool {
+        episode.progress > 0
+            || (player.clock.identity?.episodeID == episode.id && player.clock.position > 0)
+    }
+
+    func primaryButtonTitle(for episode: StoredEpisode) -> String {
+        if isPlaying(episode) {
+            "Pause"
+        } else if isPlayed(episode) {
+            "Play again"
+        } else if hasProgress(episode) {
+            "Resume"
+        } else {
+            "Play"
+        }
+    }
+
+    func primaryTime(for episode: StoredEpisode) -> String {
+        let displayedDuration = isCurrent(episode) ? (player.playback.duration ?? episode.duration) : episode.duration
+        guard let duration = displayedDuration, duration.isFinite, duration > 0 else { return "—" }
+        if !isPlaying(episode) && (isPlayed(episode) || !hasProgress(episode)) {
+            return "\(Int(ceil(duration / 60))) min"
+        }
+        let position = player.clock.identity?.episodeID == episode.id
+            ? player.clock.position : episode.progress
+        let remaining = max(0, duration - (position.isFinite ? position : 0))
+        return "\(Int(ceil(remaining / 60))) min left"
+    }
+
     func primaryLabel(for episode: StoredEpisode) -> String {
         if isCurrent(episode), player.playback.state == .playing {
             "Pause Episode"
         } else if isPlayed(episode) {
             "Play Again"
-        } else if episode.progress > 0
-            || (player.clock.identity?.episodeID == episode.id && player.clock.position > 0) {
+        } else if hasProgress(episode) {
             "Resume Episode"
         } else {
             "Play Episode"
@@ -250,6 +335,10 @@ private extension EpisodeDetailView {
     }
 
     func primaryAction(for episode: StoredEpisode) {
+        if isPlaying(episode) {
+            player.togglePlayPause()
+            return
+        }
         if isPlayed(episode) {
             player.playEpisode(episode.id)
             return
@@ -311,6 +400,14 @@ private extension EpisodeDetailView {
             Label("View Podcast", systemImage: "mic")
         }
 
+        if let author = podcast?.author ?? episode.author, hasStudio(author) {
+            NavigationLink {
+                StudioView(name: author, onPlaybackDockScroll: onPlaybackDockScroll)
+            } label: {
+                Label("View Studio", systemImage: "building.2")
+            }
+            .accessibilityIdentifier("episode.viewStudio")
+        }
         if !isCurrent(episode), isQueued {
             Divider()
 

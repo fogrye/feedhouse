@@ -173,7 +173,9 @@ final class CoreIngestionTests: XCTestCase {
     func testDirectoryRequestAndMapping() async throws {
         let route = try await makeSession { _ in
             .response(200, """
-            {"results":[{"collectionName":"Field Atlas","artistName":"Aster","artworkUrl600":"https://example.com/art.jpg","feedUrl":"https://example.com/feed.xml"}]}
+            {"results":[{"collectionName":"Field Atlas","artistName":"Aster",
+            "artworkUrl600":"https://example.com/art.jpg","feedUrl":"https://example.com/feed.xml",
+            "releaseDate":"2026-09-20T06:00:00Z"}]}
             """)
         }
 
@@ -193,7 +195,8 @@ final class CoreIngestionTests: XCTestCase {
             title: "Field Atlas",
             author: "Aster",
             artworkURL: URL(string: "https://example.com/art.jpg"),
-            feedURL: URL(string: "https://example.com/feed.xml")!
+            feedURL: URL(string: "https://example.com/feed.xml")!,
+            latestReleaseDate: ISO8601DateFormatter().date(from: "2026-09-20T06:00:00Z")
         )])
         await StubURLProtocol.remove(token: route.token)
     }
