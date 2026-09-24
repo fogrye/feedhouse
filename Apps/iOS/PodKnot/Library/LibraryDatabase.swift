@@ -1465,11 +1465,7 @@ actor LibraryDatabase {
 
     private static func makeLibraryList(_ snapshot: LibrarySnapshot) -> LibraryListProjection {
         let followedFeeds = Set(snapshot.podcasts.map(\.feedID))
-        let episodes = snapshot.episodes.enumerated().sorted { lhs, rhs in
-            let leftDate = lhs.element.publicationDate ?? .distantPast
-            let rightDate = rhs.element.publicationDate ?? .distantPast
-            return leftDate == rightDate ? lhs.offset < rhs.offset : leftDate > rightDate
-        }
+        let episodes = RecentEpisodeRules.newestFirst(snapshot.episodes)
         var latest: [FeedID: (date: Date, id: EpisodeID)] = [:]
         var recentUnplayedCountByFeed: [FeedID: Int] = [:]
         var reachedPlayedEpisode: Set<FeedID> = []
@@ -1479,7 +1475,7 @@ actor LibraryDatabase {
                 latest[feedID] = (episode.publicationDate ?? .distantPast, episode.id)
             }
             guard !reachedPlayedEpisode.contains(feedID) else { continue }
-            if episode.progress > 0 {
+            if RecentEpisodeRules.isListened(episode) {
                 reachedPlayedEpisode.insert(feedID)
             } else {
                 recentUnplayedCountByFeed[feedID, default: 0] += 1

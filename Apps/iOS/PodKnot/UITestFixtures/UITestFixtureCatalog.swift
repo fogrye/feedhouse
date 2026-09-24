@@ -288,6 +288,13 @@ enum UITestFixtureCatalog {
                     EpisodeID(feedID: feedID, guid: "atlas-002")
                 ])
             }
+            if hasManyEpisodesFixture,
+               ProcessInfo.processInfo.arguments.contains("--podknot-catch-up-older-listened") {
+                try await store.setPlayback(
+                    current: EpisodeID(feedID: feedID, guid: "atlas-005"),
+                    position: 300
+                )
+            }
         case .syncStress:
             if hasSyncStressFixture {
                 for podcast in await makeStressPodcasts() {

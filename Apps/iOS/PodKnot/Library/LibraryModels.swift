@@ -27,6 +27,20 @@ struct StoredEpisode: Equatable, Sendable {
     let chapters: [Chapter]
 }
 
+enum RecentEpisodeRules {
+    static func newestFirst(_ episodes: [StoredEpisode]) -> [(offset: Int, element: StoredEpisode)] {
+        episodes.enumerated().sorted { lhs, rhs in
+            let leftDate = lhs.element.publicationDate ?? .distantPast
+            let rightDate = rhs.element.publicationDate ?? .distantPast
+            return leftDate == rightDate ? lhs.offset < rhs.offset : leftDate > rightDate
+        }
+    }
+
+    static func isListened(_ episode: StoredEpisode) -> Bool {
+        episode.progress > 0
+    }
+}
+
 struct DownloadMetadata: Equatable, Sendable {
     let relativePath: String
     let byteCount: Int64

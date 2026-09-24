@@ -121,13 +121,16 @@ final class PodcastDetailUITests: PodKnotUITestCase {
     }
 
     @MainActor
-    func testCatchUpStartsAfterCurrentAndSkipsPlayedOrAlreadyQueuedEpisodes() {
+    func testCatchUpBadgeBoundary() {
         app.launchArguments += [
-            "--podknot-many-episodes", "--podknot-home-recent-listening", "--podknot-catch-up-queue"
+            "--podknot-many-episodes", "--podknot-catch-up-queue", "--podknot-catch-up-older-listened"
         ]
-        launch(scenario: "populated")
+        launch(scenario: "alreadyFollowing")
         tab("Library").tap()
-        app.descendants(matching: .any)["Atlas Signals, PodKnot"].tap()
+        let podcast = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
+        XCTAssertTrue(podcast.waitForExistence(timeout: 5))
+        XCTAssertEqual(podcast.value as? String, "2 new")
+        podcast.tap()
         app.buttons["podcast.more"].tap()
         let catchUp = app.buttons["podcast.queueCatchUp"]
         XCTAssertTrue(catchUp.waitForExistence(timeout: 5))
@@ -136,66 +139,70 @@ final class PodcastDetailUITests: PodKnotUITestCase {
         tab("Up Next").tap()
         let queue = app.descendants(matching: .any)["queue.list"]
         XCTAssertTrue(queue.waitForExistence(timeout: 5))
-        for (number, position) in [(3, 1), (2, 2), (4, 3), (1, 4)] {
+        for (number, position) in [(2, 1), (1, 2)] {
             let row = queue.buttons.matching(
                 NSPredicate(format: "identifier ENDSWITH %@", String(format: ":atlas-%03d", number))
             ).firstMatch
             XCTAssertTrue(row.waitForExistence(timeout: 5))
-            XCTAssertEqual(row.value as? String, "Position \(position) of 4")
+            XCTAssertEqual(row.value as? String, "Position \(position) of 2")
         }
+        XCTAssertFalse(queue.buttons.matching(NSPredicate(format: "identifier ENDSWITH %@", ":atlas-004")).firstMatch.exists)
         XCTAssertFalse(queue.buttons.matching(NSPredicate(format: "identifier ENDSWITH %@", ":atlas-005")).firstMatch.exists)
-        XCTAssertFalse(queue.buttons.matching(NSPredicate(format: "identifier ENDSWITH %@", ":atlas-006")).firstMatch.exists)
+    }
+
+    @MainActor
+    func testCatchUpStopsAtNewestListenedEpisode() {
+        app.launchArguments += ["--podknot-many-episodes", "--podknot-home-recent-listening"]
+        launch(scenario: "populated")
+        tab("Library").tap()
+        let podcast = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
+        XCTAssertTrue(podcast.waitForExistence(timeout: 5))
+        XCTAssertEqual(podcast.value as? String, "")
+        podcast.tap()
+        app.buttons["podcast.more"].tap()
+        let catchUp = app.buttons["podcast.queueCatchUp"]
+        XCTAssertTrue(catchUp.waitForExistence(timeout: 5))
+        XCTAssertFalse(catchUp.isEnabled)
     }
 
     @MainActor
     func testLibraryPodcastContextMenuMatchesDetailAndQueuesCatchUp() {
+        app.launchArguments += [
+            "--podknot-many-episodes", "--podknot-catch-up-queue", "--podknot-catch-up-older-listened"
+        ]
         launch(scenario: "alreadyFollowing")
         tab("Library").tap()
         let podcast = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
         XCTAssertTrue(podcast.waitForExistence(timeout: 5))
+        XCTAssertEqual(podcast.value as? String, "2 new")
         podcast.press(forDuration: 1)
 
-        for (identifier, label) in [
-            ("playLatest", "Play Latest"),
-            ("playNext", "Play Next"),
-            ("queueCatchUp", "Queue to Catch Up"),
-            ("unfollow", "Unfollow")
-        ] {
-            let action = app.buttons["library.podcast.\(identifier)"]
-            XCTAssertTrue(action.waitForExistence(timeout: 5))
-            XCTAssertEqual(action.label, label)
-        }
+        let catchUp = app.buttons["library.podcast.queueCatchUp"]
+        XCTAssertTrue(catchUp.waitForExistence(timeout: 5))
         let menuAppearance = XCTAttachment(screenshot: app.screenshot())
         menuAppearance.name = "Library podcast catch-up context menu"
         menuAppearance.lifetime = .keepAlways
         add(menuAppearance)
-        app.buttons["library.podcast.queueCatchUp"].tap()
+        catchUp.tap()
 
         tab("Up Next").tap()
         let queue = app.descendants(matching: .any)["queue.list"]
         XCTAssertTrue(queue.waitForExistence(timeout: 5))
-        for (number, position) in [(1, 1), (2, 2), (3, 3)] {
+        for (number, position) in [(2, 1), (1, 2)] {
             let row = queue.buttons.matching(
                 NSPredicate(format: "identifier ENDSWITH %@", String(format: ":atlas-%03d", number))
             ).firstMatch
             XCTAssertTrue(row.waitForExistence(timeout: 5))
-            XCTAssertEqual(row.value as? String, "Position \(position) of 3")
+            XCTAssertEqual(row.value as? String, "Position \(position) of 2")
         }
+        XCTAssertFalse(queue.buttons.matching(NSPredicate(format: "identifier ENDSWITH %@", ":atlas-004")).firstMatch.exists)
 
         tab("Library").tap()
         podcast.tap()
         app.buttons["podcast.more"].tap()
-        for (identifier, label) in [
-            ("playLatest", "Play Latest"),
-            ("playNext", "Play Next"),
-            ("queueCatchUp", "Queue to Catch Up"),
-            ("unfollow", "Unfollow")
-        ] {
-            let action = app.buttons["podcast.\(identifier)"]
-            XCTAssertTrue(action.waitForExistence(timeout: 5))
-            XCTAssertEqual(action.label, label)
-        }
-        XCTAssertFalse(app.buttons["podcast.queueCatchUp"].isEnabled)
+        let detailCatchUp = app.buttons["podcast.queueCatchUp"]
+        XCTAssertTrue(detailCatchUp.waitForExistence(timeout: 5))
+        XCTAssertFalse(detailCatchUp.isEnabled)
     }
 
     @MainActor

@@ -314,29 +314,16 @@ struct PodcastActionMenu: View {
     }
 
     private var catchUpEpisodeIDs: [EpisodeID] {
-        let ordered = episodes.sorted {
-            ($0.publicationDate ?? .distantPast, $0.id.guid)
-                < ($1.publicationDate ?? .distantPast, $1.id.guid)
-        }
-        guard !ordered.isEmpty else { return [] }
+        let recent = RecentEpisodeRules.newestFirst(episodes)
+            .prefix { !RecentEpisodeRules.isListened($0.element) }
+        guard !recent.isEmpty else { return [] }
 
-        var lastListenedIndex: Int?
-        var lastListenedAt = Date.distantPast
-        for (index, episode) in ordered.enumerated() {
-            if let date = episode.lastListenedAt, date >= lastListenedAt {
-                lastListenedAt = date
-                lastListenedIndex = index
-            }
-        }
-        let start = lastListenedIndex
-            ?? ordered.firstIndex(where: { $0.id == current })
-            ?? ordered.lastIndex(where: { $0.progress > 0 })
-            ?? 0
         let queued = Set(player.queue.map(\.episodeID))
-        return ordered[start...].compactMap { episode in
-            guard episode.id != current, !queued.contains(episode.id),
-                  !ProgressRules.isComplete(position: episode.progress, duration: episode.duration)
-            else { return nil }
+        return recent.sorted { lhs, rhs in
+            (lhs.element.publicationDate ?? .distantPast, lhs.element.id.guid)
+                < (rhs.element.publicationDate ?? .distantPast, rhs.element.id.guid)
+        }.compactMap { _, episode in
+            guard episode.id != current, !queued.contains(episode.id) else { return nil }
             return episode.id
         }
     }
