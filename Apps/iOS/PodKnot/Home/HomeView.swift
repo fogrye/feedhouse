@@ -199,10 +199,11 @@ struct HomeView: View {
                 EpisodeRow(
                     title: episode.title,
                     subtitle: presentation.subtitle,
-                    artworkURL: episode.artworkURL,
+                    artworkURL: episode.artworkURL ?? libraryStore.podcast(feedID: episode.id.feedID)?.artworkURL,
                     state: presentation.state,
                     showsAction: false
                 )
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("\(identifier).\(episode.id.feedID.rawValue):\(episode.id.guid)")
@@ -218,12 +219,16 @@ struct HomeView: View {
                     player.playEpisode(episode.id)
                 }
             } label: {
-                Image(systemName: presentation.state.actionSymbol)
-                    .font(.system(size: 21, weight: .medium))
-                    .foregroundStyle(presentation.state.actionColor)
-                    .frame(width: 52, height: 52)
+                VStack(spacing: 3) {
+                    Image(systemName: presentation.state.actionSymbol)
+                        .font(.system(size: 21, weight: .medium))
+                    if let caption = presentation.state.actionCaption {
+                        Text(caption).font(.system(size: 10))
+                    }
+                }
+                .foregroundStyle(presentation.state.actionColor)
+                .frame(width: 52, height: 52)
             }
-            .padding(.trailing, 32)
             .accessibilityLabel(
                 "\(presentation.state == .queued ? "Play Now" : presentation.state.actionLabel) \(episode.title)"
             )
