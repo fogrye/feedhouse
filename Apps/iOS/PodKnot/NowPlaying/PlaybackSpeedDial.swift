@@ -1,12 +1,17 @@
 import SwiftUI
 import UIKit
 
+struct PlaybackSpeedOption: Hashable {
+    let preset: Double
+    let displayed: Double
+}
+
 enum PlaybackSpeedRates {
     static let presets: [Double] = [0.5, 1, 1.25, 1.5, 2]
     static let range = 0.5 ... 3.0
     static let stepHeight: CGFloat = 44
     static let spinMultipliers: [CGFloat] = [1, 2.5, 4]
-    static let downwardMultiplier: CGFloat = 1.5
+    static let downwardMultiplier: CGFloat = 1.3
     static let spinLabels = ["Slow", "Medium", "Fast"]
 
     static func spinStage(for displacement: CGFloat) -> Int {
@@ -18,14 +23,15 @@ enum PlaybackSpeedRates {
         .precision(.fractionLength(0 ... 2))
         .locale(Locale(identifier: "en_US_POSIX"))
 
-    static func options(custom: Double) -> [Double] {
-        guard range.contains(custom) else { return presets }
-        var result = presets
-        let closest = result.indices.min { left, right in
-            abs(result[left] - custom) < abs(result[right] - custom)
-        }!
-        result[closest] = custom
-        return result.sorted()
+    static func options(custom: Double) -> [PlaybackSpeedOption] {
+        let replacedIndex = range.contains(custom)
+            ? presets.indices.min { left, right in
+                abs(presets[left] - custom) < abs(presets[right] - custom)
+            }
+            : nil
+        return presets.enumerated().map { index, preset in
+            PlaybackSpeedOption(preset: preset, displayed: index == replacedIndex ? custom : preset)
+        }
     }
 
     static func adjusted(from start: Double, translation: CGFloat) -> Double {
@@ -87,6 +93,7 @@ struct PlaybackSpeedDial: View {
     let origin: Double
     let offset: CGFloat
     let onSelect: (Double) -> Void
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var formed = false
     private let dialHeight: CGFloat = 201
     private let selectedY: CGFloat = 55
@@ -94,28 +101,33 @@ struct PlaybackSpeedDial: View {
     var body: some View {
         let shell = LiquidSpeedDialShape(progress: formed ? 1 : 0)
         ZStack {
-            shell
-                .fill(.ultraThinMaterial)
-                .overlay {
-                    shell
-                        .fill(Color(red: 0.92, green: 0.96, blue: 1).opacity(0.75))
+            Group {
+                if reduceTransparency {
+                    shell.fill(Color(uiColor: .systemBackground))
+                } else {
+                    Color.clear.glassEffect(.regular, in: shell)
                 }
-                .overlay {
-                    shell.stroke(.white.opacity(0.9), lineWidth: 2)
-                }
-                .frame(width: 104, height: dialHeight)
+            }
+            .frame(width: 104, height: dialHeight)
 
-            RoundedRectangle(cornerRadius: 18)
-                .strokeBorder(.white, lineWidth: 2)
-                .background {
-                    RoundedRectangle(cornerRadius: 18)
-                        .fill(Color(red: 0.89, green: 0.98, blue: 0.99).opacity(0.82))
+            Group {
+                if reduceTransparency {
+                    RoundedRectangle(cornerRadius: 16)
+                        .fill(Color(red: 0.89, green: 0.98, blue: 0.99))
+                } else {
+                    Color.clear
+                        .frame(width: 68, height: 44)
+                        .glassEffect(
+                            .regular.tint(Color(red: 0.55, green: 0.88, blue: 0.9)),
+                            in: .rect(cornerRadius: 16)
+                        )
                 }
-                .frame(width: 76, height: 50)
-                .offset(y: selectedY)
-                .allowsHitTesting(false)
-                .opacity(formed ? 1 : 0)
-                .animation(.easeOut(duration: 0.14).delay(0.16), value: formed)
+            }
+            .frame(width: 68, height: 44)
+            .offset(y: selectedY)
+            .allowsHitTesting(false)
+            .opacity(formed ? 1 : 0)
+            .animation(.easeOut(duration: 0.14).delay(0.16), value: formed)
             ZStack {
                 let selectedStep = Int((offset / PlaybackSpeedRates.stepHeight).rounded())
                 let allowed = PlaybackSpeedRates.steps(from: origin)
@@ -131,10 +143,7 @@ struct PlaybackSpeedDial: View {
                     let distance = abs(position) / PlaybackSpeedRates.stepHeight
                     Text(PlaybackSpeedRates.text(value))
                         .font(.system(size: 20, weight: .regular, design: .rounded))
-                        .foregroundStyle(
-                            Color(red: 0.18, green: 0.42, blue: 0.44)
-                                .opacity(max(0.2, 1 - distance * 0.18))
-                        )
+                        .foregroundStyle(Color.primary.opacity(max(0.35, 1 - distance * 0.18)))
                         .blur(radius: max(0, distance - 2) * 1.5)
                         .offset(x: min(distance * distance * 1.3, 24), y: selectedY + position)
                         .accessibilityHidden(true)
@@ -323,11 +332,11 @@ struct PlaybackSpeedButton: UIViewRepresentable {
             let rate = parent.player.playback.rate
             return UIMenu(children: PlaybackSpeedRates.options(custom: parent.customRate).map { option in
                 UIAction(
-                    title: PlaybackSpeedRates.text(option),
-                    state: option == rate ? .on : .off
-                ) { [weak self, player = parent.player, isCustom = option == parent.customRate] _ in
-                    if !isCustom { self?.parent.customRate = 0 }
-                    player.setRate(option)
+                    title: PlaybackSpeedRates.text(option.displayed),
+                    state: option.displayed == rate ? .on : .off
+                ) { [weak self, player = parent.player] _ in
+                    self?.parent.customRate = 0
+                    player.setRate(option.preset)
                 }
             })
         }

@@ -18,8 +18,8 @@ struct SettingsView: View {
         Form {
             Section("Playback") {
                 Picker("Default Playback Speed", selection: rate) {
-                    ForEach(PlaybackSpeedRates.options(custom: customRate), id: \.self) { value in
-                        Text(rateLabel(value)).tag(value)
+                    ForEach(PlaybackSpeedRates.options(custom: customRate), id: \.self) { option in
+                        Text(rateLabel(option.displayed)).tag(option.displayed)
                     }
                 }
                 .accessibilityIdentifier("settings.rate")
@@ -101,8 +101,10 @@ struct SettingsView: View {
         Binding(
             get: { player.playback.rate },
             set: { value in
-                if value != customRate { customRate = 0 }
-                player.setRate(value)
+                let preset = PlaybackSpeedRates.options(custom: customRate)
+                    .first { $0.displayed == value }?.preset ?? value
+                customRate = 0
+                player.setRate(preset)
             }
         )
     }

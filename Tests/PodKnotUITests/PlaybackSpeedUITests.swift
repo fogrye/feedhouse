@@ -29,12 +29,26 @@ final class PlaybackSpeedUITests: PodKnotUITestCase {
         XCTAssertTrue(hint.exists)
         XCTAssertFalse(app.menuItems["1×"].exists)
         XCTAssertTrue(app.menuItems["1.25×"].exists)
-        app.menuItems["1.25×"].tap()
+        app.menuItems["0.8×"].tap()
         XCTAssertTrue(hint.waitForNonExistence(timeout: 5))
-        XCTAssertEqual(speed.value as? String, "1.25×")
+        XCTAssertEqual(speed.value as? String, "1×")
         speed.tap()
         XCTAssertFalse(app.menuItems["0.8×"].exists)
         XCTAssertTrue(app.menuItems["1×"].waitForExistence(timeout: 5))
+        app.menuItems["1.25×"].tap()
+        XCTAssertEqual(speed.value as? String, "1.25×")
+
+        center.press(forDuration: 0.6, thenDragTo: center.withOffset(CGVector(dx: 0, dy: -88)))
+        XCTAssertEqual(speed.value as? String, "1.05×")
+        app.buttons["player.grabber"].tap()
+        tab("Settings").tap()
+        let setting = app.descendants(matching: .any)["settings.rate"]
+        XCTAssertTrue(setting.waitForExistence(timeout: 5))
+        setting.tap()
+        let custom = app.buttons["1.05×"]
+        XCTAssertTrue(custom.waitForExistence(timeout: 5))
+        custom.tap()
+        XCTAssertTrue(setting.label.contains("1×"))
     }
 
     @MainActor

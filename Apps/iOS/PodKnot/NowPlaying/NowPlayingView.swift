@@ -509,9 +509,14 @@ private extension NowPlayingView {
         .opacity(sleepMenuFormed ? 1 : 0)
         .animation(.easeOut(duration: 0.14).delay(0.16), value: sleepMenuFormed)
         .background {
-            shell.fill(.regularMaterial)
-                .overlay { shell.stroke(.white.opacity(0.75), lineWidth: 1) }
-                .scaleEffect(x: -1)
+            if reduceTransparency {
+                shell.fill(Color(uiColor: .systemBackground))
+                    .scaleEffect(x: -1)
+            } else {
+                Color.clear
+                    .glassEffect(.regular, in: shell)
+                    .scaleEffect(x: -1)
+            }
         }
         .mask { shell.scaleEffect(x: -1) }
         .onAppear {
