@@ -2,83 +2,120 @@ import XCTest
 
 final class AddPodcastUITests: PodKnotUITestCase {
     @MainActor
-    func testEntryExplainsBothAddMethods() {
+    func testFindPodcastsInvitesNameOrRSSSearch() {
         launch(scenario: "directorySearch")
         tab("Library").tap()
         app.buttons["library.addPodcast"].tap()
 
-        XCTAssertTrue(app.navigationBars["Add Podcast"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["Cancel"].isHittable)
-
-        XCTAssertTrue(app.staticTexts["Find a podcast by name"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Search the podcast directory, then preview a show before following it."].exists)
-
-        let search = app.searchFields["Podcast name"]
-        XCTAssertTrue(search.waitForExistence(timeout: 5))
-        XCTAssertTrue(search.isHittable)
-
-        let addByRSS = app.buttons["Add by RSS Link"]
-        XCTAssertTrue(addByRSS.waitForExistence(timeout: 5))
-        addByRSS.tap()
-
-        XCTAssertTrue(app.staticTexts["RSS FEED URL"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Paste a podcast’s RSS feed link. Preview it before following it."].exists)
-        XCTAssertTrue(app.textFields["rss.address"].exists)
-        XCTAssertTrue(app.buttons["Paste Link"].exists)
-        XCTAssertTrue(app.staticTexts["Use the RSS feed link, not a website or an Apple Podcasts page."].exists)
-        XCTAssertTrue(app.staticTexts["Where do I find the link?"].exists)
-        XCTAssertTrue(app.staticTexts["Your podcast host lists the feed link in your show settings."].exists)
-        XCTAssertTrue(app.buttons["Search by Name"].isHittable)
+        XCTAssertTrue(app.navigationBars["Find Podcasts"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["What do you want to listen to?"].exists)
+        XCTAssertTrue(app.staticTexts["Find a favorite show, or bring a podcast with its RSS feed link."].exists)
+        XCTAssertTrue(app.staticTexts["Search by name. RSS links work too."].exists)
+        XCTAssertTrue(app.searchFields["Podcast name or feed link"].isHittable)
+        let capture = XCTAttachment(screenshot: app.screenshot())
+        capture.name = "Find Podcasts first visit"
+        capture.lifetime = .keepAlways
+        add(capture)
+        app.navigationBars["Find Podcasts"].buttons["Library"].tap()
+        XCTAssertTrue(app.navigationBars["Library"].waitForExistence(timeout: 5))
     }
 
     @MainActor
-    func testRSSPreviewStartsDisabledUntilAnAddressIsEntered() {
-        launch(scenario: "rssFailure")
-        tab("Library").tap()
-        app.buttons["library.addPodcast"].tap()
-        app.buttons["Add by RSS Link"].tap()
-
-        let preview = app.buttons["rss.preview"]
-        XCTAssertTrue(preview.waitForExistence(timeout: 5))
-        XCTAssertEqual(preview.label, "Preview RSS podcast")
-        XCTAssertFalse(preview.isEnabled)
-    }
-
-    @MainActor
-    func testDirectorySearchShowsResultCountAndPreviewDetails() {
+    func testDirectorySearchShowsEpisodesAndWebsiteWithoutFeedSource() {
         launch(scenario: "directorySearch")
         tab("Library").tap()
         app.buttons["library.addPodcast"].tap()
-
-        let search = app.searchFields["Podcast name"]
+        let search = app.searchFields["Podcast name or feed link"]
         XCTAssertTrue(search.waitForExistence(timeout: 5))
         search.tap()
         search.typeText("Atlas\n")
 
-        XCTAssertTrue(app.staticTexts["Results (1)"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Podcasts"].waitForExistence(timeout: 5))
         let result = app.buttons["directory.result.atlas"]
         XCTAssertTrue(result.waitForExistence(timeout: 5))
         XCTAssertEqual(result.label, "Atlas Signals, PodKnot")
+        let resultsCapture = XCTAttachment(screenshot: app.screenshot())
+        resultsCapture.name = "Find Podcasts results"
+        resultsCapture.lifetime = .keepAlways
+        add(resultsCapture)
         result.tap()
 
-        let preview = app.descendants(matching: .any)["podcast.preview"]
-        XCTAssertTrue(preview.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Atlas Signals"].exists)
-        XCTAssertTrue(app.staticTexts["PodKnot"].exists)
-        XCTAssertTrue(app.staticTexts["About"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["podcast.preview"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["podcast.detail.title"].label, "Atlas Signals")
         XCTAssertTrue(app.staticTexts["Dispatches from the edge of the map."].exists)
-        XCTAssertTrue(app.staticTexts["Feed Source"].exists)
-        XCTAssertTrue(app.staticTexts["https://fixtures.podknot.example/atlas.xml"].exists)
-        XCTAssertTrue(app.staticTexts["1 Episode"].exists)
+        XCTAssertEqual(app.staticTexts["podcast.detail.categories"].label, "Technology · Arts")
+        XCTAssertTrue(app.staticTexts["1 episode"].exists)
+        XCTAssertTrue(app.staticTexts["Episodes"].exists)
+        XCTAssertTrue(app.staticTexts["First Coordinates"].exists)
+        XCTAssertFalse(app.staticTexts["Feed Source"].exists)
+        XCTAssertFalse(app.links["podcast.preview.feedURL"].exists)
+        XCTAssertTrue(app.buttons["podcast.detail.website"].isHittable)
+        XCTAssertTrue(app.buttons["podcast.follow"].isEnabled)
+        let previewCapture = XCTAttachment(screenshot: app.screenshot())
+        previewCapture.name = "Unfollowed podcast with episodes"
+        previewCapture.lifetime = .keepAlways
+        add(previewCapture)
+        let episode = app.descendants(matching: .any)["podcast.preview.episode"]
+        XCTAssertTrue(episode.isHittable)
+        episode.tap()
+        XCTAssertEqual(app.staticTexts["episode.detail.title"].label, "First Coordinates")
+        XCTAssertTrue(app.staticTexts["Episode notes about finding our bearings."].exists)
+        XCTAssertTrue(app.staticTexts["ABOUT THIS EPISODE"].exists)
+        XCTAssertTrue(app.buttons["Show more"].exists)
+        XCTAssertTrue(app.staticTexts["episode.noChapters"].exists)
+        XCTAssertFalse(app.buttons["episode.play"].exists)
+        let episodeCapture = XCTAttachment(screenshot: app.screenshot())
+        episodeCapture.name = "Unfollowed episode information"
+        episodeCapture.lifetime = .keepAlways
+        add(episodeCapture)
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.buttons["podcast.follow"].waitForExistence(timeout: 5))
+
+        XCTAssertFalse(app.buttons["podcast.preview.more"].exists)
+        XCTAssertFalse(app.staticTexts["About This Podcast"].exists)
+        app.navigationBars.buttons["Find Podcasts"].tap()
+        XCTAssertTrue(app.staticTexts["Podcasts"].waitForExistence(timeout: 5))
+        XCTAssertEqual(search.value as? String, "Atlas")
+    }
+
+    @MainActor
+    func testFollowingPreviewOpensDetailAndBackRetainsQuery() {
+        launch(scenario: "directorySearch")
+        tab("Library").tap()
+        app.buttons["library.addPodcast"].tap()
+        let search = app.searchFields["Podcast name or feed link"]
+        search.tap()
+        search.typeText("Atlas\n")
+        let result = app.buttons["directory.result.atlas"]
+        XCTAssertTrue(result.waitForExistence(timeout: 5))
+        result.tap()
         let follow = app.buttons["podcast.follow"]
         XCTAssertTrue(follow.waitForExistence(timeout: 5))
-        XCTAssertTrue(follow.isEnabled)
-        let capture = XCTAttachment(screenshot: app.screenshot())
-        capture.name = "Podcast preview"
-        capture.lifetime = .keepAlways
-        add(capture)
-        preview.swipeUp()
-        XCTAssertTrue(follow.isHittable)
+        follow.tap()
+        XCTAssertTrue(app.staticTexts["podcast.detail.following"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.descendants(matching: .any)["podcast.preview"].exists)
+        app.navigationBars.buttons["Find Podcasts"].tap()
+        XCTAssertTrue(app.staticTexts["Podcasts"].waitForExistence(timeout: 5))
+        XCTAssertEqual(search.value as? String, "Atlas")
+    }
+
+    @MainActor
+    func testRSSSearchShowsResultBeforeOpeningPreview() {
+        launch(scenario: "directorySearch")
+        tab("Library").tap()
+        app.buttons["library.addPodcast"].tap()
+        let search = app.searchFields["Podcast name or feed link"]
+        search.tap()
+        search.typeText("https://fixtures.podknot.example/atlas.xml\n")
+        XCTAssertTrue(app.staticTexts["Podcast from RSS feed"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.descendants(matching: .any)["podcast.preview"].exists)
+        let result = app.buttons["rss.result"]
+        XCTAssertTrue(result.waitForExistence(timeout: 5))
+        result.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["podcast.preview"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Episodes"].exists)
+        app.navigationBars.buttons["Find Podcasts"].tap()
+        XCTAssertEqual(search.value as? String, "https://fixtures.podknot.example/atlas.xml")
     }
 
     @MainActor
@@ -86,18 +123,12 @@ final class AddPodcastUITests: PodKnotUITestCase {
         launch(scenario: "searchNoResults")
         tab("Library").tap()
         app.buttons["library.addPodcast"].tap()
-
-        let search = app.searchFields["Podcast name"]
-        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        let search = app.searchFields["Podcast name or feed link"]
         search.tap()
         search.typeText("Nothing\n")
-
         XCTAssertTrue(app.staticTexts["No Podcasts Found"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Try a different search."].exists)
-        let changeSearch = app.buttons["Change Search"]
-        XCTAssertTrue(changeSearch.isHittable)
-        changeSearch.tap()
-        XCTAssertTrue(app.staticTexts["Find a podcast by name"].waitForExistence(timeout: 5))
+        app.buttons["Change Search"].tap()
+        XCTAssertTrue(app.staticTexts["What do you want to listen to?"].waitForExistence(timeout: 5))
     }
 
     @MainActor
@@ -105,124 +136,68 @@ final class AddPodcastUITests: PodKnotUITestCase {
         launch(scenario: "directoryFailure")
         tab("Library").tap()
         app.buttons["library.addPodcast"].tap()
-
-        let search = app.searchFields["Podcast name"]
-        XCTAssertTrue(search.waitForExistence(timeout: 5))
-        let query = "Unavailable"
+        let search = app.searchFields["Podcast name or feed link"]
         search.tap()
-        search.typeText("\(query)\n")
-
+        search.typeText("Unavailable\n")
         let failure = app.staticTexts["The directory returned HTTP 503. Try again shortly."]
         XCTAssertTrue(failure.waitForExistence(timeout: 5))
-        XCTAssertEqual(search.value as? String, query)
-
-        let retry = app.buttons["Try Again"]
-        XCTAssertTrue(retry.waitForExistence(timeout: 5))
-        retry.tap()
+        XCTAssertEqual(search.value as? String, "Unavailable")
+        app.buttons["Try Again"].tap()
         XCTAssertTrue(failure.waitForExistence(timeout: 5))
-        XCTAssertEqual(search.value as? String, query)
+        XCTAssertEqual(search.value as? String, "Unavailable")
     }
 
     @MainActor
-    func testInvalidRSSAddressRemainsVisibleWithItsValidationMessage() {
+    func testRSSConnectionFailurePreservesEnteredLinkAcrossRetry() {
         launch(scenario: "rssFailure")
         tab("Library").tap()
         app.buttons["library.addPodcast"].tap()
-        app.buttons["Add by RSS Link"].tap()
-
-        let address = app.textFields["rss.address"]
-        XCTAssertTrue(address.waitForExistence(timeout: 5))
-        let invalidAddress = "not a feed"
-        address.tap()
-        address.typeText(invalidAddress)
-
-        let preview = app.buttons["rss.preview"]
-        XCTAssertTrue(preview.waitForExistence(timeout: 5))
-        XCTAssertTrue(preview.isEnabled)
-        preview.tap()
-
-        let validation = app.staticTexts["Enter a valid HTTP or HTTPS RSS address."]
-        XCTAssertTrue(validation.waitForExistence(timeout: 5))
-        XCTAssertFalse(preview.isEnabled)
-        XCTAssertEqual(address.value as? String, invalidAddress)
-    }
-
-    @MainActor
-    func testRSSConnectionFailurePreservesEnteredAddressAcrossRetry() {
-        launch(scenario: "rssFailure")
-        tab("Library").tap()
-        app.buttons["library.addPodcast"].tap()
-        app.buttons["Add by RSS Link"].tap()
-
-        let address = app.textFields["rss.address"]
-        XCTAssertTrue(address.waitForExistence(timeout: 5))
-        let enteredAddress = "https://fixtures.podknot.example/unavailable.xml"
-        address.tap()
-        address.typeText(enteredAddress)
-        app.buttons["rss.preview"].tap()
-
+        let search = app.searchFields["Podcast name or feed link"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        let link = "https://fixtures.podknot.example/unavailable.xml"
+        search.tap()
+        search.typeText("\(link)\n")
         let failure = app.staticTexts["The feed returned HTTP 503. Check the address and try again."]
         XCTAssertTrue(failure.waitForExistence(timeout: 5))
-        XCTAssertEqual(address.value as? String, enteredAddress)
-
-        let retry = app.buttons["Try Again"]
-        XCTAssertTrue(retry.waitForExistence(timeout: 5))
-        retry.tap()
+        XCTAssertEqual(search.value as? String, link)
+        app.buttons["Try Again"].tap()
         XCTAssertTrue(failure.waitForExistence(timeout: 5))
-        XCTAssertEqual(address.value as? String, enteredAddress)
+        XCTAssertEqual(search.value as? String, link)
     }
 
     @MainActor
-    func testAlreadyFollowingOpensPodcastDetailWithoutPreview() {
+    func testAlreadyFollowingDirectoryResultOpensDetail() {
         launch(scenario: "alreadyFollowing")
         tab("Library").tap()
         app.buttons["library.addPodcast"].tap()
-
-        let search = app.searchFields["Podcast name"]
-        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        let search = app.searchFields["Podcast name or feed link"]
         search.tap()
         search.typeText("Atlas\n")
         let result = app.buttons["directory.result.atlas"]
         XCTAssertTrue(result.waitForExistence(timeout: 5))
         result.tap()
-
-        let detail = app.staticTexts["podcast.detail.title"]
-        XCTAssertTrue(detail.waitForExistence(timeout: 5))
-        XCTAssertEqual(detail.label, "Atlas Signals")
+        XCTAssertTrue(app.staticTexts["podcast.detail.following"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.descendants(matching: .any)["podcast.preview"].exists)
+        app.navigationBars.buttons["Find Podcasts"].tap()
+        XCTAssertEqual(search.value as? String, "Atlas")
     }
 
     @MainActor
-    func testAlreadyFollowingRSSLinkOpensPodcastDetail() {
+    func testAlreadyFollowingRSSAliasShowsResultThenOpensDetail() {
         launch(scenario: "alreadyFollowing")
         tab("Library").tap()
         app.buttons["library.addPodcast"].tap()
-        app.buttons["Add by RSS Link"].tap()
-
-        let address = app.textFields["rss.address"]
-        XCTAssertTrue(address.waitForExistence(timeout: 5))
-        address.tap()
-        address.typeText("https://fixtures.podknot.example/atlas.xml")
-        app.buttons["rss.preview"].tap()
-
-        XCTAssertTrue(app.staticTexts["podcast.detail.title"].waitForExistence(timeout: 5))
+        let search = app.searchFields["Podcast name or feed link"]
+        search.tap()
+        let link = "https://fixtures.podknot.example/atlas-alias.xml"
+        search.typeText("\(link)\n")
+        let result = app.buttons["rss.result"]
+        XCTAssertTrue(result.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["podcast.detail.title"].exists)
+        result.tap()
+        XCTAssertTrue(app.staticTexts["podcast.detail.following"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.descendants(matching: .any)["podcast.preview"].exists)
-    }
-
-    @MainActor
-    func testAlreadyFollowingRedirectedRSSLinkOpensPodcastDetail() {
-        launch(scenario: "alreadyFollowing")
-        tab("Library").tap()
-        app.buttons["library.addPodcast"].tap()
-        app.buttons["Add by RSS Link"].tap()
-
-        let address = app.textFields["rss.address"]
-        XCTAssertTrue(address.waitForExistence(timeout: 5))
-        address.tap()
-        address.typeText("https://fixtures.podknot.example/atlas-alias.xml")
-        app.buttons["rss.preview"].tap()
-
-        XCTAssertTrue(app.staticTexts["podcast.detail.title"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.descendants(matching: .any)["podcast.preview"].exists)
+        app.navigationBars.buttons["Find Podcasts"].tap()
+        XCTAssertEqual(search.value as? String, link)
     }
 }

@@ -56,6 +56,23 @@ final class EpisodeDetailUITests: PodKnotUITestCase {
     }
 
     @MainActor
+    func testEpisodeInfoDecodesEscapedEntitiesInsideWrappingParagraph() {
+        app.launchArguments.append("--podknot-episode-wrapped-entities")
+        launch(scenario: "populated")
+        openEpisode(named: "First Coordinates")
+
+        let notes = app.staticTexts["episode.notes"]
+        scrollToHittable(notes)
+        XCTAssertTrue(notes.label.contains("Stories about our lives and yours."))
+        XCTAssertFalse(notes.label.contains("&nbsp;"))
+        XCTAssertTrue(app.links["field notes"].exists)
+        let capture = XCTAttachment(screenshot: app.screenshot())
+        capture.name = "Episode info decodes wrapped HTML entities"
+        capture.lifetime = .keepAlways
+        add(capture)
+    }
+
+    @MainActor
     func testEpisodePlaybackCardShowsRemainingTimeAndPauseState() {
         launch(scenario: "playerPaused")
         openEpisode(named: "First Coordinates")

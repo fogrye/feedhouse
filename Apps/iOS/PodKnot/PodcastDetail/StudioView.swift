@@ -238,9 +238,11 @@ private struct StudioPodcastPreviewView: View {
             if let preview = outcome {
                 switch preview {
                 case .success(let podcast):
-                    PodcastPreviewView(podcast: podcast) { feedID in
-                        destination = FeedRoute(id: feedID)
-                    }
+                    PodcastDetailView(
+                        podcast: podcast,
+                        onFollow: { feedID in destination = FeedRoute(id: feedID) },
+                        onPlaybackDockScroll: onPlaybackDockScroll
+                    )
                 case .failure:
                     ContentUnavailableView {
                         Label("Couldn’t Load Podcast", systemImage: "wifi.exclamationmark")

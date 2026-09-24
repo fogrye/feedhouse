@@ -35,13 +35,17 @@ struct HomeView: View {
             .map { $0 }
     }
 
-    private struct ReleaseRoute: Hashable, Identifiable {
-        let id: EpisodeID
+    private enum ReleaseRoute: Hashable, Identifiable {
+        case episode(EpisodeID)
+        case podcast(FeedID)
+
+        var id: Self { self }
     }
 
     private struct Release: Identifiable {
         let podcast: StoredPodcast
         let episode: StoredEpisode
+        var count: Int
         var id: EpisodeID { episode.id }
     }
 
@@ -49,18 +53,19 @@ struct HomeView: View {
         let podcastsByFeed = Dictionary(
             uniqueKeysWithValues: libraryStore.snapshot.podcasts.map { ($0.feedID, $0) }
         )
-        let episodes = followedEpisodes
-            .filter { $0.progress <= 0 && $0.id != libraryStore.snapshot.current }
-            .sorted {
-                ($0.publicationDate ?? .distantPast, $0.id.guid)
-                    > ($1.publicationDate ?? .distantPast, $1.id.guid)
+        var indicesByFeed = [FeedID: Int]()
+        var releases = [Release]()
+        for episode in RecentEpisodeRules.newEpisodes(
+            followedEpisodes, excluding: libraryStore.snapshot.current
+        ) {
+            if let index = indicesByFeed[episode.id.feedID] {
+                releases[index].count += 1
+            } else if let podcast = podcastsByFeed[episode.id.feedID] {
+                indicesByFeed[episode.id.feedID] = releases.count
+                releases.append(Release(podcast: podcast, episode: episode, count: 1))
             }
-        var seenFeeds: Set<FeedID> = []
-        return episodes.compactMap { episode in
-            guard seenFeeds.insert(episode.id.feedID).inserted,
-                  let podcast = podcastsByFeed[episode.id.feedID] else { return nil }
-            return Release(podcast: podcast, episode: episode)
         }
+        return releases
     }
 
     var body: some View {
@@ -104,7 +109,7 @@ struct HomeView: View {
                             ScrollView(.horizontal) {
                                 LazyHStack(spacing: 12) {
                                     ForEach(releases) { release in
-                                        releaseCard(podcast: release.podcast, episode: release.episode)
+                                        releaseCard(release)
                                     }
                                 }
                                 .padding(.horizontal, 20)
@@ -121,7 +126,16 @@ struct HomeView: View {
         .navigationTitle("Home")
         .navigationBarTitleDisplayMode(.large)
         .navigationDestination(item: $selectedRelease) { route in
-            EpisodeDetailView(episodeID: route.id, onPlaybackDockScroll: onPlaybackDockScroll)
+            switch route {
+            case .episode(let id):
+                EpisodeDetailView(episodeID: id, onPlaybackDockScroll: onPlaybackDockScroll)
+            case .podcast(let id):
+                PodcastDetailView(
+                    feedID: id,
+                    scrollToLatestEpisodes: true,
+                    onPlaybackDockScroll: onPlaybackDockScroll
+                )
+            }
         }
         .alert("Couldn’t Mark Episode as Played", isPresented: $markingPlayedFailed) {
             Button("OK", role: .cancel) {}
@@ -130,13 +144,20 @@ struct HomeView: View {
         }
     }
 
-    private func releaseCard(podcast: StoredPodcast, episode: StoredEpisode) -> some View {
-        Button {
-            selectedRelease = ReleaseRoute(id: episode.id)
+    private func releaseCard(_ release: Release) -> some View {
+        let podcast = release.podcast
+        let episode = release.episode
+        let count = release.count
+        return Button {
+            selectedRelease = count == 1
+                ? .episode(episode.id) : .podcast(podcast.feedID)
         } label: {
-            releaseCardContent(podcast: podcast, episode: episode)
+            releaseCardContent(podcast: podcast, episode: episode, count: count)
                 .accessibilityElement(children: .combine)
-                .accessibilityLabel("\(podcast.title), \(episode.title)")
+                .accessibilityLabel(
+                    "\(podcast.title), \(PodcastRow.cappedCount(count)) "
+                        + "\(count == 1 ? "episode" : "episodes"), \(episode.title)"
+                )
                 .accessibilityIdentifier("home.new.\(episode.id.feedID.rawValue):\(episode.id.guid)")
         }
         .buttonStyle(.plain)
@@ -161,7 +182,7 @@ struct HomeView: View {
         }
     }
 
-    private func releaseCardContent(podcast: StoredPodcast, episode: StoredEpisode) -> some View {
+    private func releaseCardContent(podcast: StoredPodcast, episode: StoredEpisode, count: Int) -> some View {
         HStack(spacing: 10) {
             ArtworkView(
                 url: episode.artworkURL ?? podcast.artworkURL,
@@ -173,7 +194,7 @@ struct HomeView: View {
                     .font(.caption)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
-                Text("New episode")
+                Text("\(PodcastRow.cappedCount(count)) \(count == 1 ? "episode" : "episodes")")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }

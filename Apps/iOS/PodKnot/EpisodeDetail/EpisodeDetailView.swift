@@ -9,10 +9,10 @@ struct EpisodeDetailView: View {
     @Environment(StudioDirectory.self) private var studioDirectory
 
     let episodeID: EpisodeID
+    let initiallyShowsNotes: Bool
     let onPlaybackDockScroll: @MainActor @Sendable (PlaybackDockScrollDirection) -> Void
 
     @State private var markingPlayedFailed = false
-    @State private var showsNotes = false
     @State private var pendingPlayedMutations: Set<EpisodeID> = []
     @AppStorage(DurationDisplayStyle.storageKey)
     private var durationDisplayStyleRawValue = DurationDisplayStyle.hoursMinutesSeconds.rawValue
@@ -24,7 +24,7 @@ struct EpisodeDetailView: View {
     ) {
         self.episodeID = episodeID
         self.onPlaybackDockScroll = onPlaybackDockScroll
-        _showsNotes = State(initialValue: initiallyShowsNotes)
+        self.initiallyShowsNotes = initiallyShowsNotes
     }
 
     var body: some View {
@@ -71,12 +71,12 @@ struct EpisodeDetailView: View {
                         .padding(.top, 22)
 
                         if let notes = episode.description, !notes.isEmpty {
-                            aboutSection(notes)
+                            EpisodeAboutSection(notes: notes, initiallyShowsNotes: initiallyShowsNotes)
                                 .padding(.top, 16)
                         }
 
                         if episode.chapters.isEmpty {
-                            chaptersUnavailable
+                            EpisodeChaptersUnavailable()
                                 .padding(.top, 20)
                         } else {
                             chapterSection(for: episode)
@@ -141,110 +141,62 @@ private extension EpisodeDetailView {
     }
 
     func episodeHeader(_ episode: StoredEpisode) -> some View {
-        let metadata = metadata(for: episode).joined(separator: " · ")
-
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
+        EpisodeDetailHeader(
+            title: episode.title,
+            metadata: metadata(for: episode).joined(separator: " · ")
+        ) {
+            NavigationLink {
+                PodcastDetailView(
+                    feedID: episode.id.feedID,
+                    onPlaybackDockScroll: onPlaybackDockScroll
+                )
+            } label: {
+                ArtworkView(
+                    url: episode.artworkURL ?? podcast?.artworkURL,
+                    size: 40,
+                    accessibilityLabel: "Artwork for \(episode.title)"
+                )
+            }
+            .buttonStyle(.plain)
+        } podcastName: {
+            if let podcastTitle = podcast?.title, !podcastTitle.isEmpty {
                 NavigationLink {
                     PodcastDetailView(
                         feedID: episode.id.feedID,
                         onPlaybackDockScroll: onPlaybackDockScroll
                     )
                 } label: {
-                    episodeArtwork(episode)
+                    Text(podcastTitle)
+                        .font(.subheadline.weight(.semibold))
                 }
                 .buttonStyle(.plain)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    if let podcastTitle = podcast?.title, !podcastTitle.isEmpty {
-                        NavigationLink {
-                            PodcastDetailView(
-                                feedID: episode.id.feedID,
-                                onPlaybackDockScroll: onPlaybackDockScroll
-                            )
-                        } label: {
-                            Text(podcastTitle)
-                                .font(.subheadline.weight(.semibold))
-                        }
-                        .buttonStyle(.plain)
+            }
+        } publisher: {
+            if let author = podcast?.author ?? episode.author, !author.isEmpty {
+                if hasStudio(author) {
+                    NavigationLink {
+                        StudioView(name: author, onPlaybackDockScroll: onPlaybackDockScroll)
+                    } label: {
+                        Text(author)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
                     }
-                    if let author = podcast?.author ?? episode.author, !author.isEmpty {
-                        if hasStudio(author) {
-                            NavigationLink {
-                                StudioView(name: author, onPlaybackDockScroll: onPlaybackDockScroll)
-                            } label: {
-                                Text(author)
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("episode.studio")
-                        } else {
-                            Text(author)
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("episode.studio")
+                } else {
+                    Text(author)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-
-            Text(episode.title)
-                .font(.title3.weight(.bold))
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("episode.detail.title")
-
-            if !metadata.isEmpty {
-                Text(metadata)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
             }
         }
     }
 
-    func episodeArtwork(_ episode: StoredEpisode) -> some View {
-        ArtworkView(
-            url: episode.artworkURL ?? podcast?.artworkURL,
-            size: 40,
-            accessibilityLabel: "Artwork for \(episode.title)"
-        )
-    }
-
-    func aboutSection(_ notes: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            sectionLabel("ABOUT THIS EPISODE")
-            aboutCard(notes)
-                .padding(.horizontal, -4)
-        }
-    }
-
-    func aboutCard(_ notes: String) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            EpisodeNotesText(notes: notes, accessibilityIdentifier: "episode.notes")
-                .lineLimit(showsNotes ? nil : 4)
-                .fixedSize(horizontal: false, vertical: showsNotes)
-                .textSelection(.enabled)
-            Button(showsNotes ? "Show less" : "Show more") {
-                showsNotes.toggle()
-            }
-            .font(.subheadline.weight(.semibold))
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .background(
-            Color(uiColor: .secondarySystemGroupedBackground),
-            in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-        )
-        .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .onTapGesture {
-            showsNotes.toggle()
-        }
-    }
 
     @ViewBuilder
     func chapterSection(for episode: StoredEpisode) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            sectionLabel("CHAPTERS")
+            EpisodeSectionLabel(title: "CHAPTERS")
 
             VStack(spacing: 0) {
                 ForEach(Array(episode.chapters.enumerated()), id: \.offset) { index, chapter in
@@ -276,19 +228,6 @@ private extension EpisodeDetailView {
         }
     }
 
-    var chaptersUnavailable: some View {
-        Text("Chapters and transcript aren’t available for this episode.")
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-            .accessibilityIdentifier("episode.noChapters")
-    }
-
-    func sectionLabel(_ title: String) -> some View {
-        Text(title)
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 12)
-    }
 
     func isPlaying(_ episode: StoredEpisode) -> Bool {
         isCurrent(episode) && player.playback.state == .playing
@@ -466,5 +405,94 @@ private extension EpisodeDetailView {
             episode.publicationDate?.formatted(date: .abbreviated, time: .omitted),
             episode.duration.map(PlaybackProgressFormat.time)
         ].compactMap { $0 }
+    }
+}
+
+struct EpisodeDetailHeader<Artwork: View, PodcastName: View, Publisher: View>: View {
+    let title: String
+    let metadata: String
+    @ViewBuilder let artwork: Artwork
+    @ViewBuilder let podcastName: PodcastName
+    @ViewBuilder let publisher: Publisher
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                artwork
+                VStack(alignment: .leading, spacing: 2) {
+                    podcastName
+                    publisher
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            Text(title)
+                .font(.title3.weight(.bold))
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("episode.detail.title")
+
+            if !metadata.isEmpty {
+                Text(metadata)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+struct EpisodeSectionLabel: View {
+    let title: String
+
+    var body: some View {
+        Text(title)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 12)
+    }
+}
+
+struct EpisodeAboutSection: View {
+    let notes: String
+    @State private var showsNotes: Bool
+
+    init(notes: String, initiallyShowsNotes: Bool = false) {
+        self.notes = notes
+        _showsNotes = State(initialValue: initiallyShowsNotes)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            EpisodeSectionLabel(title: "ABOUT THIS EPISODE")
+            VStack(alignment: .leading, spacing: 12) {
+                EpisodeNotesText(notes: notes, accessibilityIdentifier: "episode.notes")
+                    .lineLimit(showsNotes ? nil : 4)
+                    .fixedSize(horizontal: false, vertical: showsNotes)
+                    .textSelection(.enabled)
+                Button(showsNotes ? "Show less" : "Show more") {
+                    showsNotes.toggle()
+                }
+                .font(.subheadline.weight(.semibold))
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+            .background(
+                Color(uiColor: .secondarySystemGroupedBackground),
+                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .onTapGesture {
+                showsNotes.toggle()
+            }
+            .padding(.horizontal, -4)
+        }
+    }
+}
+
+struct EpisodeChaptersUnavailable: View {
+    var body: some View {
+        Text("Chapters and transcript aren’t available for this episode.")
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .accessibilityIdentifier("episode.noChapters")
     }
 }

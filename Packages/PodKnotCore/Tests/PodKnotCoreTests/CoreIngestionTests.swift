@@ -21,10 +21,23 @@ final class CoreIngestionTests: XCTestCase {
         let episode = try XCTUnwrap(podcast.episodes.first)
         XCTAssertEqual(podcast.title, "Minimal Feed")
         XCTAssertEqual(podcast.description, "A deterministic RSS fixture.")
+        XCTAssertEqual(podcast.websiteURL, URL(string: "https://example.com/podcast"))
         XCTAssertEqual(episode.guid, "https://example.com/podcast/episodes/one")
         XCTAssertEqual(episode.enclosureURL, URL(string: "https://example.com/podcast/episodes/one.mp3"))
         XCTAssertEqual(episode.duration, 90)
         XCTAssertEqual(episode.chapters, [])
+        XCTAssertEqual(podcast.categories, [])
+        XCTAssertNil(podcast.copyright)
+    }
+
+    func testWebsiteLinkRequiresHTTPURLAtChannelLevel() {
+        for link in ["ftp://example.com", "https://", "/relative", "not a website"] {
+            let feed = "<rss><channel><title>Show</title><link>\(link)</link></channel></rss>"
+            guard case .success(let podcast) = RSSFeedParser().parse(
+                Data(feed.utf8), requestedURL: URL(string: "https://example.com/feed.xml")!
+            ) else { return XCTFail("Expected valid feed") }
+            XCTAssertNil(podcast.websiteURL, "Unexpected website for \(link)")
+        }
     }
 
     func testParserMapsRSSAndITunesFields() {
@@ -41,6 +54,7 @@ final class CoreIngestionTests: XCTestCase {
         XCTAssertEqual(podcast.title, "Example Show")
         XCTAssertEqual(podcast.author, "Publisher")
         XCTAssertEqual(podcast.artworkURL, URL(string: "https://example.com/show.jpg"))
+        XCTAssertNil(podcast.websiteURL)
         XCTAssertEqual(episode.guid, "episode-guid")
         XCTAssertEqual(episode.enclosureURL, URL(string: "https://example.com/episode.mp3"))
         XCTAssertEqual(episode.duration, 3_723)
@@ -48,6 +62,104 @@ final class CoreIngestionTests: XCTestCase {
         XCTAssertNotNil(episode.publicationDate)
         XCTAssertEqual(podcast.description, "Show notes")
         XCTAssertEqual(episode.description, "Episode notes")
+    }
+
+    func testEscapedHTMLSpaceInShowDescriptionDecodesForDisplay() {
+        let feed = """
+        <rss version="2.0"><channel><title>Show</title>
+        <description>Our lives&amp;nbsp;and yours.</description>
+        </channel></rss>
+        """
+        guard case .success(let podcast) = RSSFeedParser().parse(
+            Data(feed.utf8),
+            requestedURL: URL(string: "https://example.com/feed.xml")!
+        ), let description = podcast.description else {
+            return XCTFail("Expected a valid show description")
+        }
+        XCTAssertEqual(RSSFeedText.decodeHTMLEntities(description), "Our lives and yours.")
+    }
+
+    func testParserRetainsTopLevelCategoriesInFeedOrder() {
+        let feed = """
+        <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+        <channel><title>Show</title>
+        <itunes:category text=" Arts "/>
+        <itunes:category text="Education"/>
+        <itunes:category text=" Technology "/>
+        <itunes:category text="Arts"/>
+        <copyright> © 2026 Publisher </copyright>
+        </channel></rss>
+        """
+        guard case .success(let podcast) = RSSFeedParser().parse(
+            Data(feed.utf8),
+            requestedURL: URL(string: "https://example.com/feed.xml")!
+        ) else { return XCTFail("Expected a valid feed") }
+
+        XCTAssertEqual(podcast.categories.map(\.displayName), ["Arts", "Education", "Technology"])
+        XCTAssertEqual(podcast.copyright, "© 2026 Publisher")
+    }
+
+    func testParserRetainsMixedRSSAndITunesCategoriesInFeedOrder() {
+        let feed = """
+        <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+        <channel><title>Show</title>
+        <category> Technology </category>
+        <itunes:category text="Arts"><itunes:category text="Design"/></itunes:category>
+        <category>Technology</category>
+        <itunes:category text="Arts"><itunes:category text="Design"/></itunes:category>
+        </channel></rss>
+        """
+        guard case .success(let podcast) = RSSFeedParser().parse(
+            Data(feed.utf8),
+            requestedURL: URL(string: "https://example.com/feed.xml")!
+        ) else { return XCTFail("Expected a valid feed") }
+
+        XCTAssertEqual(podcast.categories.map(\.displayName), ["Technology", "Arts › Design"])
+    }
+
+    func testParserRetainsNestedLeavesAndSiblingOrder() {
+        let feed = """
+        <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+        <channel><title>Show</title>
+        <itunes:category text="Arts">
+          <itunes:category text=" Design "/>
+          <itunes:category text="Books"/>
+        </itunes:category>
+        <itunes:category text="Education"><itunes:category text="How To"/></itunes:category>
+        <itunes:category text="Arts"><itunes:category text="Design"/></itunes:category>
+        <itunes:category text=" "/>
+        <category>  </category>
+        <itunes:category text="Technology"/>
+        </channel></rss>
+        """
+        guard case .success(let podcast) = RSSFeedParser().parse(
+            Data(feed.utf8),
+            requestedURL: URL(string: "https://example.com/feed.xml")!
+        ) else { return XCTFail("Expected a valid feed") }
+
+        XCTAssertEqual(podcast.categories.map(\.displayName), [
+            "Arts › Design", "Arts › Books", "Education › How To", "Technology"
+        ])
+        XCTAssertEqual(podcast.categories.first, PodcastCategory(name: "Design", parent: "Arts"))
+    }
+
+    func testParserIgnoresItemOnlyMetadata() {
+        let feed = """
+        <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+        <channel><title>Show</title><item><title>Episode</title>
+        <category>News</category><itunes:category text="Arts"/>
+        <copyright>Episode copyright</copyright>
+        <enclosure url="https://example.com/episode.mp3"/>
+        </item></channel></rss>
+        """
+        guard case .success(let podcast) = RSSFeedParser().parse(
+            Data(feed.utf8),
+            requestedURL: URL(string: "https://example.com/feed.xml")!
+        ) else { return XCTFail("Expected a valid feed") }
+
+        XCTAssertEqual(podcast.categories, [])
+        XCTAssertNil(podcast.copyright)
+        XCTAssertEqual(podcast.episodes.count, 1)
     }
 
     func testParserPrefersContentEncodedOverDescription() {
@@ -175,6 +287,7 @@ final class CoreIngestionTests: XCTestCase {
             .response(200, """
             {"results":[{"collectionName":"Field Atlas","artistName":"Aster",
             "artworkUrl600":"https://example.com/art.jpg","feedUrl":"https://example.com/feed.xml",
+            "genres":["Technology","Arts","technology","Podcasts"],"primaryGenreName":"Technology",
             "releaseDate":"2026-09-20T06:00:00Z"}]}
             """)
         }
@@ -196,7 +309,8 @@ final class CoreIngestionTests: XCTestCase {
             author: "Aster",
             artworkURL: URL(string: "https://example.com/art.jpg"),
             feedURL: URL(string: "https://example.com/feed.xml")!,
-            latestReleaseDate: ISO8601DateFormatter().date(from: "2026-09-20T06:00:00Z")
+            latestReleaseDate: ISO8601DateFormatter().date(from: "2026-09-20T06:00:00Z"),
+            categories: [PodcastCategory(name: "Technology"), PodcastCategory(name: "Arts")]
         )])
         await StubURLProtocol.remove(token: route.token)
     }

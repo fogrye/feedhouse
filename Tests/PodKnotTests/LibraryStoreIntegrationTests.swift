@@ -199,6 +199,80 @@ final class LibraryStoreIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testPodcastMetadataSurvivesFollowRefreshUnfollowRefollowAndReopen() async throws {
+        let categories = [
+            PodcastCategory(name: "Design", parent: "Arts"),
+            PodcastCategory(name: "How To", parent: "Education")
+        ]
+        let initial = Podcast(
+            requestedURL: podcast.requestedURL,
+            effectiveURL: podcast.effectiveURL,
+            title: "Metadata",
+            websiteURL: URL(string: "https://example.com/show"),
+            categories: categories,
+            copyright: "Copyright 2026",
+            episodes: podcast.episodes
+        )
+        let store = try await LibraryStore.open(storeURL: storeURL)
+        guard case let .followed(feedID) = try await store.follow(initial) else {
+            return XCTFail("Expected a new follow")
+        }
+        XCTAssertEqual(store.podcast(feedID: feedID)?.categories, categories)
+        XCTAssertEqual(store.podcast(feedID: feedID)?.websiteURL, initial.websiteURL)
+        XCTAssertEqual(store.podcast(feedID: feedID)?.copyright, "Copyright 2026")
+
+        let reopened = try await LibraryStore.open(storeURL: storeURL)
+        XCTAssertEqual(reopened.podcast(feedID: feedID)?.categories, categories)
+        XCTAssertEqual(reopened.podcast(feedID: feedID)?.websiteURL, initial.websiteURL)
+        XCTAssertEqual(reopened.podcast(feedID: feedID)?.copyright, "Copyright 2026")
+
+        let updatedCategories = [
+            PodcastCategory(name: "Technology"),
+            PodcastCategory(name: "Books", parent: "Arts")
+        ]
+        let refreshed = Podcast(
+            requestedURL: initial.requestedURL,
+            effectiveURL: initial.effectiveURL,
+            title: "Updated metadata",
+            websiteURL: URL(string: "https://example.com/new-show"),
+            categories: updatedCategories,
+            copyright: "New rights holder",
+            episodes: initial.episodes
+        )
+        await reopened.refreshFollowedPodcasts { _ in refreshed }
+        XCTAssertEqual(reopened.podcast(feedID: feedID)?.categories, updatedCategories)
+        XCTAssertEqual(reopened.podcast(feedID: feedID)?.websiteURL, refreshed.websiteURL)
+        XCTAssertEqual(reopened.podcast(feedID: feedID)?.copyright, "New rights holder")
+
+        try await reopened.unfollow(feedID: feedID)
+        XCTAssertTrue(reopened.snapshot.podcasts.isEmpty)
+        let unfollowed = try await LibraryStore.open(storeURL: storeURL)
+        XCTAssertTrue(unfollowed.snapshot.podcasts.isEmpty)
+        let persisted = try persistedPodcastMetadata()
+        XCTAssertEqual(persisted.categories, updatedCategories)
+        XCTAssertEqual(persisted.websiteURL, refreshed.websiteURL)
+        XCTAssertEqual(persisted.copyright, "New rights holder")
+        let refollowOutcome = try await unfollowed.follow(refreshed)
+        XCTAssertEqual(refollowOutcome, .followed(feedID))
+        let refollowed = try await LibraryStore.open(storeURL: storeURL)
+        XCTAssertEqual(refollowed.podcast(feedID: feedID)?.categories, updatedCategories)
+        XCTAssertEqual(refollowed.podcast(feedID: feedID)?.websiteURL, refreshed.websiteURL)
+        XCTAssertEqual(refollowed.podcast(feedID: feedID)?.copyright, "New rights holder")
+
+        let cleared = Podcast(
+            requestedURL: initial.requestedURL,
+            effectiveURL: initial.effectiveURL,
+            title: "No metadata",
+            episodes: initial.episodes
+        )
+        try await refollowed.commitHydratedPodcast(cleared, feedID: feedID, metadata: FeedResponseMetadata())
+        let clearedReopen = try await LibraryStore.open(storeURL: storeURL)
+        XCTAssertEqual(clearedReopen.podcast(feedID: feedID)?.categories, [])
+        XCTAssertNil(clearedReopen.podcast(feedID: feedID)?.websiteURL)
+        XCTAssertNil(clearedReopen.podcast(feedID: feedID)?.copyright)
+    }
+
+    @MainActor
     func testHydrationAndPlaybackSnapshotMatchesPersistedLibrary() async throws {
         let store = try await LibraryStore.open(storeURL: storeURL)
         guard case let .followed(feedID) = try await store.follow(podcast) else {
@@ -362,6 +436,54 @@ final class LibraryStoreIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testMigratesV3PodcastMetadataAsEmptyAndRetainsExistingData() async throws {
+        try seedLegacyStore(
+            schema: Schema(versionedSchema: SchemaV3.self),
+            includesSyncAccount: true,
+            usesV3Episode: true
+        )
+        let migrated = try await LibraryStore.open(storeURL: storeURL)
+        let legacy = try XCTUnwrap(migrated.snapshot.podcasts.first)
+        XCTAssertEqual(legacy.title, "Legacy")
+        XCTAssertEqual(legacy.categories, [])
+        XCTAssertNil(legacy.websiteURL)
+        XCTAssertNil(legacy.copyright)
+        XCTAssertEqual(migrated.snapshot.episodes.map(\.title), ["Legacy episode"])
+        XCTAssertEqual(migrated.snapshot.position, 19)
+        let account = try await migrated.syncAccount()
+        XCTAssertEqual(account?.actionCursor, 42)
+
+        let reopened = try await LibraryStore.open(storeURL: storeURL)
+        XCTAssertEqual(reopened.snapshot.podcasts.first?.categories, [])
+        XCTAssertNil(reopened.snapshot.podcasts.first?.websiteURL)
+        XCTAssertNil(reopened.snapshot.podcasts.first?.copyright)
+        XCTAssertEqual(reopened.snapshot.episodes.map(\.title), ["Legacy episode"])
+    }
+    @MainActor
+    func testMigratesV4PodcastWithoutWebsite() async throws {
+        let schema = Schema(versionedSchema: SchemaV4.self)
+        let configuration = ModelConfiguration("Library", schema: schema, url: storeURL, cloudKitDatabase: .none)
+        let container = try ModelContainer(for: schema, configurations: [configuration])
+        let context = ModelContext(container)
+        context.insert(SchemaV4.StoredPodcastRecord(
+            feedID: "v4-feed",
+            requestedURL: "https://example.com/v4.xml",
+            effectiveURL: "https://example.com/v4.xml",
+            title: "Existing show",
+            author: nil,
+            podcastDescription: nil,
+            artworkURL: nil,
+            followedOrder: 0
+        ))
+        try context.save()
+
+        let migrated = try await LibraryStore.open(storeURL: storeURL)
+        XCTAssertEqual(migrated.snapshot.podcasts.first?.title, "Existing show")
+        XCTAssertNil(migrated.snapshot.podcasts.first?.websiteURL)
+    }
+
+
+    @MainActor
     func testLegacyImportPreservesLibraryCreatesExactSyncRowsAndIsIdempotent() async throws {
         let store = try await LibraryStore.open(storeURL: storeURL)
         guard case let .followed(feedID) = try await store.applyRemoteFollow(podcast) else {
@@ -503,7 +625,11 @@ final class LibraryStoreIntegrationTests: XCTestCase {
         XCTAssertEqual(reopenedMarkers, markersBefore)
     }
 
-    private func seedLegacyStore(schema: Schema, includesSyncAccount: Bool) throws {
+    private func seedLegacyStore(
+        schema: Schema,
+        includesSyncAccount: Bool,
+        usesV3Episode: Bool = false
+    ) throws {
         let configuration = ModelConfiguration(
             "Library",
             schema: schema,
@@ -512,7 +638,7 @@ final class LibraryStoreIntegrationTests: XCTestCase {
         )
         let container = try ModelContainer(for: schema, configurations: [configuration])
         let context = ModelContext(container)
-        let podcast = StoredPodcastRecord(
+        let podcast = SchemaV3.StoredPodcastRecord(
             feedID: "legacy-feed",
             requestedURL: "https://example.com/legacy.xml",
             effectiveURL: "https://example.com/legacy.xml",
@@ -522,16 +648,29 @@ final class LibraryStoreIntegrationTests: XCTestCase {
             artworkURL: nil,
             followedOrder: 0
         )
-        let episode = SchemaV2.StoredEpisodeRecord()
-        episode.stableID = "11:legacy-feedlegacy"
-        episode.feedID = "legacy-feed"
-        episode.guid = "legacy"
-        episode.title = "Legacy episode"
-        episode.enclosureURL = "https://example.com/legacy.mp3"
+        let episode = usesV3Episode ? nil : SchemaV2.StoredEpisodeRecord()
+        let v3Episode = usesV3Episode ? StoredEpisodeRecord() : nil
+        if let episode {
+            episode.stableID = "11:legacy-feedlegacy"
+            episode.feedID = "legacy-feed"
+            episode.guid = "legacy"
+            episode.title = "Legacy episode"
+            episode.enclosureURL = "https://example.com/legacy.mp3"
+            if includesSyncAccount { episode.progress = 19 }
+            context.insert(episode)
+        }
+        if let v3Episode {
+            v3Episode.stableID = "11:legacy-feedlegacy"
+            v3Episode.feedID = "legacy-feed"
+            v3Episode.guid = "legacy"
+            v3Episode.title = "Legacy episode"
+            v3Episode.enclosureURL = "https://example.com/legacy.mp3"
+            v3Episode.progress = 19
+            context.insert(v3Episode)
+        }
         if includesSyncAccount {
-            episode.progress = 19
             let playback = StoredPlaybackRecord()
-            playback.currentEpisodeKey = episode.stableID
+            playback.currentEpisodeKey = "11:legacy-feedlegacy"
             playback.position = 19
             context.insert(playback)
         }
@@ -545,7 +684,6 @@ final class LibraryStoreIntegrationTests: XCTestCase {
             ))
         }
         context.insert(podcast)
-        context.insert(episode)
         try context.save()
     }
 
@@ -567,6 +705,19 @@ final class LibraryStoreIntegrationTests: XCTestCase {
             DownloadMetadata(relativePath: "downloads/one.mp3", byteCount: 5)
         )
         XCTAssertTrue(FileManager.default.fileExists(atPath: localFile.path))
+    }
+
+    private func persistedPodcastMetadata() throws -> (
+        categories: [PodcastCategory], copyright: String?, websiteURL: URL?
+    ) {
+        let schema = Schema(versionedSchema: SchemaV5.self)
+        let configuration = ModelConfiguration("Library", schema: schema, url: storeURL, cloudKitDatabase: .none)
+        let container = try ModelContainer(for: schema, configurations: [configuration])
+        let record = try XCTUnwrap(ModelContext(container).fetch(FetchDescriptor<StoredPodcastRecord>()).first)
+        let categories = try record.categoriesData.map {
+            try JSONDecoder().decode([PodcastCategory].self, from: $0)
+        } ?? []
+        return (categories, record.copyright, record.websiteURL.flatMap(URL.init(string:)))
     }
 
     private var storeURL: URL {

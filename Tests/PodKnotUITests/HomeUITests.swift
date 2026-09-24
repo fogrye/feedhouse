@@ -95,7 +95,8 @@ final class HomeUITests: PodKnotUITestCase {
     }
 
     @MainActor
-    func testHomeEpisodeTapOpensDetailWithoutChangingCurrentUntilPlay() {
+    func testSingleNewEpisodeCardOpensDetailWithoutChangingCurrentUntilPlay() {
+        app.launchArguments.append("--podknot-library-date-order")
         launch(scenario: "populated")
         tab("Home").tap()
 
@@ -103,8 +104,11 @@ final class HomeUITests: PodKnotUITestCase {
         XCTAssertTrue(miniPlayer.waitForExistence(timeout: 5))
         let currentLabel = miniPlayer.label
 
-        let newEpisode = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "home.new.")).firstMatch
+        let newEpisode = app.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "Local Only Dispatches, 1 episode")
+        ).firstMatch
         XCTAssertTrue(newEpisode.waitForExistence(timeout: 5))
+        XCTAssertTrue(newEpisode.isHittable)
         newEpisode.tap()
 
         let play = app.buttons["episode.play"]
@@ -114,6 +118,53 @@ final class HomeUITests: PodKnotUITestCase {
         play.tap()
         XCTAssertTrue(miniPlayer.waitForExistence(timeout: 5))
         XCTAssertNotEqual(miniPlayer.label, currentLabel)
+    }
+
+    @MainActor
+    func testMultipleNewEpisodeCardOpensPodcastAtLatestEpisodes() {
+        app.launchArguments.append("--podknot-many-episodes")
+        launch(scenario: "alreadyFollowing")
+        tab("Home").tap()
+
+        let card = app.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "Atlas Signals, 2 episodes")
+        ).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        card.tap()
+
+        let section = app.staticTexts["podcast.detail.latestEpisodes"]
+        XCTAssertTrue(section.waitForExistence(timeout: 5))
+        XCTAssertEqual(section.label, "Latest episodes")
+        XCTAssertLessThan(section.frame.minY, app.frame.height / 2)
+        XCTAssertTrue(app.buttons["First Coordinates"].exists)
+        XCTAssertTrue(app.buttons["Second Bearings"].exists)
+        XCTAssertTrue(app.buttons["Third Horizon"].exists)
+        XCTAssertFalse(app.staticTexts["New episodes"].exists)
+        let capture = XCTAttachment(screenshot: app.screenshot())
+        capture.name = "Podcast detail scrolled to latest episodes"
+        capture.lifetime = .keepAlways
+        add(capture)
+    }
+
+    @MainActor
+    func testHomeEpisodeCountCapsAfterNinetyNineLikeLibraryBadge() {
+        launch(scenario: "populated", environment: ["PODKNOT_BADGE_EPISODES": "100"])
+        tab("Home").tap()
+        let card = app.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "Atlas Signals, 99 episodes")
+        ).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+
+        launch(scenario: "populated", environment: ["PODKNOT_BADGE_EPISODES": "101"])
+        tab("Home").tap()
+        let cappedCard = app.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "Atlas Signals, 99+ episodes")
+        ).firstMatch
+        XCTAssertTrue(cappedCard.waitForExistence(timeout: 5))
+        tab("Library").tap()
+        let podcast = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
+        XCTAssertTrue(podcast.waitForExistence(timeout: 5))
+        XCTAssertEqual(podcast.value as? String, "99+ new")
     }
 
     @MainActor

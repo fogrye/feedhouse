@@ -1,4 +1,5 @@
 import Foundation
+import PodKnotCore
 import SwiftUI
 import UIKit
 
@@ -137,9 +138,13 @@ private final class FadingEpisodeDescriptionLabel: UILabel {
 }
 
 enum EpisodeNotesRenderer {
+    private static let escapedEntities = try! NSRegularExpression(
+        pattern: #"&(?:nbsp|amp|quot|apos|lt|gt|#39|#160|#x[Aa]0);"#
+    )
+
     static func render(_ notes: String) -> AttributedString {
         guard notes.range(of: #"</?[A-Za-z][^>]*>"#, options: .regularExpression) != nil else {
-            return AttributedString(notes)
+            return AttributedString(RSSFeedText.decodeHTMLEntities(notes))
         }
 
         do {
@@ -153,14 +158,36 @@ enum EpisodeNotesRenderer {
             )
             let rendered = NSMutableAttributedString(attributedString: imported)
             removeAttachments(from: rendered)
+            decodeEscapedEntities(in: rendered)
             normalize(rendered)
             removeUnsafeLinks(from: rendered)
             trimWhitespace(from: rendered)
 
-            guard rendered.length > 0 else { return AttributedString(notes) }
+            guard rendered.length > 0 else {
+                return AttributedString(RSSFeedText.decodeHTMLEntities(notes))
+            }
             return try AttributedString(rendered, including: \.uiKit)
         } catch {
-            return AttributedString(notes)
+            return AttributedString(RSSFeedText.decodeHTMLEntities(notes))
+        }
+    }
+
+    private static func decodeEscapedEntities(in notes: NSMutableAttributedString) {
+        let text = notes.string
+        guard text.contains("&") else { return }
+        let original = text as NSString
+        let matches = escapedEntities.matches(
+            in: text, range: NSRange(location: 0, length: original.length)
+        )
+        for match in matches.reversed() {
+            let entity = original.substring(with: match.range)
+            let decoded = RSSFeedText.decodeHTMLEntities(entity)
+            guard decoded != entity else { continue }
+            let attributes = notes.attributes(at: match.range.location, effectiveRange: nil)
+            notes.replaceCharacters(
+                in: match.range,
+                with: NSAttributedString(string: decoded, attributes: attributes)
+            )
         }
     }
 

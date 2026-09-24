@@ -23,7 +23,7 @@ actor LibraryDatabase {
         saveHook: (@Sendable () throws -> Void)? = nil
     ) throws -> LibraryDatabaseResult<Void> {
         precondition(openedContext == nil, "LibraryDatabase can only be opened once")
-        let schema = Schema(versionedSchema: SchemaV3.self)
+        let schema = Schema(versionedSchema: SchemaV5.self)
         let configuration: ModelConfiguration
         if inMemory {
             configuration = ModelConfiguration(
@@ -382,6 +382,9 @@ actor LibraryDatabase {
         record.author = podcast.author
         record.podcastDescription = podcast.description
         record.artworkURL = podcast.artworkURL?.absoluteString
+        record.websiteURL = podcast.websiteURL?.absoluteString
+        record.categoriesData = try JSONEncoder().encode(podcast.categories)
+        record.copyright = podcast.copyright
         updateFeedMetadata(record, metadata: metadata)
         let updatedRecords = try upsert(podcast.episodes, feedID: record.feedID)
         guard let podcastIndex = snapshot.podcasts.firstIndex(where: { $0.feedID == feedID }) else {
@@ -976,6 +979,9 @@ actor LibraryDatabase {
         record.author = podcast.author
         record.podcastDescription = podcast.description
         record.artworkURL = podcast.artworkURL?.absoluteString
+        record.websiteURL = podcast.websiteURL?.absoluteString
+        record.categoriesData = try JSONEncoder().encode(podcast.categories)
+        record.copyright = podcast.copyright
         try upsert(podcast.episodes, feedID: record.feedID)
         let syncNeeded: Bool
         if recordingSyncMarker, case .followed = follow.outcome {
@@ -1459,7 +1465,12 @@ actor LibraryDatabase {
             title: record.title,
             author: record.author,
             description: record.podcastDescription,
-            artworkURL: record.artworkURL.flatMap(URL.init(string:))
+            artworkURL: record.artworkURL.flatMap(URL.init(string:)),
+            websiteURL: record.websiteURL.flatMap(URL.init(string:)),
+            categories: record.categoriesData.flatMap {
+                try? JSONDecoder().decode([PodcastCategory].self, from: $0)
+            } ?? [],
+            copyright: record.copyright
         )
     }
 

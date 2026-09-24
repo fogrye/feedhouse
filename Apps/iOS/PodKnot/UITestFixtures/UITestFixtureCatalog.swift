@@ -481,7 +481,11 @@ enum UITestFixtureCatalog {
                 ? "First Coordinates — an intentionally long fixture title that verifies the bottom player "
                     + "remains usable when episode metadata exceeds the accessory's available width"
                 : data.title,
-            description: number == 1 ? atlasFirstEpisodeDescription : nil,
+            description: number == 1
+                ? (ProcessInfo.processInfo.arguments.contains("--podknot-episode-wrapped-entities")
+                    ? #"<p>Stories about our lives&amp;nbsp;and yours. Read the <a href="https://fixtures.podknot.example/atlas-001">field notes</a>.</p>"#
+                    : atlasFirstEpisodeDescription)
+                : nil,
             enclosureURL: URL(string: "https://fixtures.podknot.example/atlas-\(String(format: "%03d", number)).mp3")!,
             publicationDate: hasManyEpisodesFixture
                 || ProcessInfo.processInfo.arguments.contains("--podknot-library-date-order")
@@ -519,8 +523,21 @@ enum UITestFixtureCatalog {
                 ? "Field Atlas: Stories of Nature, Science, and the Places We Call Home"
                 : atlasDirectory.title,
             author: atlasDirectory.author,
-            description: "Dispatches from the edge of the map.",
+            description: ProcessInfo.processInfo.arguments.contains("--podknot-detail-long-description")
+                ? "Stories about the places we live, and the people and ideas shaping them.\n\n\n"
+                    + "Each journey follows a different trail through the cities, landscapes, "
+                    + "memories, and communities we call home, with stories that extend well "
+                    + "beyond a short preview."
+                : ProcessInfo.processInfo.arguments.contains("--podknot-detail-escaped-description")
+                    ? "Stories about our lives&nbsp;and yours."
+                    : "Dispatches from the edge of the map.",
             artworkURL: atlasDirectory.artworkURL,
+            websiteURL: URL(string: "https://fixtures.podknot.example/atlas"),
+            categories: [
+                PodcastCategory(name: "Technology"),
+                PodcastCategory(name: "Design", parent: "Arts")
+            ],
+            copyright: "Copyright © 2026 PodKnot",
             episodes: episodes
         )
     }
@@ -660,6 +677,7 @@ private final class FixtureURLProtocol: URLProtocol {
                 status: 200,
                 contentType: "application/json",
                 body: "{\"results\":[{\"collectionName\":\"Atlas Signals\",\"artistName\":\"PodKnot\","
+                    + "\"genres\":[\"Technology\",\"Arts\",\"Podcasts\"],"
                     + "\"feedUrl\":\"https://fixtures.podknot.example/atlas.xml\"}]}"
             )
         case ("itunes.apple.com", .populated):
@@ -725,8 +743,10 @@ private final class FixtureURLProtocol: URLProtocol {
                 status: 200,
                 contentType: "application/rss+xml",
                 body: "<rss version=\"2.0\"><channel><title>Atlas Signals</title>"
+                    + "<link>https://fixtures.podknot.example/atlas</link>"
                     + "<author>PodKnot</author><description>Dispatches from the edge of the map.</description>"
                     + "<item><guid>atlas-001</guid><title>First Coordinates</title>"
+                    + "<description>Episode notes about finding our bearings.</description>"
                     + "<enclosure url=\"https://fixtures.podknot.example/atlas-001.mp3\"/></item></channel></rss>",
                 effectiveURL: url.path == "/atlas-alias.xml"
                     ? URL(string: "https://fixtures.podknot.example/atlas.xml") : nil

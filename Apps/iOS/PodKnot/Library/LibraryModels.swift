@@ -10,6 +10,9 @@ struct StoredPodcast: Equatable, Sendable {
     let author: String?
     let description: String?
     let artworkURL: URL?
+    let websiteURL: URL?
+    let categories: [PodcastCategory]
+    let copyright: String?
 }
 
 struct StoredEpisode: Equatable, Sendable {
@@ -38,6 +41,18 @@ enum RecentEpisodeRules {
 
     static func isListened(_ episode: StoredEpisode) -> Bool {
         episode.progress > 0
+    }
+
+    static func newEpisodes(_ episodes: [StoredEpisode], excluding current: EpisodeID?) -> [StoredEpisode] {
+        var reachedListened = Set<FeedID>()
+        return newestFirst(episodes).compactMap { _, episode in
+            guard !reachedListened.contains(episode.id.feedID) else { return nil }
+            if isListened(episode) {
+                reachedListened.insert(episode.id.feedID)
+                return nil
+            }
+            return episode.id == current ? nil : episode
+        }
     }
 }
 
@@ -156,7 +171,7 @@ enum LibraryStoreError: Error, Equatable {
 enum SchemaV1: VersionedSchema {
     static let versionIdentifier = Schema.Version(1, 0, 0)
     static let models: [any PersistentModel.Type] = [
-        StoredPodcastRecord.self,
+        SchemaV3.StoredPodcastRecord.self,
         SchemaV2.StoredEpisodeRecord.self,
         StoredPlaybackRecord.self
     ]
@@ -165,7 +180,7 @@ enum SchemaV1: VersionedSchema {
 enum SchemaV2: VersionedSchema {
     static let versionIdentifier = Schema.Version(2, 0, 0)
     static let models: [any PersistentModel.Type] = [
-        StoredPodcastRecord.self,
+        SchemaV3.StoredPodcastRecord.self,
         StoredEpisodeRecord.self,
         StoredPlaybackRecord.self,
         StoredSyncAccountRecord.self,
@@ -214,13 +229,121 @@ enum SchemaV3: VersionedSchema {
         StoredSyncMarkerRecord.self,
         StoredPodcastActionCursorRecord.self
     ]
+
+    @Model
+    final class StoredPodcastRecord {
+        @Attribute(.unique) var feedID: String
+        var requestedURL: String
+        var effectiveURL: String
+        var title: String
+        var author: String?
+        var podcastDescription: String?
+        var artworkURL: String?
+        var followedOrder: Int
+        var isSubscribed: Bool
+        var etag: String?
+        var lastModified: String?
+        var cacheExpiration: Date?
+        var retryAfter: Date?
+
+        init(
+            feedID: String,
+            requestedURL: String,
+            effectiveURL: String,
+            title: String,
+            author: String?,
+            podcastDescription: String?,
+            artworkURL: String?,
+            followedOrder: Int,
+            isSubscribed: Bool = true
+        ) {
+            self.feedID = feedID
+            self.requestedURL = requestedURL
+            self.effectiveURL = effectiveURL
+            self.title = title
+            self.author = author
+            self.podcastDescription = podcastDescription
+            self.artworkURL = artworkURL
+            self.followedOrder = followedOrder
+            self.isSubscribed = isSubscribed
+        }
+    }
+}
+
+enum SchemaV4: VersionedSchema {
+    static let versionIdentifier = Schema.Version(4, 0, 0)
+    static let models: [any PersistentModel.Type] = [
+        StoredPodcastRecord.self,
+        StoredEpisodeRecord.self,
+        StoredPlaybackRecord.self,
+        StoredSyncAccountRecord.self,
+        StoredSyncMarkerRecord.self,
+        StoredPodcastActionCursorRecord.self
+    ]
+
+    @Model
+    final class StoredPodcastRecord {
+        @Attribute(.unique) var feedID: String
+        var requestedURL: String
+        var effectiveURL: String
+        var title: String
+        var author: String?
+        var podcastDescription: String?
+        var artworkURL: String?
+        var categoriesData: Data?
+        var copyright: String?
+        var followedOrder: Int
+        var isSubscribed: Bool
+        var etag: String?
+        var lastModified: String?
+        var cacheExpiration: Date?
+        var retryAfter: Date?
+
+        init(
+            feedID: String,
+            requestedURL: String,
+            effectiveURL: String,
+            title: String,
+            author: String?,
+            podcastDescription: String?,
+            artworkURL: String?,
+            followedOrder: Int,
+            isSubscribed: Bool = true
+        ) {
+            self.feedID = feedID
+            self.requestedURL = requestedURL
+            self.effectiveURL = effectiveURL
+            self.title = title
+            self.author = author
+            self.podcastDescription = podcastDescription
+            self.artworkURL = artworkURL
+            self.followedOrder = followedOrder
+            self.isSubscribed = isSubscribed
+        }
+    }
+}
+
+enum SchemaV5: VersionedSchema {
+    static let versionIdentifier = Schema.Version(5, 0, 0)
+    static let models: [any PersistentModel.Type] = [
+        StoredPodcastRecord.self,
+        StoredEpisodeRecord.self,
+        StoredPlaybackRecord.self,
+        StoredSyncAccountRecord.self,
+        StoredSyncMarkerRecord.self,
+        StoredPodcastActionCursorRecord.self
+    ]
 }
 
 enum PodKnotMigrationPlan: SchemaMigrationPlan {
-    static let schemas: [any VersionedSchema.Type] = [SchemaV1.self, SchemaV2.self, SchemaV3.self]
+    static let schemas: [any VersionedSchema.Type] = [
+        SchemaV1.self, SchemaV2.self, SchemaV3.self, SchemaV4.self, SchemaV5.self
+    ]
     static let stages: [MigrationStage] = [
         .lightweight(fromVersion: SchemaV1.self, toVersion: SchemaV2.self),
-        .lightweight(fromVersion: SchemaV2.self, toVersion: SchemaV3.self)
+        .lightweight(fromVersion: SchemaV2.self, toVersion: SchemaV3.self),
+        .lightweight(fromVersion: SchemaV3.self, toVersion: SchemaV4.self),
+        .lightweight(fromVersion: SchemaV4.self, toVersion: SchemaV5.self)
     ]
 }
 
@@ -233,6 +356,9 @@ final class StoredPodcastRecord {
     var author: String?
     var podcastDescription: String?
     var artworkURL: String?
+    var categoriesData: Data?
+    var websiteURL: String?
+    var copyright: String?
     var followedOrder: Int
     var isSubscribed: Bool
     var etag: String?

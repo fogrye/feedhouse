@@ -72,7 +72,11 @@ struct PodcastRow: View {
         .background(Color.accentColor.opacity(0.12), in: Capsule())
     }
 
+    static func cappedCount(_ count: Int) -> String {
+        count > 99 ? "99+" : "\(count)"
+    }
+
     static func badgeLabel(for count: Int) -> String {
-        count > 99 ? "99+ new" : "\(count) new"
+        "\(cappedCount(count)) new"
     }
 }

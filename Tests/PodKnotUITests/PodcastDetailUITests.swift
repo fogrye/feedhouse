@@ -29,9 +29,25 @@ final class PodcastDetailUITests: PodKnotUITestCase {
         podcast.tap()
 
         XCTAssertTrue(app.staticTexts["PodKnot"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["3 episodes · 0 played"].exists)
-        XCTAssertTrue(app.staticTexts["Following"].exists)
-        XCTAssertTrue(app.staticTexts["Episodes"].exists)
+        let summary = app.staticTexts["3 episodes"]
+        XCTAssertTrue(summary.exists)
+        let following = app.staticTexts["podcast.detail.following"]
+        XCTAssertTrue(following.exists)
+        XCTAssertGreaterThan(following.frame.midX, summary.frame.midX)
+        XCTAssertLessThan(abs(following.frame.midY - summary.frame.midY), 12)
+        XCTAssertFalse(app.staticTexts["podcast.detail.description"].exists)
+        XCTAssertFalse(app.buttons["podcast.detail.about"].exists)
+        XCTAssertFalse(app.staticTexts["podcast.detail.copyright"].exists)
+        let categories = app.staticTexts["podcast.detail.categories"]
+        XCTAssertTrue(categories.waitForExistence(timeout: 5))
+        XCTAssertEqual(categories.label, "Technology · Arts › Design")
+        XCTAssertGreaterThan(categories.frame.minY, following.frame.maxY)
+        let metadataAppearance = XCTAttachment(screenshot: app.screenshot())
+        metadataAppearance.name = "Podcast detail identity and episodes"
+        metadataAppearance.lifetime = .keepAlways
+        add(metadataAppearance)
+        XCTAssertTrue(app.staticTexts["Latest episodes"].exists)
+        XCTAssertFalse(app.staticTexts["New episodes"].exists)
         XCTAssertFalse(app.descendants(matching: .any)["podcast.detail.seeAllEpisodes"].exists)
 
         let episodeTitles = ["First Coordinates", "Second Bearings", "Third Horizon"]
@@ -50,6 +66,72 @@ final class PodcastDetailUITests: PodKnotUITestCase {
         let miniPlayer = app.buttons["player.mini"]
         XCTAssertTrue(miniPlayer.waitForExistence(timeout: 5))
         XCTAssertEqual(miniPlayer.label, "First Coordinates, Atlas Signals")
+    }
+
+    @MainActor
+    func testAboutOpensFullDescriptionAndBackRestoresPodcastDetail() {
+        app.launchArguments.append("--podknot-detail-long-description")
+        launch(scenario: "populated")
+        tab("Library").tap()
+        app.descendants(matching: .any)["Atlas Signals, PodKnot"].tap()
+
+        XCTAssertFalse(app.buttons["podcast.detail.about"].exists)
+        XCTAssertFalse(app.staticTexts["podcast.detail.description"].exists)
+        app.buttons["podcast.more"].tap()
+        let about = app.buttons["podcast.detail.about"]
+        XCTAssertTrue(about.waitForExistence(timeout: 5))
+        about.tap()
+        XCTAssertTrue(app.staticTexts["About This Podcast"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Atlas Signals"].exists)
+        XCTAssertEqual(app.staticTexts["podcast.about.categories"].label, "Technology · Arts › Design")
+        XCTAssertTrue(app.buttons["podcast.about.website"].isHittable)
+        XCTAssertTrue(app.staticTexts["fixtures.podknot.example"].exists)
+        XCTAssertTrue(app.staticTexts["Copyright"].exists)
+        XCTAssertEqual(app.staticTexts["podcast.detail.copyright"].label, "Copyright © 2026 PodKnot")
+
+        let description = app.staticTexts["podcast.detail.description"]
+        XCTAssertTrue(description.waitForExistence(timeout: 5))
+        XCTAssertTrue(
+            app.staticTexts.matching(
+                NSPredicate(
+                    format: "identifier == %@ AND label ENDSWITH %@",
+                    "podcast.detail.description",
+                    "beyond a short preview."
+                )
+            ).firstMatch.waitForExistence(timeout: 5)
+        )
+        XCTAssertGreaterThan(description.frame.height, 60)
+        XCTAssertFalse(app.staticTexts["Latest episodes"].exists)
+        let capture = XCTAttachment(screenshot: app.screenshot())
+        capture.name = "Full podcast description on About page"
+        capture.lifetime = .keepAlways
+        add(capture)
+
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertFalse(about.exists)
+        XCTAssertFalse(description.exists)
+        XCTAssertTrue(app.staticTexts["Latest episodes"].exists)
+    }
+
+    @MainActor
+    func testEscapedRSSWhitespaceRendersAsSpaceOnAboutPage() {
+        app.launchArguments.append("--podknot-detail-escaped-description")
+        launch(scenario: "populated")
+        tab("Library").tap()
+        app.descendants(matching: .any)["Atlas Signals, PodKnot"].tap()
+        XCTAssertFalse(app.staticTexts["podcast.detail.description"].exists)
+        app.buttons["podcast.more"].tap()
+        app.buttons["podcast.detail.about"].tap()
+
+        XCTAssertTrue(
+            app.staticTexts.matching(
+                NSPredicate(
+                    format: "identifier == %@ AND label == %@",
+                    "podcast.detail.description",
+                    "Stories about our lives and yours."
+                )
+            ).firstMatch.waitForExistence(timeout: 5)
+        )
     }
 
     @MainActor

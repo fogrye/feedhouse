@@ -1,5 +1,19 @@
 import Foundation
 
+public struct PodcastCategory: Codable, Hashable, Sendable {
+    public let name: String
+    public let parent: String?
+
+    public init(name: String, parent: String? = nil) {
+        self.name = name
+        self.parent = parent
+    }
+
+    public var displayName: String {
+        parent.map { "\($0) › \(name)" } ?? name
+    }
+}
+
 public struct Podcast: Codable, Hashable, Sendable {
     public let requestedURL: URL
     public let effectiveURL: URL
@@ -7,6 +21,9 @@ public struct Podcast: Codable, Hashable, Sendable {
     public let author: String?
     public let description: String?
     public let artworkURL: URL?
+    public let websiteURL: URL?
+    public let categories: [PodcastCategory]
+    public let copyright: String?
     public let episodes: [Episode]
 
     public init(
@@ -16,6 +33,9 @@ public struct Podcast: Codable, Hashable, Sendable {
         author: String? = nil,
         description: String? = nil,
         artworkURL: URL? = nil,
+        websiteURL: URL? = nil,
+        categories: [PodcastCategory] = [],
+        copyright: String? = nil,
         episodes: [Episode]
     ) {
         self.requestedURL = requestedURL
@@ -23,9 +43,31 @@ public struct Podcast: Codable, Hashable, Sendable {
         self.title = title
         self.author = author
         self.description = description
+        self.websiteURL = websiteURL
         self.artworkURL = artworkURL
         self.episodes = episodes
+        self.categories = categories
+        self.copyright = copyright
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case requestedURL, effectiveURL, title, author, description, artworkURL, websiteURL, episodes, categories, copyright
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        requestedURL = try container.decode(URL.self, forKey: .requestedURL)
+        effectiveURL = try container.decode(URL.self, forKey: .effectiveURL)
+        title = try container.decode(String.self, forKey: .title)
+        author = try container.decodeIfPresent(String.self, forKey: .author)
+        description = try container.decodeIfPresent(String.self, forKey: .description)
+        artworkURL = try container.decodeIfPresent(URL.self, forKey: .artworkURL)
+        websiteURL = try container.decodeIfPresent(URL.self, forKey: .websiteURL)
+        episodes = try container.decode([Episode].self, forKey: .episodes)
+        categories = try container.decodeIfPresent([PodcastCategory].self, forKey: .categories) ?? []
+        copyright = try container.decodeIfPresent(String.self, forKey: .copyright)
+    }
+
 }
 
 public struct Episode: Codable, Hashable, Sendable {
@@ -89,19 +131,36 @@ public struct DirectoryPodcast: Codable, Hashable, Sendable {
     public let artworkURL: URL?
     public let feedURL: URL
     public let latestReleaseDate: Date?
+    public let categories: [PodcastCategory]
 
     public init(
         title: String,
         author: String? = nil,
         artworkURL: URL? = nil,
         feedURL: URL,
-        latestReleaseDate: Date? = nil
+        latestReleaseDate: Date? = nil,
+        categories: [PodcastCategory] = []
     ) {
         self.title = title
         self.author = author
         self.artworkURL = artworkURL
         self.feedURL = feedURL
         self.latestReleaseDate = latestReleaseDate
+        self.categories = categories
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case title, author, artworkURL, feedURL, latestReleaseDate, categories
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        title = try container.decode(String.self, forKey: .title)
+        author = try container.decodeIfPresent(String.self, forKey: .author)
+        artworkURL = try container.decodeIfPresent(URL.self, forKey: .artworkURL)
+        feedURL = try container.decode(URL.self, forKey: .feedURL)
+        latestReleaseDate = try container.decodeIfPresent(Date.self, forKey: .latestReleaseDate)
+        categories = try container.decodeIfPresent([PodcastCategory].self, forKey: .categories) ?? []
     }
 }
 

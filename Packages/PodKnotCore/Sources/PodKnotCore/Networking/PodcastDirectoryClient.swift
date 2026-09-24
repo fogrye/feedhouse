@@ -55,13 +55,23 @@ public struct PodcastDirectoryClient: Sendable {
                 else {
                     return nil
                 }
+                var seenGenres = Set<String>()
+                let genres: [String] = result.genres ?? result.primaryGenreName.map { [$0] } ?? []
+                let categories: [PodcastCategory] = genres.compactMap { genre in
+                    guard let name = genre.nonEmpty,
+                          name.caseInsensitiveCompare("Podcasts") != .orderedSame,
+                          seenGenres.insert(name.lowercased()).inserted
+                    else { return nil }
+                    return PodcastCategory(name: name)
+                }
                 return DirectoryPodcast(
                     title: title,
                     author: result.artistName?.nonEmpty,
                     artworkURL: result.artworkURL600.flatMap(URL.init(string:))
                         ?? result.artworkURL100.flatMap(URL.init(string:)),
                     feedURL: feedURL,
-                    latestReleaseDate: result.releaseDate.flatMap(dateFormatter.date(from:))
+                    latestReleaseDate: result.releaseDate.flatMap(dateFormatter.date(from:)),
+                    categories: categories
                 )
             }
             return results.isEmpty ? .noResults : .success(results)
@@ -87,6 +97,8 @@ private struct Response: Decodable {
         let artworkURL100: String?
         let feedURL: String?
         let releaseDate: String?
+        let genres: [String]?
+        let primaryGenreName: String?
 
         enum CodingKeys: String, CodingKey {
             case collectionName
@@ -95,6 +107,7 @@ private struct Response: Decodable {
             case artworkURL100 = "artworkUrl100"
             case feedURL = "feedUrl"
             case releaseDate
+            case genres, primaryGenreName
         }
     }
 }

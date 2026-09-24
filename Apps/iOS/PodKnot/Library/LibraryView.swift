@@ -115,8 +115,8 @@ struct LibraryView: View {
                 }
             }
         }
-        .sheet(isPresented: $presentingAddPodcast) {
-            AddPodcastSheet()
+        .navigationDestination(isPresented: $presentingAddPodcast) {
+            AddPodcastView(onPlaybackDockScroll: onPlaybackDockScroll)
         }
         .alert("Couldn’t Unfollow Podcast", isPresented: $unfollowFailed) {
             Button("OK", role: .cancel) {}

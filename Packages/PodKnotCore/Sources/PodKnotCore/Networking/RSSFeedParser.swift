@@ -58,6 +58,9 @@ public struct RSSFeedParser: Sendable {
             author: delegate.channel.author?.nonEmpty,
             description: delegate.channel.description?.nonEmpty,
             artworkURL: delegate.channel.artworkURL,
+            websiteURL: delegate.channel.websiteURL,
+            categories: delegate.channel.categories,
+            copyright: delegate.channel.copyright,
             episodes: episodes
         ))
     }
@@ -120,10 +123,11 @@ public struct RSSFeedParser: Sendable {
 
         guard let fallbackHTML else { return [] }
         let lineBreakTags = #"<\s*br\s*/?\s*>|</\s*(?:p|div|li|h[1-6])\s*>"#
-        let plainText = fallbackHTML
-            .replacingOccurrences(of: lineBreakTags, with: "\n", options: .regularExpression)
-            .replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
-            .decodingCommonHTMLEntities
+        let plainText = RSSFeedText.decodeHTMLEntities(
+            fallbackHTML
+                .replacingOccurrences(of: lineBreakTags, with: "\n", options: .regularExpression)
+                .replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
+        )
         guard let matcher = try? NSRegularExpression(
             pattern: #"^\s*((?:\d+:)?\d+:\d{2}(?:\.\d+)?)\s*(?:[-–—:]\s*)?(.+?)\s*$"#
         ) else {
@@ -156,6 +160,16 @@ private final class Delegate: NSObject, XMLParserDelegate {
         var author: String?
         var description: String?
         var artworkURL: URL?
+        var websiteURL: URL?
+        var categories = [PodcastCategory]()
+        var copyright: String?
+        private var seenCategories = Set<PodcastCategory>()
+
+        mutating func addCategory(_ category: PodcastCategory) {
+            if seenCategories.insert(category).inserted {
+                categories.append(category)
+            }
+        }
     }
 
     struct Item {
@@ -176,6 +190,7 @@ private final class Delegate: NSObject, XMLParserDelegate {
     private var currentItem: Item?
     private var elements = [String]()
     private var text = ""
+    private var categoryFrames = [(name: String?, hasChildren: Bool)]()
 
     func parser(
         _ parser: XMLParser,
@@ -188,6 +203,18 @@ private final class Delegate: NSObject, XMLParserDelegate {
         let qualifiedElement = (qName ?? elementName).lowercased()
         let element = qualifiedElement.rssName
         elements.append(element)
+        if qualifiedElement == "itunes:category",
+           elements.prefix(2) == ["rss", "channel"],
+           elements.dropFirst(2).allSatisfy({ $0 == "category" }),
+           categoryFrames.count == elements.count - 3 {
+            let name = attributeDict["text"]?.nonEmpty
+            if categoryFrames.isEmpty || categoryFrames.last?.name != nil {
+                categoryFrames.append((name: name, hasChildren: false))
+                if name != nil, categoryFrames.count > 1 {
+                    categoryFrames[categoryFrames.count - 2].hasChildren = true
+                }
+            }
+        }
         text = ""
 
         if element == "item" {
@@ -227,6 +254,20 @@ private final class Delegate: NSObject, XMLParserDelegate {
         let element = (qName ?? elementName).rssName
         let value = text.nonEmpty
         let path = elements
+        if (qName ?? elementName).lowercased() == "itunes:category",
+           path.prefix(2) == ["rss", "channel"],
+           categoryFrames.count == path.count - 2,
+           let frame = categoryFrames.popLast() {
+            if let name = frame.name, !frame.hasChildren {
+                let parent = categoryFrames.compactMap(\.name).joined(separator: " › ").nonEmpty
+                channel.addCategory(PodcastCategory(name: name, parent: parent))
+            }
+        }
+        if (qName ?? elementName).lowercased() == "category",
+           path == ["rss", "channel", "category"],
+           let value {
+            channel.addCategory(PodcastCategory(name: value))
+        }
 
         if currentItem != nil {
             updateCurrentItem(element: element, value: value)
@@ -258,6 +299,17 @@ private final class Delegate: NSObject, XMLParserDelegate {
     }
 
     private func updateChannel(element: String, value: String?, path: [String]) {
+        if path == ["rss", "channel", "copyright"] {
+            channel.copyright = value
+        }
+        if path == ["rss", "channel", "link"],
+           let value,
+           let url = URL(string: value),
+           let scheme = url.scheme?.lowercased(),
+           ["http", "https"].contains(scheme),
+           let host = url.host, !host.isEmpty {
+            channel.websiteURL = url
+        }
         switch element {
         case "title": channel.title = value
         case "author": channel.author = value
@@ -269,20 +321,26 @@ private final class Delegate: NSObject, XMLParserDelegate {
     }
 }
 
-private extension String {
-    var nonEmpty: String? {
-        let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
-    }
-
-    var decodingCommonHTMLEntities: String {
-        replacingOccurrences(of: "&nbsp;", with: " ")
+public enum RSSFeedText {
+    public static func decodeHTMLEntities(_ value: String) -> String {
+        guard value.contains("&") else { return value }
+        return value.replacingOccurrences(of: "&nbsp;", with: " ")
+            .replacingOccurrences(of: "&#160;", with: " ")
+            .replacingOccurrences(of: "&#xA0;", with: " ")
+            .replacingOccurrences(of: "&#xa0;", with: " ")
             .replacingOccurrences(of: "&amp;", with: "&")
             .replacingOccurrences(of: "&quot;", with: "\"")
             .replacingOccurrences(of: "&#39;", with: "'")
             .replacingOccurrences(of: "&apos;", with: "'")
             .replacingOccurrences(of: "&lt;", with: "<")
             .replacingOccurrences(of: "&gt;", with: ">")
+    }
+}
+
+private extension String {
+    var nonEmpty: String? {
+        let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     var rssName: String {
