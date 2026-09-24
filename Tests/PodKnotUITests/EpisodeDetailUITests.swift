@@ -138,7 +138,13 @@ final class EpisodeDetailUITests: PodKnotUITestCase {
         scrollToHittable(activeChapter)
         XCTAssertTrue(activeChapter.label.contains("10:50"))
         XCTAssertTrue(activeChapter.label.contains("Forest signals"))
-        XCTAssertTrue(activeChapter.label.contains("Playing"))
+        XCTAssertEqual(activeChapter.value as? String, "Playing")
+        XCTAssertFalse(activeChapter.label.contains("Playing"))
+        XCTAssertFalse(app.staticTexts["Playing"].exists)
+        let activeAppearance = XCTAttachment(screenshot: app.screenshot())
+        activeAppearance.name = "Episode Info active chapter without visible Playing text"
+        activeAppearance.lifetime = .keepAlways
+        add(activeAppearance)
 
         let oneHourChapter = app.descendants(matching: .any)["episode.chapter.4"]
         scrollToHittable(oneHourChapter)
@@ -150,6 +156,16 @@ final class EpisodeDetailUITests: PodKnotUITestCase {
         XCTAssertTrue(tenHourChapter.label.contains("Closing notes on the quiet signals we followed"))
         XCTAssertGreaterThan(tenHourChapter.frame.height, 60)
         XCTAssertLessThanOrEqual(tenHourChapter.frame.height, activeChapter.frame.height * 2)
+
+        let nextChapter = app.descendants(matching: .any)["episode.chapter.3"]
+        scrollToHittable(nextChapter)
+        nextChapter.tap()
+        let chapterSelected = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value == %@", "Playing"),
+            object: nextChapter
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [chapterSelected], timeout: 5), .completed)
+        XCTAssertNotEqual(activeChapter.value as? String, "Playing")
     }
 
     @MainActor

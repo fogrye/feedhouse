@@ -1141,7 +1141,7 @@ final class PlayerMorphAnimator: NSObject, UIViewControllerAnimatedTransitioning
     }
 
     private func defaultExpandedArtworkFrame(in frame: CGRect) -> CGRect {
-        let side = min(frame.width - 64, 264)
+        let side = min(frame.width - 64, 256)
         return CGRect(x: (frame.width - side) / 2, y: frame.height * 0.17, width: side, height: side)
     }
 
@@ -1237,6 +1237,7 @@ final class PlayerInteractionController: NSObject, UIGestureRecognizerDelegate {
         var target = touch.view
         while let view = target, view !== playerView {
             if view.accessibilityIdentifier == "player.speed" { return false }
+            if view is UIScrollView { return false }
             target = view.superview
         }
         return true

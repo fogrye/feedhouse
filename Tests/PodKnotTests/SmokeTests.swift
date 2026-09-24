@@ -127,6 +127,7 @@ final class SmokeTests: XCTestCase {
                 Chapter(title: "Second", startTime: 600),
                 Chapter(title: "Third", startTime: 1_200)
             ],
+            showsChapterHeading: true,
             isEnabled: true,
             accent: .systemTeal
         )

@@ -198,36 +198,11 @@ private extension EpisodeDetailView {
                     Button {
                         play(episode, from: chapter)
                     } label: {
-                        ZStack(alignment: .leading) {
-                            if active {
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(Color.accentColor.opacity(0.12))
-                                    .padding(.horizontal, 8)
-                                Color.accentColor
-                                    .frame(width: 3, height: 20)
-                                    .padding(.leading, 8)
-                            }
-
-                            HStack(alignment: .center, spacing: 10) {
-                                Text(PlaybackProgressFormat.time(chapter.startTime))
-                                    .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
-                                    .frame(width: chapterTimestampWidth, alignment: .leading)
-                                Text(chapter.title)
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(3)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                Spacer(minLength: 8)
-                                if active {
-                                    Text("Playing")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(Color.accentColor)
-                                }
-                            }
-                            .padding(.horizontal, 16)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .frame(minHeight: 36)
-                        .padding(.vertical, 6)
+                        ChapterRowContent(
+                            chapter: chapter,
+                            active: active,
+                            layout: .episodeDetail(timestampWidth: chapterTimestampWidth)
+                        )
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("episode.chapter.\(index)")

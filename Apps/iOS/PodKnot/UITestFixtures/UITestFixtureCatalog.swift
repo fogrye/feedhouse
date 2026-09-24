@@ -147,7 +147,17 @@ enum UITestFixtureCatalog {
         }
     }
 
+    private static let longChapterDuration: TimeInterval = 37_380
+
     static var playerChapters: [Chapter] {
+        if ProcessInfo.processInfo.arguments.contains("--podknot-many-chapters") {
+            return (0 ..< 24).map { index in
+                Chapter(
+                    title: "Field notes \(index + 1): mapping the latest signals and landmarks",
+                    startTime: TimeInterval(index * 80)
+                )
+            }
+        }
         let longTimes = ProcessInfo.processInfo.arguments.contains("--podknot-long-chapter-times")
         let closingTitle = ProcessInfo.processInfo.arguments.contains("--podknot-long-chapter-title")
             ? "Closing notes on the quiet signals we followed through the forest and across the map, "
@@ -169,7 +179,12 @@ enum UITestFixtureCatalog {
         if resetsState {
             UserDefaults.standard.removeObject(forKey: "podknot.theme")
             UserDefaults.standard.removeObject(forKey: DurationDisplayStyle.storageKey)
-            if ProcessInfo.processInfo.arguments.contains("--podknot-hours-duration") {
+            if ProcessInfo.processInfo.arguments.contains("--podknot-minutes-duration") {
+                UserDefaults.standard.set(
+                    DurationDisplayStyle.minutes.rawValue,
+                    forKey: DurationDisplayStyle.storageKey
+                )
+            } else if ProcessInfo.processInfo.arguments.contains("--podknot-hours-duration") {
                 UserDefaults.standard.set(
                     DurationDisplayStyle.hoursMinutesSeconds.rawValue,
                     forKey: DurationDisplayStyle.storageKey
@@ -239,10 +254,15 @@ enum UITestFixtureCatalog {
             }
             if scenario == .populated || scenario == .offlineDownloaded ||
                 scenario == .syncUseServer || scenario == .syncMerge {
-                try await store.setQueue([
-                    EpisodeID(feedID: feedID, guid: "atlas-002"),
-                    EpisodeID(feedID: feedID, guid: "atlas-003")
-                ])
+                let queue = ProcessInfo.processInfo.arguments.contains("--podknot-scroll-queue")
+                    ? (2 ... 9).map {
+                        EpisodeID(feedID: feedID, guid: String(format: "atlas-%03d", $0))
+                    }
+                    : [
+                        EpisodeID(feedID: feedID, guid: "atlas-002"),
+                        EpisodeID(feedID: feedID, guid: "atlas-003")
+                    ]
+                try await store.setQueue(queue)
             }
             if scenario == .syncUseServer || scenario == .syncMerge {
                 try await store.setPlayed(EpisodeID(feedID: feedID, guid: "atlas-004"), isPlayed: true)
@@ -313,7 +333,11 @@ enum UITestFixtureCatalog {
     static func configure(_ engine: ManualPlaybackEngine, for scenario: Scenario) {
         switch scenario {
         case .populated, .playerPaused, .playerChapters, .offlineDownloaded, .syncUseServer, .syncMerge:
-            engine.emitPrepared(duration: 1979)
+            engine.emitPrepared(
+                duration: scenario == .playerChapters
+                    && ProcessInfo.processInfo.arguments.contains("--podknot-long-chapter-times")
+                    ? longChapterDuration : 1979
+            )
             let defaultPosition = scenario == .playerPaused || scenario == .playerChapters ||
                 scenario == .offlineDownloaded || scenario == .syncUseServer || scenario == .syncMerge
                 ? 768.0 : 0
@@ -416,7 +440,7 @@ enum UITestFixtureCatalog {
 
     private static let atlasFirstEpisodeDescription = #"""
         <p>A <strong>first dispatch</strong> from the <em>edge of the map</em>.</p>
-        <p>This dispatch maps the trail beyond the familiar landmarks.</p>
+        <p>This dispatch maps the trail beyond the familiar landmarks and unfamiliar terrain, tracing every faint signal until the next expedition finally comes into view.</p>
         <p>It records the weather, terrain, and signals found along the route.</p>
         <p>The final coordinates point toward the next expedition.</p>
         <p>Read the <a href="https://fixtures.podknot.example/atlas-001">Atlas field notes</a>.</p>
@@ -438,7 +462,9 @@ enum UITestFixtureCatalog {
             publicationDate: hasManyEpisodesFixture
                 || ProcessInfo.processInfo.arguments.contains("--podknot-library-date-order")
                 ? Date(timeIntervalSince1970: data.date) : nil,
-            duration: data.duration,
+            duration: number == 1 && scenario == .playerChapters
+                && ProcessInfo.processInfo.arguments.contains("--podknot-long-chapter-times")
+                ? longChapterDuration : data.duration,
             chapters: number == 1 && scenario == .playerChapters ? playerChapters : []
         )
     }
@@ -478,6 +504,7 @@ enum UITestFixtureCatalog {
     private static func dockScrollEpisodes(for scenario: Scenario) -> [Episode] {
         guard scenario == .populated,
               ProcessInfo.processInfo.arguments.contains("--podknot-dock-scroll-fixture")
+                || ProcessInfo.processInfo.arguments.contains("--podknot-scroll-queue")
         else {
             return []
         }

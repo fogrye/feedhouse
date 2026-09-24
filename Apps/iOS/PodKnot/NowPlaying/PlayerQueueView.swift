@@ -28,51 +28,34 @@ struct PlayerQueueView: View {
             .accessibilityLabel("Minimize player")
             .frame(maxWidth: .infinity)
 
-            List {
-                currentEpisode
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
+            currentEpisode
+            queueHeader
+            Divider()
+                .padding(.horizontal, 16)
+                .accessibilityHidden(true)
 
-                Section {
-                    if player.queue.isEmpty {
-                        ContentUnavailableView(
-                            "Up Next Is Empty",
-                            systemImage: "text.line.first.and.arrowtriangle.forward",
-                            description: Text("Episodes you add will appear here.")
-                        )
-                        .accessibilityIdentifier("queue.empty")
-                        .listRowBackground(Color.clear)
-                    } else {
-                        ForEach(Array(player.queue.enumerated()), id: \.element.episodeID) { index, row in
-                            queueRow(row, at: index)
-                        }
+            if player.queue.isEmpty {
+                Spacer(minLength: 0)
+                ContentUnavailableView(
+                    "Up Next Is Empty",
+                    systemImage: "text.line.first.and.arrowtriangle.forward",
+                    description: Text("Episodes you add will appear here.")
+                )
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("queue.empty")
+                Spacer(minLength: 0)
+            } else {
+                List {
+                    ForEach(Array(player.queue.enumerated()), id: \.element.episodeID) { index, row in
+                        queueRow(row, at: index)
+                            .listRowSeparator(.hidden, edges: .top)
+                            .listRowSeparator(index == player.queue.count - 1 ? .hidden : .visible, edges: .bottom)
                     }
-                } header: {
-                    HStack {
-                        Text("Up Next")
-                            .font(.title2.weight(.bold))
-                        Text("\(player.queue.count)")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        if !player.queue.isEmpty {
-                            Button("Clear Up Next", systemImage: "trash", role: .destructive) {
-                                confirmingClear = true
-                            }
-                            .tint(.red)
-                            .accessibilityIdentifier("player.queue.clear")
-                        }
-                    }
-                    .textCase(nil)
-                    .padding(.horizontal, 20)
-                    .padding(.top, 12)
-                    .padding(.bottom, 4)
                 }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .accessibilityIdentifier("queue.list")
             }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
-            .accessibilityIdentifier("queue.list")
         }
         .background {
             Color.clear
@@ -104,31 +87,55 @@ struct PlayerQueueView: View {
 
 private extension PlayerQueueView {
 
-    private var currentEpisode: some View {
-        HStack(spacing: 12) {
-            PreparedArtworkView(prepared: prepared, cornerRadius: 12)
-                .frame(width: 56, height: 56)
-
-            VStack(alignment: .leading, spacing: 3) {
-                FadingMultilineText(title: prepared.title)
-                Text(prepared.podcastTitle)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+    private var queueHeader: some View {
+        HStack {
+            Text("Up Next")
+                .font(.title3.weight(.semibold))
+            Text("\(player.queue.count)")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            Spacer()
+            if !player.queue.isEmpty {
+                Button("Clear", systemImage: "trash", role: .destructive) {
+                    confirmingClear = true
+                }
+                .tint(.red)
+                .accessibilityIdentifier("player.queue.clear")
             }
-            Spacer(minLength: 0)
-            Button(action: onCollapseQueue) {
+        }
+        .textCase(nil)
+        .padding(.horizontal, 20)
+        .padding(.top, 12)
+        .padding(.bottom, 4)
+    }
+
+    private var currentEpisode: some View {
+        Button(action: onCollapseQueue) {
+            HStack(spacing: 12) {
+                PreparedArtworkView(prepared: prepared, cornerRadius: 12)
+                    .frame(width: 56, height: 56)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    FadingMultilineText(title: prepared.title)
+                    Text(prepared.podcastTitle)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
                 Image(systemName: "chevron.down")
                     .font(.headline.weight(.semibold))
                     .foregroundStyle(.tint)
                     .frame(width: 44, height: 44)
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("queue.close")
-            .accessibilityLabel("Close Up Next")
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 12)
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("queue.close")
+        .accessibilityLabel("Close Up Next")
         .background {
             Color.clear
                 .accessibilityElement(children: .ignore)
@@ -358,5 +365,128 @@ private extension PlayerQueueView {
 
     private func queueIdentifier(for episodeID: EpisodeID) -> String {
         "queue.row.\(episodeID.feedID.rawValue):\(episodeID.guid)"
+    }
+}
+
+struct PlayerChaptersView: View {
+    let player: PlayerProxy
+    let prepared: PreparedSnapshot
+    let chapters: [Chapter]
+    let onMinimize: () -> Void
+    let onCollapse: () -> Void
+
+    private var activeIndex: Int {
+        guard player.clock.identity == prepared.identity else { return 0 }
+        return chapters.lastIndex { $0.startTime <= player.clock.position } ?? 0
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Button(action: onMinimize) {
+                Capsule()
+                    .fill(.primary.opacity(0.55))
+                    .frame(width: 36, height: 5)
+                    .frame(width: 44, height: 26)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("player.grabber")
+            .accessibilityLabel("Minimize player")
+            .frame(maxWidth: .infinity)
+
+            Button(action: onCollapse) {
+                HStack(spacing: 12) {
+                    PreparedArtworkView(prepared: prepared, cornerRadius: 12)
+                        .frame(width: 56, height: 56)
+                    VStack(alignment: .leading, spacing: 3) {
+                        FadingMultilineText(title: prepared.title)
+                        Text(prepared.podcastTitle)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.down")
+                        .font(.headline.weight(.semibold))
+                        .foregroundStyle(.tint)
+                        .frame(width: 44, height: 44)
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("chapters.close")
+            .accessibilityLabel("Close Chapters")
+
+            HStack {
+                Text("Chapters")
+                    .font(.title3.weight(.semibold))
+                Text("\(activeIndex + 1) of \(chapters.count)")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("chapters.activeCount")
+                Spacer()
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 12)
+            .padding(.bottom, 4)
+            Divider()
+                .padding(.horizontal, 16)
+                .accessibilityHidden(true)
+
+            ScrollViewReader { scroll in
+                List {
+                    ForEach(chapters.indices, id: \.self) { index in
+                        chapterRow(index)
+                            .id(index)
+                            .listRowInsets(EdgeInsets())
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden, edges: .top)
+                            .listRowSeparator(index == chapters.count - 1 ? .hidden : .visible, edges: .bottom)
+                    }
+                }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .accessibilityIdentifier("chapters.list")
+                .onAppear {
+                    Task { @MainActor in
+                        await Task.yield()
+                        scroll.scrollTo(activeIndex, anchor: .center)
+                    }
+                }
+                .onChange(of: activeIndex) { _, index in
+                    withAnimation { scroll.scrollTo(index, anchor: .center) }
+                }
+            }
+        }
+        .background {
+            Color.clear
+                .accessibilityElement(children: .ignore)
+                .accessibilityIdentifier("player.chapters.expanded")
+                .allowsHitTesting(false)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    private func chapterRow(_ index: Int) -> some View {
+        let chapter = chapters[index]
+        let active = player.clock.identity == prepared.identity && index == activeIndex
+        return Button {
+            guard player.playback.identity == prepared.identity else { return }
+            player.seek(to: chapter.startTime)
+            if player.playback.state == .paused {
+                player.resumePlayback()
+            }
+            onCollapse()
+        } label: {
+            ChapterRowContent(chapter: chapter, active: active, layout: .player)
+        }
+        .buttonStyle(.plain)
+        .disabled(player.playback.identity != prepared.identity || player.playback.state == .failed)
+        .accessibilityIdentifier("player.chapter.\(index)")
+        .accessibilityLabel("Chapter \(index + 1), \(chapter.title), \(PlaybackProgressFormat.time(chapter.startTime))")
+        .accessibilityValue(active ? (player.playback.state == .playing ? "Playing" : "Current chapter") : "")
+        .accessibilityHint("Seeks to this chapter and plays it.")
     }
 }

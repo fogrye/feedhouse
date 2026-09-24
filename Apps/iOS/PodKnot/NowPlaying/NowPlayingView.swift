@@ -10,6 +10,7 @@ struct NowPlayingView: View {
     @Environment(LibraryStore.self) private var libraryStore
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var presentingQueue = false
+    @State private var presentingChapters = false
     @State private var markingPlayedFailed = false
     @State private var pendingPlayedMutations: Set<EpisodeID> = []
     @AppStorage("playback.customRate") private var customRate = 0.0
@@ -37,6 +38,9 @@ struct NowPlayingView: View {
             .frame(width: viewport.size.width, height: viewport.size.height)
         }
         .ignoresSafeArea()
+        .onChange(of: player.prepared?.identity) { _, _ in
+            presentingChapters = false
+        }
         .interactiveDismissDisabled()
         .alert("Couldn’t Update Episode Status", isPresented: $markingPlayedFailed) {
             Button("OK", role: .cancel) {}
@@ -67,7 +71,25 @@ private extension NowPlayingView {
                     )
                     .frame(width: contentWidth)
                     .frame(maxHeight: .infinity)
-                    playerControls(prepared, width: contentWidth)
+                    expandedListBoundary(width: contentWidth)
+                    expandedPlaybackFooter(prepared, width: contentWidth)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if presentingChapters,
+                          player.playback.identity == prepared.identity,
+                          let chapters = PlaybackProgressView.availableChapters(
+                            prepared.chapters, duration: player.playback.duration
+                          ) {
+                    PlayerChaptersView(
+                        player: player,
+                        prepared: prepared,
+                        chapters: chapters,
+                        onMinimize: onMinimize,
+                        onCollapse: { presentingChapters = false }
+                    )
+                    .frame(width: contentWidth)
+                    .frame(maxHeight: .infinity)
+                    expandedListBoundary(width: contentWidth)
+                    expandedPlaybackFooter(prepared, width: contentWidth)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
                     minimizeControl
@@ -128,7 +150,7 @@ private extension NowPlayingView {
         VStack(spacing: 0) {
             Spacer(minLength: 0)
             playerArtwork(prepared)
-                .frame(width: 224, height: 224)
+                .frame(width: 256, height: 256)
                 .layoutPriority(-1)
             Spacer(minLength: 32)
             titleBlock(prepared)
@@ -168,10 +190,7 @@ private extension NowPlayingView {
     private func playbackFooter(_ prepared: PreparedSnapshot, width: CGFloat) -> some View {
         let sectionWidth = max(0, width - 32)
         return VStack(spacing: 0) {
-            PlaybackProgressView(player: player, chapters: prepared.chapters)
-            .frame(width: sectionWidth, alignment: .leading)
-            .padding(.horizontal, 16)
-            .padding(.top, 2)
+            playbackProgress(prepared, width: sectionWidth)
             episodeContext(prepared)
                 .frame(width: sectionWidth, alignment: .leading)
                 .padding(.horizontal, 16)
@@ -180,6 +199,37 @@ private extension NowPlayingView {
         }
         .frame(width: width)
     }
+    private func expandedPlaybackFooter(_ prepared: PreparedSnapshot, width: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            playbackProgress(prepared, width: max(0, width - 32), showsChapterHeading: false)
+            playerControls(prepared, width: width)
+        }
+        .frame(width: width)
+    }
+    private func playbackProgress(
+        _ prepared: PreparedSnapshot,
+        width: CGFloat,
+        showsChapterHeading: Bool = true
+    ) -> some View {
+        PlaybackProgressView(
+            player: player,
+            chapters: prepared.chapters,
+            showsChapterHeading: showsChapterHeading
+        ) {
+            guard player.playback.identity == prepared.identity else { return }
+            presentingChapters = true
+        }
+        .frame(width: width, alignment: .leading)
+        .padding(.horizontal, 16)
+        .padding(.top, 2)
+    }
+    private func expandedListBoundary(width: CGFloat) -> some View {
+        Divider()
+            .padding(.horizontal, 16)
+            .frame(width: width)
+            .accessibilityHidden(true)
+    }
+
     private func playerControls(_ prepared: PreparedSnapshot, width: CGFloat) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 26) {
@@ -219,39 +269,35 @@ private extension NowPlayingView {
     }
 }
 private extension NowPlayingView {
-    @ViewBuilder
     private func episodeContext(_ prepared: PreparedSnapshot) -> some View {
-        let metadata = episodeMetadata(for: prepared)
-        VStack(alignment: .leading, spacing: 4) {
-            Text("ABOUT THIS EPISODE")
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(.secondary)
-            if let description = prepared.description, !description.isEmpty {
-                Button {
-                    onOpenEpisode(prepared.identity.episodeID, true)
-                } label: {
-                    EpisodeNotesText(notes: description, accessibilityIdentifier: "player.description.label")
+        Button {
+            onOpenEpisode(prepared.identity.episodeID, true)
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("ABOUT THIS EPISODE")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+                if let description = prepared.description, !description.isEmpty {
+                    FadingEpisodeDescription(notes: description)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .foregroundStyle(.primary)
+                } else {
+                    Text(transportLabel)
                         .font(.subheadline)
-                        .lineLimit(2)
+                        .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(.primary)
-                .accessibilityIdentifier("player.description")
-                .accessibilityHint("Opens the episode information with its description expanded.")
-            } else {
-                Text(transportLabel)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
             }
-            if !metadata.isEmpty {
-                Text(metadata.joined(separator: " · "))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("player.description")
+        .accessibilityHint(
+            prepared.description?.isEmpty == false
+                ? "Opens the episode information with its description expanded."
+                : "Opens the episode information."
+        )
     }
     private func bottomDock(_ prepared: PreparedSnapshot) -> some View {
         HStack(spacing: 0) {
@@ -273,6 +319,7 @@ private extension NowPlayingView {
     }
     private var queueDockControl: some View {
         Button {
+            presentingChapters = false
             presentingQueue.toggle()
         } label: {
             VStack(spacing: 4) {
@@ -340,13 +387,6 @@ private extension NowPlayingView {
                 markingPlayedFailed = true
             }
         }
-    }
-    private func episodeMetadata(for prepared: PreparedSnapshot) -> [String] {
-        [
-            prepared.author,
-            prepared.publicationDate?.formatted(date: .abbreviated, time: .omitted),
-            prepared.duration.map(PlaybackProgressFormat.time)
-        ].compactMap { $0 }
     }
     private var transportLabel: String {
         switch player.playback.state {

@@ -20,6 +20,7 @@ final class ChapterSeekBarView: UISlider {
 
     private var duration: TimeInterval?
     private var chapters: [Chapter] = []
+    private var showsChapterHeading = false
     private var dragStartTrackX: CGFloat = 0
     private var dragStartX: CGFloat = 0
     private var dragChapterStarts: [TimeInterval] = []
@@ -55,11 +56,13 @@ final class ChapterSeekBarView: UISlider {
         duration: TimeInterval?,
         position: TimeInterval,
         chapters: [Chapter],
+        showsChapterHeading: Bool,
         isEnabled: Bool,
         accent: UIColor
     ) {
         self.duration = duration
         self.chapters = chapters
+        self.showsChapterHeading = showsChapterHeading
         self.position = clamped(position)
         self.isEnabled = isEnabled
         self.accent = accent
@@ -145,7 +148,7 @@ final class ChapterSeekBarView: UISlider {
     private var trackFrame: CGRect {
         CGRect(
             x: Self.thumbDiameter / 2,
-            y: usesChapters ? 30 : 10,
+            y: usesChapters && showsChapterHeading ? 30 : 10,
             width: max(0, bounds.width - Self.thumbDiameter),
             height: Self.trackHeight
         )

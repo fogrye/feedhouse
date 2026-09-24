@@ -101,6 +101,98 @@ final class PlayerUITests: PodKnotUITestCase {
         XCTAssertTrue(app.staticTexts["episode.detail.title"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Show less"].waitForExistence(timeout: 5))
     }
+    @MainActor
+    func testPlayerDescriptionBlockOpensExpandedEpisodeDescriptionFromHeadingAndEdge() {
+        launch(scenario: "playerPaused")
+
+        let player = openPlayer()
+        let description = app.buttons["player.description"]
+        reveal(description, in: player)
+        XCTAssertTrue(description.waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(description.frame.height, 40)
+        XCTAssertTrue(description.label.contains("ABOUT THIS EPISODE"))
+        XCTAssertFalse(app.buttons["player.details"].exists)
+        let descriptionAppearance = XCTAttachment(screenshot: app.screenshot())
+        descriptionAppearance.name = "Player episode description without arrow"
+        descriptionAppearance.lifetime = .keepAlways
+        add(descriptionAppearance)
+        description.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.1)).tap()
+        XCTAssertTrue(app.staticTexts["episode.detail.title"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Show less"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["episode.notes"].label.contains("final coordinates"))
+
+        launch(scenario: "playerPaused")
+        let reopenedPlayer = openPlayer()
+        let reopenedDescription = app.buttons["player.description"]
+        reveal(reopenedDescription, in: reopenedPlayer)
+        reopenedDescription.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.1)).tap()
+        XCTAssertTrue(app.staticTexts["episode.detail.title"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Show less"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testPlayerChapterPickerSelectsAChapterAndSeeksPlayback() {
+        launch(scenario: "playerChapters")
+
+        _ = openPlayer()
+        let chapterPicker = app.buttons["player.chapters"]
+        XCTAssertTrue(chapterPicker.waitForExistence(timeout: 5))
+        XCTAssertTrue(chapterPicker.label.contains("3 of 6"))
+        chapterPicker.tap()
+
+        let chapterList = app.descendants(matching: .any)["chapters.list"]
+        XCTAssertTrue(chapterList.waitForExistence(timeout: 5))
+        let activeChapter = app.staticTexts["chapters.activeCount"]
+        XCTAssertTrue(activeChapter.waitForExistence(timeout: 5))
+        XCTAssertEqual(activeChapter.label, "3 of 6")
+        XCTAssertFalse(app.buttons["player.chapters"].exists)
+        XCTAssertFalse(app.staticTexts["ABOUT THIS EPISODE"].exists)
+        XCTAssertFalse(app.buttons["player.description"].exists)
+        let progress = app.sliders["player.progress"]
+        XCTAssertTrue(progress.waitForExistence(timeout: 5))
+        guard let initialProgress = progress.value as? String else {
+            return XCTFail("Expanded chapter seek bar should expose its playback position.")
+        }
+        progress.adjust(toNormalizedSliderPosition: 0.95)
+        XCTAssertNotEqual(progress.value as? String, initialProgress)
+        let chapterCountUpdated = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label == %@", "6 of 6"),
+            object: activeChapter
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [chapterCountUpdated], timeout: 5), .completed)
+
+        XCTAssertTrue(chapterList.waitForExistence(timeout: 5))
+        let expandedAppearance = XCTAttachment(screenshot: app.screenshot())
+        expandedAppearance.name = "Expanded player chapter picker"
+        expandedAppearance.lifetime = .keepAlways
+        add(expandedAppearance)
+        let selectedChapter = app.descendants(matching: .any)["player.chapter.5"]
+        for _ in 0 ..< 5 where !selectedChapter.isHittable {
+            chapterList.swipeUp()
+        }
+        let chapterIsHittable = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "hittable == true"),
+            object: selectedChapter
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [chapterIsHittable], timeout: 5), .completed)
+        selectedChapter.tap()
+        let closeChapters = app.buttons["chapters.close"]
+        if closeChapters.exists {
+            closeChapters.tap()
+        }
+
+        XCTAssertTrue(progress.waitForExistence(timeout: 5))
+        XCTAssertEqual(progress.value as? String, "27:20 of 32:59")
+        let collapsedChapterCount = app.buttons["player.chapters"]
+        XCTAssertTrue(collapsedChapterCount.waitForExistence(timeout: 5))
+        XCTAssertTrue(collapsedChapterCount.label.contains("6 of 6"))
+        XCTAssertTrue(app.staticTexts["ABOUT THIS EPISODE"].waitForExistence(timeout: 5))
+        let normalPlayerAppearance = XCTAttachment(screenshot: app.screenshot())
+        normalPlayerAppearance.name = "Normal player after chapter selection"
+        normalPlayerAppearance.lifetime = .keepAlways
+        add(normalPlayerAppearance)
+    }
+
 
     @MainActor
     func testPlayerTitlesOpenEpisodeAndPodcast() {
@@ -307,9 +399,10 @@ final class PlayerUITests: PodKnotUITestCase {
         launch(scenario: "playerPaused")
         tab("Settings").tap()
         let format = app.descendants(matching: .any)["settings.durationFormat"]
-        XCTAssertTrue(format.waitForExistence(timeout: 5))
         format.tap()
-        app.buttons["Minutes (100:00)"].tap()
+        let minutes = app.buttons["Minutes (100:00)"]
+        XCTAssertTrue(minutes.waitForExistence(timeout: 5))
+        minutes.tap()
         let player = openPlayer()
         let speed = app.buttons["player.speed"]
         reveal(speed, in: player)
@@ -351,14 +444,12 @@ final class PlayerUITests: PodKnotUITestCase {
 
         let player = openPlayer()
         let chapterHeading = app.staticTexts.matching(
-            NSPredicate(format: "label CONTAINS %@", "Chapter 3 · Forest signals")
+            NSPredicate(format: "label CONTAINS %@", "Chapter 3")
         ).firstMatch
         XCTAssertTrue(chapterHeading.waitForExistence(timeout: 5))
-        let chapterCount = app.staticTexts.matching(
-            NSPredicate(format: "label CONTAINS %@", "Chapter 3 of 6")
-        ).firstMatch
+        let chapterCount = app.buttons["player.chapters"]
         XCTAssertTrue(chapterCount.waitForExistence(timeout: 5))
-
+        XCTAssertTrue(chapterCount.label.contains("3 of 6"))
         let progress = app.sliders["player.progress"]
         reveal(progress, in: player)
         guard let restoredValue = progress.value as? String else {

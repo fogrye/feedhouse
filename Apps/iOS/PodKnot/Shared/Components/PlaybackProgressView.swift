@@ -6,22 +6,35 @@ import UIKit
 struct PlaybackProgressView: View {
     let player: PlayerProxy
     let chapters: [Chapter]
+    let onOpenChapters: (() -> Void)?
+    let showsChapterHeading: Bool
 
     @State private var draft: TimeInterval?
     @State private var draftIdentity: PlaybackIdentity?
     @State private var isScrubbing = false
 
-    init(player: PlayerProxy, chapters: [Chapter] = []) {
+    init(
+        player: PlayerProxy,
+        chapters: [Chapter] = [],
+        showsChapterHeading: Bool = true,
+        onOpenChapters: (() -> Void)? = nil
+    ) {
         self.player = player
         self.chapters = chapters
+        self.showsChapterHeading = showsChapterHeading
+        self.onOpenChapters = onOpenChapters
     }
 
     var body: some View {
         Group {
             if let chapters = validChapters {
-                chapterProgress(chapters)
+                if showsChapterHeading {
+                    chapterProgress(chapters)
+                } else {
+                    plainProgress(chapters: chapters)
+                }
             } else {
-                plainProgress
+                plainProgress(chapters: [])
             }
         }
         .onChange(of: player.playback.identity) { _, _ in
@@ -42,9 +55,9 @@ struct PlaybackProgressView: View {
         }
     }
 
-    private var plainProgress: some View {
+    private func plainProgress(chapters: [Chapter]) -> some View {
         ZStack(alignment: .topLeading) {
-            seekBar(chapters: [], height: 52)
+            seekBar(chapters: chapters, showsChapterHeading: false)
             timeLabels
                 .offset(y: 31)
         }
@@ -55,7 +68,7 @@ struct PlaybackProgressView: View {
         let index = activeChapterIndex(in: chapters)
 
         return ZStack(alignment: .topLeading) {
-            seekBar(chapters: chapters, height: 88)
+            seekBar(chapters: chapters, showsChapterHeading: true)
 
             HStack(alignment: .top) {
                 Text("Chapter \(index + 1) · \(chapters[index].title)")
@@ -63,12 +76,29 @@ struct PlaybackProgressView: View {
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                 Spacer(minLength: 8)
-                Text("Chapter \(index + 1) of \(chapters.count)")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.secondary)
+                if let onOpenChapters {
+                    Button(action: onOpenChapters) {
+                        HStack(spacing: 4) {
+                            Text("Chapter \(index + 1) of \(chapters.count)")
+                            Image(systemName: "chevron.up")
+                                .font(.system(size: 9, weight: .semibold))
+                        }
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.tint)
+                        .padding(.trailing, 4)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("player.chapters")
+                    .accessibilityLabel("Chapters, \(index + 1) of \(chapters.count)")
+                    .accessibilityHint("Opens the chapter picker.")
+                } else {
+                    Text("Chapter \(index + 1) of \(chapters.count)")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
             }
-            .accessibilityElement(children: .combine)
-            .allowsHitTesting(false)
+            .accessibilityElement(children: .contain)
 
             timeLabels
                 .offset(y: 51)
@@ -76,17 +106,18 @@ struct PlaybackProgressView: View {
         .frame(height: 88)
     }
 
-    private func seekBar(chapters: [Chapter], height: CGFloat) -> some View {
+    private func seekBar(chapters: [Chapter], showsChapterHeading: Bool) -> some View {
         ProgressSeekBar(
             duration: duration,
             position: displayedPosition,
             chapters: chapters,
+            showsChapterHeading: showsChapterHeading,
             isEnabled: canSeek,
             onEditingChanged: editingChanged,
             onValueChanged: updateDraft
         )
         .frame(maxWidth: .infinity)
-        .frame(height: height)
+        .frame(height: showsChapterHeading ? 88 : 52)
     }
 
     private var timeLabels: some View {
@@ -113,8 +144,12 @@ struct PlaybackProgressView: View {
     }
 
     private var validChapters: [Chapter]? {
+        Self.availableChapters(chapters, duration: duration)
+    }
+
+    static func availableChapters(_ chapters: [Chapter], duration: TimeInterval?) -> [Chapter]? {
         guard let duration,
-              canSeek,
+              ProgressRules.canSeek(duration: duration),
               chapters.count >= 2,
               chapters.allSatisfy({ $0.startTime.isFinite && $0.startTime >= 0 && $0.startTime < duration })
         else {
@@ -127,7 +162,6 @@ struct PlaybackProgressView: View {
         guard zip(normalized, normalized.dropFirst()).allSatisfy({ $0.startTime < $1.startTime }) else {
             return nil
         }
-
         return normalized
     }
 
@@ -166,6 +200,7 @@ private struct ProgressSeekBar: UIViewRepresentable {
     let duration: TimeInterval?
     let position: TimeInterval
     let chapters: [Chapter]
+    let showsChapterHeading: Bool
     let isEnabled: Bool
     let onEditingChanged: (Bool) -> Void
     let onValueChanged: (TimeInterval) -> Void
@@ -187,6 +222,7 @@ private struct ProgressSeekBar: UIViewRepresentable {
             duration: duration,
             position: position,
             chapters: chapters,
+            showsChapterHeading: showsChapterHeading,
             isEnabled: isEnabled,
             accent: UIColor(AppTheme.petrol.primary)
         )

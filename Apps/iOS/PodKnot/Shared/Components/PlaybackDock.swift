@@ -144,6 +144,7 @@ struct PlaybackDock: View {
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var draggedTabX: CGFloat?
     private static let tabSelectionAnimation = Animation.interactiveSpring(
         response: 0.32,
@@ -151,22 +152,28 @@ struct PlaybackDock: View {
         blendDuration: 0.1
     )
     var body: some View {
-        GlassEffectContainer(spacing: 12) {
-            if reduceTransparency {
-                dockContent
-                    .background {
-                        RoundedRectangle(cornerRadius: 24, style: .continuous)
-                            .fill(colorScheme == .dark ? Color.black : Color.white)
-                    }
-            } else {
-                dockContent
-                    .glassEffect(.regular, in: .rect(cornerRadius: 24))
+        GeometryReader { geometry in
+            let width = horizontalSizeClass == .regular
+                ? min(370, geometry.size.width - 32)
+                : geometry.size.width - 32
+            GlassEffectContainer(spacing: 12) {
+                if reduceTransparency {
+                    dockContent(width: width)
+                        .background {
+                            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                                .fill(colorScheme == .dark ? Color.black : Color.white)
+                        }
+                } else {
+                    dockContent(width: width)
+                        .glassEffect(.regular, in: .rect(cornerRadius: 24))
+                }
             }
+            .frame(maxWidth: .infinity)
         }
-        .padding(.horizontal, 16)
+        .frame(height: Self.contentHeight(isCompact: isCompact, hasPlayer: player.prepared != nil))
     }
 
-    private var dockContent: some View {
+    private func dockContent(width: CGFloat) -> some View {
         ZStack(alignment: .topLeading) {
             if player.prepared != nil {
                 MiniPlayer(
@@ -176,13 +183,13 @@ struct PlaybackDock: View {
                     showsBackground: false,
                     onOpen: onOpen
                 )
-                .frame(width: isCompact ? 294 : 346, height: isCompact ? 56 : 58)
-                .position(x: isCompact ? 223 : 185, y: isCompact ? 28 : 33)
+                .frame(width: isCompact ? width - 76 : width - 24, height: isCompact ? 56 : 58)
+                .position(x: isCompact ? (width + 76) / 2 : width / 2, y: isCompact ? 28 : 33)
             }
 
             navigationTabs
-                .frame(width: 370, height: isCompact ? 56 : 60)
-                .position(x: 185, y: player.prepared == nil ? 34 : isCompact ? 28 : 92)
+                .frame(width: width, height: isCompact ? 56 : 60)
+                .position(x: width / 2, y: player.prepared == nil ? 34 : isCompact ? 28 : 92)
                 .allowsHitTesting(!isCompact)
                 .accessibilityHidden(isCompact)
 
@@ -200,7 +207,7 @@ struct PlaybackDock: View {
             }
         }
         .frame(
-            width: 370,
+            width: width,
             height: Self.contentHeight(isCompact: isCompact, hasPlayer: player.prepared != nil),
             alignment: .topLeading
         )
