@@ -150,6 +150,17 @@ final class AppShellUITests: PodKnotUITestCase {
         tab("Library").tap()
         XCTAssertTrue(app.staticTexts["podcast.detail.title"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["player.mini"].waitForExistence(timeout: 5))
+
+        tab("Library").tap()
+        XCTAssertTrue(app.navigationBars["Library"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["podcast.detail.title"].exists)
+
+        tab("Settings").tap()
+        app.buttons["settings.theme.link"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["settings.theme"].waitForExistence(timeout: 5))
+        tab("Settings").tap()
+        XCTAssertTrue(app.buttons["settings.theme.link"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.descendants(matching: .any)["settings.theme"].exists)
     }
 
     @MainActor
@@ -216,6 +227,32 @@ final class AppShellUITests: PodKnotUITestCase {
 
         XCTAssertTrue(app.descendants(matching: .any)["playback.dock.expanded"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.navigationBars["Home"].exists)
+    }
+
+    @MainActor
+    func testCompactSelectedTabExpandsBeforeReturningToRoot() {
+        app.launchArguments.append("--podknot-dock-scroll-fixture")
+        launch(scenario: "populated")
+
+        let podcast = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
+        XCTAssertTrue(podcast.waitForExistence(timeout: 5))
+        podcast.tap()
+        let detailTitle = app.staticTexts["podcast.detail.title"]
+        XCTAssertTrue(detailTitle.waitForExistence(timeout: 5))
+
+        let compactDock = app.descendants(matching: .any)["playback.dock.compact"]
+        let detail = app.scrollViews.firstMatch
+        for _ in 0 ..< 5 where !compactDock.exists {
+            detail.swipeUp()
+        }
+        XCTAssertTrue(compactDock.waitForExistence(timeout: 5))
+        compactDock.buttons["playback.dock.selectedTab"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["playback.dock.expanded"].waitForExistence(timeout: 5))
+        XCTAssertTrue(detailTitle.exists)
+
+        tab("Library").tap()
+        XCTAssertTrue(app.navigationBars["Library"].waitForExistence(timeout: 5))
+        XCTAssertFalse(detailTitle.exists)
     }
 
     @MainActor

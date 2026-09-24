@@ -22,6 +22,9 @@ struct AppShell: View {
     @State private var libraryPath = NavigationPath()
     @State private var upNextPath = NavigationPath()
     @State private var settingsPath = NavigationPath()
+    // Closure-based NavigationLinks do not populate NavigationPath; rebuild their stacks on reselection.
+    @State private var upNextStackReset = 0
+    @State private var settingsStackReset = 0
     @State private var playerPresentation = PlayerMorphPresentationState()
     @State private var isPlaybackDockCompact = false
     var body: some View {
@@ -39,7 +42,7 @@ struct AppShell: View {
             PlaybackDock(
                 player: player,
                 theme: theme,
-                selection: $selection,
+                selection: Binding(get: { selection }, set: selectDockTab),
                 isCompact: isPlaybackDockCompact,
                 onExpand: { setPlaybackDockCompact(false) },
                 onOpen: { snapshot in playerPresentation.present(snapshot) }
@@ -123,12 +126,14 @@ struct AppShell: View {
         NavigationStack(path: $upNextPath) {
             QueueView(onPlaybackDockScroll: { updatePlaybackDock(for: $0) })
         }
+        .id(upNextStackReset)
     }
 
     private var settingsTab: some View {
         NavigationStack(path: $settingsPath) {
             SettingsView(onPlaybackDockScroll: { updatePlaybackDock(for: $0) })
         }
+        .id(settingsStackReset)
     }
 
     private func updatePlaybackDock(for direction: PlaybackDockScrollDirection) {
@@ -145,6 +150,27 @@ struct AppShell: View {
         guard isPlaybackDockCompact != isCompact else { return }
         withAnimation(.easeInOut(duration: 0.28)) {
             isPlaybackDockCompact = isCompact
+        }
+    }
+
+    private func selectDockTab(_ tab: PlaybackDockTab) {
+        guard selection == tab else {
+            selection = tab
+            return
+        }
+        if isPlaybackDockCompact {
+            setPlaybackDockCompact(false)
+            return
+        }
+        switch tab {
+        case .home: homePath = NavigationPath()
+        case .library: libraryPath = NavigationPath()
+        case .upNext:
+            upNextPath = NavigationPath()
+            upNextStackReset += 1
+        case .settings:
+            settingsPath = NavigationPath()
+            settingsStackReset += 1
         }
     }
 
