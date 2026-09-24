@@ -63,8 +63,24 @@ struct QueueRowProjection: Equatable, Sendable {
 
 enum SleepTimerProjection: Equatable, Sendable {
     case inactive
-    case duration(deadline: Date, remaining: TimeInterval)
-    case endOfEpisode(PlaybackIdentity)
+    case duration(deadline: Date, remaining: TimeInterval, total: TimeInterval)
+    case endOfChapter(PlaybackIdentity, end: TimeInterval, total: TimeInterval)
+    case endOfEpisode(PlaybackIdentity, total: TimeInterval?)
+}
+
+enum SleepChapterBoundary {
+    static func next(in chapters: [Chapter], after position: TimeInterval, duration: TimeInterval?) -> TimeInterval? {
+        guard !chapters.isEmpty else { return nil }
+        var next = duration.flatMap { $0.isFinite && $0 > position ? $0 : nil }
+        for chapter in chapters {
+            let start = chapter.startTime
+            guard start.isFinite, start > position else { continue }
+            if let duration, start > duration { continue }
+            if let next, start >= next { continue }
+            next = start
+        }
+        return next
+    }
 }
 
 enum PlayerActionError: Error, Equatable, Sendable {

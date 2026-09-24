@@ -13,12 +13,18 @@ struct NowPlayingView: View {
     @State private var markingPlayedFailed = false
     @State private var pendingPlayedMutations: Set<EpisodeID> = []
     @AppStorage("playback.customRate") private var customRate = 0.0
+    @AppStorage(DurationDisplayStyle.storageKey)
+    private var durationDisplayStyleRawValue = DurationDisplayStyle.hoursMinutesSeconds.rawValue
     @State private var dialRate: Double?
     @State private var dialOrigin = 1.0
     @State private var dialOffset: CGFloat = 0
     @State private var spinStage = 0
     @State private var menuOpen = false
     @State private var speedControlHidden = false
+    @State private var sleepMenuOpen = false
+    @State private var sleepMenuFormed = false
+    @State private var highlightedSleepOption: SleepMenuOption?
+    @State private var sleepMenuFrames: [SleepMenuOption: CGRect] = [:]
     var body: some View {
         GeometryReader { viewport in
             Group {
@@ -89,6 +95,28 @@ private extension NowPlayingView {
             )
         }
         .frame(width: viewport.width, height: viewport.height)
+        .overlay {
+            if menuOpen {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture { menuOpen = false }
+            }
+        }
+        .overlayPreferenceValue(SleepMenuAnchorKey.self) { anchor in
+            GeometryReader { geometry in
+                if sleepMenuOpen, let anchor {
+                    let icon = geometry[anchor]
+                    ZStack(alignment: .bottomTrailing) {
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .onTapGesture { sleepMenuOpen = false }
+                        sleepMenuContents(prepared)
+                            .offset(x: icon.maxX - viewport.width, y: icon.maxY - viewport.height)
+                    }
+                    .frame(width: viewport.width, height: viewport.height)
+                }
+            }
+        }
     }
     private func playbackMode(_ prepared: PreparedSnapshot) -> some View {
         ViewThatFits(in: .vertical) {
@@ -157,7 +185,7 @@ private extension NowPlayingView {
             HStack(spacing: 26) {
                 speedControl
                 PlaybackControls(player: player)
-                sleepMenu
+                sleepMenu(prepared)
             }
             .frame(width: width)
             .padding(.top, 20)
@@ -353,47 +381,301 @@ private extension NowPlayingView {
         customRate = rate
         player.setRate(rate)
     }
-    private var sleepMenu: some View {
-        Menu {
-            Button("15 minutes") {
-                player.setSleepDuration(15 * 60)
+    private func sleepMenu(_ prepared: PreparedSnapshot) -> some View {
+        Button {
+            highlightedSleepOption = selectedSleepOption
+            sleepMenuFrames = [:]
+            sleepMenuFormed = false
+            sleepMenuOpen = true
+        } label: {
+            TimelineView(.periodic(from: .now, by: 15)) { timeline in
+                Group {
+                    if sleepIsActive {
+                        ZStack {
+                            Circle()
+                                .fill(Color.primary.opacity(0.18))
+                            MoonPhase(fullness: sleepFullness(at: timeline.date, prepared: prepared))
+                                .fill(Color.primary.opacity(0.72))
+                        }
+                        .frame(width: 21, height: 21)
+                        .animation(.linear(duration: 0.3), value: sleepFullness(at: timeline.date, prepared: prepared))
+                    } else {
+                        Image(systemName: "moon.fill")
+                    }
+                }
+                .foregroundStyle(sleepIsActive ? AnyShapeStyle(.tint) : AnyShapeStyle(Color.primary.opacity(0.72)))
+                .frame(width: 44, height: 44)
             }
-            Button("30 minutes") {
-                player.setSleepDuration(30 * 60)
-            }
-            Button("45 minutes") {
-                player.setSleepDuration(45 * 60)
-            }
-            Button("End of episode") {
-                player.setSleepEndOfEpisode()
-            }
-            if sleepIsActive {
-                Divider()
-                Button("Cancel sleep timer", role: .destructive) {
-                    player.cancelSleepTimer()
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("player.sleepTimer")
+        .accessibilityLabel(sleepLabel)
+        .anchorPreference(key: SleepMenuAnchorKey.self, value: .bounds) { $0 }
+    }
+
+    private func sleepMenuContents(_ prepared: PreparedSnapshot) -> some View {
+        let chapterEnd = chapterEnd(for: prepared)
+        let shell = LiquidSpeedDialShape(progress: sleepMenuFormed ? 1 : 0)
+        return VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                ForEach([15, 30, 45, 60], id: \.self) { minutes in
+                    sleepMenuCell(.minutes(minutes), height: 48) {
+                        Text(minutes == 60 && durationDisplayStyle == .hoursMinutesSeconds ? "1h" : "\(minutes)m")
+                    }
+                    .frame(width: 77.5)
+                    .accessibilityIdentifier("player.sleep.\(minutes)")
                 }
             }
-        } label: {
-            Image(systemName: "moon.fill").foregroundStyle(Color.primary.opacity(0.72))
-                .frame(width: 44, height: 44)
+            Divider().padding(.horizontal, 12)
+            HStack(spacing: 0) {
+                if let chapterEnd {
+                    sleepMenuCell(.chapter, height: 68, alignment: .leading, horizontalInset: 12) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("End of chapter").font(.subheadline)
+                            Text(remainingText(until: chapterEnd))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(width: 155)
+                    .accessibilityIdentifier("player.sleep.chapter")
+                }
+                sleepMenuCell(.episode, height: 68, alignment: .leading, horizontalInset: 12) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("End of episode").font(.subheadline)
+                        if let duration = player.playback.duration {
+                            Text(remainingText(until: duration))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .frame(width: chapterEnd == nil ? nil : 155)
+                .accessibilityIdentifier("player.sleep.episode")
+            }
+            .frame(width: 310)
+            if sleepIsActive {
+                Divider().padding(.horizontal, 12)
+                sleepMenuCell(.cancel, height: 44) {
+                    Text("Cancel timer")
+                        .foregroundStyle(.red)
+                }
+                .accessibilityIdentifier("player.sleep.cancel")
+            }
         }
-        .tint(Color.primary.opacity(0.72))
-        .accessibilityLabel(sleepLabel)
+        .buttonStyle(.plain)
+        .foregroundStyle(.primary)
+        .frame(width: 310)
+        .opacity(sleepMenuFormed ? 1 : 0)
+        .animation(.easeOut(duration: 0.14).delay(0.16), value: sleepMenuFormed)
+        .background {
+            shell.fill(.regularMaterial)
+                .overlay { shell.stroke(.white.opacity(0.75), lineWidth: 1) }
+                .scaleEffect(x: -1)
+        }
+        .mask { shell.scaleEffect(x: -1) }
+        .onAppear {
+            withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) {
+                sleepMenuFormed = true
+            }
+        }
+        .coordinateSpace(name: "sleepMenu")
+        .onPreferenceChange(SleepMenuItemFramesKey.self) { sleepMenuFrames = $0 }
+        // Drag hit testing uses full button bounds, including space around the labels.
+        .highPriorityGesture(
+            DragGesture(minimumDistance: 0, coordinateSpace: .named("sleepMenu"))
+                .onChanged { gesture in
+                    highlightedSleepOption = sleepMenuOption(at: gesture.location)
+                }
+                .onEnded { gesture in
+                    let option = sleepMenuOption(at: gesture.location)
+                    highlightedSleepOption = nil
+                    if let option { selectSleepMenuOption(option) }
+                }
+        )
     }
-    private var sleepIsActive: Bool {
-        if case .inactive = player.sleepTimer {
-            return false
+
+    private func sleepMenuCell<Content: View>(
+        _ option: SleepMenuOption,
+        height: CGFloat,
+        alignment: Alignment = .center,
+        horizontalInset: CGFloat = 0,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        Button {
+            selectSleepMenuOption(option)
+        } label: {
+            content()
+                .padding(.horizontal, horizontalInset)
+                .frame(maxWidth: .infinity, minHeight: height, alignment: alignment)
+                .contentShape(Rectangle())
+                .background {
+                    if highlightedSleepOption == option {
+                        RoundedRectangle(cornerRadius: 16)
+                            .fill(.tint)
+                            .opacity(0.10)
+                            .padding(3)
+                    }
+                }
         }
+        .background {
+            GeometryReader { geometry in
+                Color.clear.preference(
+                    key: SleepMenuItemFramesKey.self,
+                    value: [option: geometry.frame(in: .named("sleepMenu"))]
+                )
+            }
+        }
+    }
+
+    private var selectedSleepOption: SleepMenuOption? {
+        switch player.sleepTimer {
+        case .inactive: nil
+        case let .duration(_, _, total):
+            switch total {
+            case 900, 1800, 2700, 3600: .minutes(Int(total / 60))
+            default: nil
+            }
+        case .endOfChapter: .chapter
+        case .endOfEpisode: .episode
+        }
+    }
+
+    private func sleepMenuOption(at point: CGPoint) -> SleepMenuOption? {
+        sleepMenuFrames.first { $0.value.contains(point) }?.key
+    }
+
+    private func selectSleepMenuOption(_ option: SleepMenuOption) {
+        switch option {
+        case let .minutes(minutes): player.setSleepDuration(TimeInterval(minutes * 60))
+        case .chapter: player.setSleepEndOfChapter()
+        case .episode: player.setSleepEndOfEpisode()
+        case .cancel: player.cancelSleepTimer()
+        }
+        sleepMenuOpen = false
+    }
+
+    private func chapterEnd(for prepared: PreparedSnapshot) -> TimeInterval? {
+        SleepChapterBoundary.next(
+            in: prepared.chapters,
+            after: player.clock.position,
+            duration: player.playback.duration
+        )
+    }
+
+    private func remainingPlaybackTime(until end: TimeInterval) -> TimeInterval {
+        max(0, (end - player.clock.position) / player.playback.rate)
+    }
+
+    private var durationDisplayStyle: DurationDisplayStyle {
+        DurationDisplayStyle(rawValue: durationDisplayStyleRawValue) ?? .hoursMinutesSeconds
+    }
+
+    private func sleepTimeLabel(_ remaining: TimeInterval) -> String {
+        let minutes = max(0, Int(ceil(remaining / 60)))
+        if durationDisplayStyle == .minutes {
+            return "\(minutes) min"
+        }
+        let hours = minutes / 60
+        let rest = minutes % 60
+        if hours == 0 { return "\(rest)m" }
+        if rest == 0 { return "\(hours)h" }
+        return "\(hours)h \(rest)m"
+    }
+
+    private func remainingText(until end: TimeInterval) -> String {
+        "\(sleepTimeLabel(remainingPlaybackTime(until: end))) left"
+    }
+
+    private func sleepFullness(at date: Date, prepared: PreparedSnapshot) -> Double {
+        let remaining: TimeInterval?
+        let total: TimeInterval?
+        switch player.sleepTimer {
+        case .inactive: return 1
+        case let .duration(deadline, _, initial):
+            remaining = max(0, deadline.timeIntervalSince(date))
+            total = initial
+        case let .endOfChapter(_, end, initial):
+            remaining = max(0, end - player.clock.position)
+            total = initial
+        case let .endOfEpisode(_, initial):
+            remaining = player.playback.duration.map { max(0, $0 - player.clock.position) }
+            total = initial
+        }
+        guard let remaining, let total, total > 0 else { return 1 }
+        return min(1, max(0, remaining / total))
+    }
+
+    private var sleepIsActive: Bool {
+        if case .inactive = player.sleepTimer { return false }
         return true
     }
+
     private var sleepLabel: String {
         switch player.sleepTimer {
-        case .inactive:
-            "Sleep timer"
-        case .duration:
-            "Sleep timer active"
-        case .endOfEpisode:
-            "Sleep at end of episode"
+        case .inactive: "Sleep timer"
+        case .duration: "Sleep timer active"
+        case .endOfChapter: "Sleep at end of chapter"
+        case .endOfEpisode: "Sleep at end of episode"
         }
+    }
+}
+
+struct MoonPhase: Shape {
+    var fullness: Double
+
+    var animatableData: Double {
+        get { fullness }
+        set { fullness = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let radius = min(rect.width, rect.height) / 2
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        let terminator = 2 * min(1, max(0, fullness)) - 1
+        let control = 0.5522847498307936 * radius
+        let edge = terminator * radius
+        var path = Path()
+        path.move(to: CGPoint(x: center.x, y: center.y - radius))
+        path.addCurve(to: CGPoint(x: center.x + edge, y: center.y),
+                      control1: CGPoint(x: center.x + terminator * control, y: center.y - radius),
+                      control2: CGPoint(x: center.x + edge, y: center.y - control))
+        path.addCurve(to: CGPoint(x: center.x, y: center.y + radius),
+                      control1: CGPoint(x: center.x + edge, y: center.y + control),
+                      control2: CGPoint(x: center.x + terminator * control, y: center.y + radius))
+        path.addCurve(to: CGPoint(x: center.x - radius, y: center.y),
+                      control1: CGPoint(x: center.x - control, y: center.y + radius),
+                      control2: CGPoint(x: center.x - radius, y: center.y + control))
+        path.addCurve(to: CGPoint(x: center.x, y: center.y - radius),
+                      control1: CGPoint(x: center.x - radius, y: center.y - control),
+                      control2: CGPoint(x: center.x - control, y: center.y - radius))
+        path.closeSubpath()
+        return path
+    }
+}
+
+private struct SleepMenuAnchorKey: PreferenceKey {
+    static let defaultValue: Anchor<CGRect>? = nil
+
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = nextValue() ?? value
+    }
+}
+
+private enum SleepMenuOption: Hashable {
+    case minutes(Int)
+    case chapter
+    case episode
+    case cancel
+}
+
+private struct SleepMenuItemFramesKey: PreferenceKey {
+    static let defaultValue: [SleepMenuOption: CGRect] = [:]
+
+    static func reduce(
+        value: inout [SleepMenuOption: CGRect],
+        nextValue: () -> [SleepMenuOption: CGRect]
+    ) {
+        value.merge(nextValue(), uniquingKeysWith: { _, next in next })
     }
 }

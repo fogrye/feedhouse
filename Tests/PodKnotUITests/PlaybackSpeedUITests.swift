@@ -38,6 +38,39 @@ final class PlaybackSpeedUITests: PodKnotUITestCase {
     }
 
     @MainActor
+    func testOutsideTapDismissesSpeedMenuWithoutOpeningEpisodeOrPlaying() {
+        launch(scenario: "playerPaused")
+        let miniPlayer = app.buttons["player.mini"]
+        XCTAssertTrue(miniPlayer.waitForExistence(timeout: 5))
+        miniPlayer.tap()
+        let player = app.descendants(matching: .any)["player.nowPlaying"]
+        let speed = app.buttons["player.speed"]
+        XCTAssertTrue(speed.waitForExistence(timeout: 5))
+        for _ in 0 ..< 3 where !speed.isHittable { player.swipeUp() }
+        XCTAssertTrue(speed.isHittable)
+        let playPause = app.buttons["player.playPause"]
+        XCTAssertEqual(playPause.label, "Play")
+
+        speed.tap()
+        XCTAssertTrue(app.menuItems["1×"].waitForExistence(timeout: 5))
+        app.buttons["player.episodeTitle"]
+            .coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(app.menuItems["1×"].waitForNonExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["episode.detail.title"].exists)
+        XCTAssertTrue(speed.isHittable)
+
+        speed.tap()
+        XCTAssertTrue(app.menuItems["1×"].waitForExistence(timeout: 5))
+        playPause.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(app.menuItems["1×"].waitForNonExistence(timeout: 5))
+        XCTAssertEqual(playPause.label, "Play")
+        XCTAssertEqual(speed.value as? String, "1×")
+
+        playPause.tap()
+        XCTAssertEqual(playPause.label, "Pause")
+    }
+
+    @MainActor
     func testDraggingSpeedDownDoesNotDismissPlayer() {
         launch(scenario: "playerPaused")
         let miniPlayer = app.buttons["player.mini"]

@@ -283,6 +283,9 @@ struct PlaybackSpeedButton: UIViewRepresentable {
         button.setTitleColor(UIColor.label.withAlphaComponent(0.72), for: .normal)
         button.accessibilityValue = PlaybackSpeedRates.text(rate)
         button.accessibilityElementsHidden = speedControlHidden
+        if !menuOpen, context.coordinator.menuPresented {
+            button.interactions.compactMap { $0 as? UIEditMenuInteraction }.first?.dismissMenu()
+        }
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIButton, context: Context) -> CGSize? {
@@ -292,6 +295,7 @@ struct PlaybackSpeedButton: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, @preconcurrency UIEditMenuInteractionDelegate {
         var parent: PlaybackSpeedButton
+        var menuPresented = false
         private var startRate = 1.0
         private var startX: CGFloat = 0
         private var lastY: CGFloat = 0
@@ -333,6 +337,7 @@ struct PlaybackSpeedButton: UIViewRepresentable {
             willPresentMenuFor configuration: UIEditMenuConfiguration,
             animator: any UIEditMenuInteractionAnimating
         ) {
+            menuPresented = true
             parent.menuOpen = true
         }
 
@@ -341,6 +346,7 @@ struct PlaybackSpeedButton: UIViewRepresentable {
             willDismissMenuFor configuration: UIEditMenuConfiguration,
             animator: any UIEditMenuInteractionAnimating
         ) {
+            menuPresented = false
             parent.menuOpen = false
         }
 

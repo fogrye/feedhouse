@@ -170,6 +170,182 @@ final class PlayerUITests: PodKnotUITestCase {
     }
 
     @MainActor
+    func testSleepMenuShowsChapterAndCountdownAndCanCancel() {
+        launch(scenario: "playerChapters")
+        let player = openPlayer()
+        let timer = app.buttons["player.sleepTimer"]
+        reveal(timer, in: player)
+        timer.tap()
+        XCTAssertTrue(app.buttons["player.sleep.15"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["player.sleep.60"].exists)
+        XCTAssertTrue(app.buttons["player.sleep.chapter"].exists)
+        XCTAssertTrue(app.buttons["player.sleep.episode"].exists)
+        let menuAppearance = XCTAttachment(screenshot: app.screenshot())
+        menuAppearance.name = "Sleep menu covering moon control"
+        menuAppearance.lifetime = .keepAlways
+        add(menuAppearance)
+        app.buttons["player.queue"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertFalse(app.buttons["player.sleep.15"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["player.queue.expanded"].exists)
+        timer.tap()
+        XCTAssertTrue(app.buttons["player.sleep.chapter"].waitForExistence(timeout: 5))
+        app.buttons["player.sleep.chapter"].tap()
+        XCTAssertEqual(timer.label, "Sleep at end of chapter")
+
+        timer.tap()
+        XCTAssertTrue(app.buttons["player.sleep.cancel"].waitForExistence(timeout: 5))
+        app.buttons["player.sleep.15"].tap()
+        XCTAssertEqual(timer.label, "Sleep timer active")
+        let activeAppearance = XCTAttachment(screenshot: app.screenshot())
+        activeAppearance.name = "Active full moon countdown"
+        activeAppearance.lifetime = .keepAlways
+        add(activeAppearance)
+        timer.tap()
+        XCTAssertEqual(app.buttons["player.sleep.cancel"].label, "Cancel timer")
+        let cancellationMenu = XCTAttachment(screenshot: app.screenshot())
+        cancellationMenu.name = "Red cancel timer action"
+        cancellationMenu.lifetime = .keepAlways
+        add(cancellationMenu)
+        app.buttons["player.sleep.cancel"].tap()
+        XCTAssertEqual(timer.label, "Sleep timer")
+
+        launch(scenario: "playerPaused")
+        let noChaptersPlayer = openPlayer()
+        let noChaptersTimer = app.buttons["player.sleepTimer"]
+        reveal(noChaptersTimer, in: noChaptersPlayer)
+        noChaptersTimer.tap()
+        XCTAssertTrue(app.buttons["player.sleep.episode"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["player.sleep.chapter"].exists)
+    }
+
+    @MainActor
+    func testSleepMenuFullCellsAndDragSelectTheReleaseTarget() {
+        launch(scenario: "playerChapters")
+        let player = openPlayer()
+        let timer = app.buttons["player.sleepTimer"]
+        reveal(timer, in: player)
+
+        timer.tap()
+        let thirty = app.buttons["player.sleep.30"]
+        XCTAssertTrue(thirty.waitForExistence(timeout: 5))
+        thirty.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5)).tap()
+        XCTAssertEqual(timer.label, "Sleep timer active")
+
+        timer.tap()
+        let fifteen = app.buttons["player.sleep.15"]
+        let episode = app.buttons["player.sleep.episode"]
+        XCTAssertTrue(episode.waitForExistence(timeout: 5))
+        let start = fifteen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let end = episode.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
+        start.press(forDuration: 0.4, thenDragTo: end)
+        XCTAssertEqual(timer.label, "Sleep at end of episode")
+        XCTAssertFalse(app.buttons["player.sleep.15"].exists)
+        timer.tap()
+        XCTAssertTrue(episode.waitForExistence(timeout: 5))
+        let highlightedMenu = XCTAttachment(screenshot: app.screenshot())
+        highlightedMenu.name = "Selected episode cell and equal chapter boundaries"
+        highlightedMenu.lifetime = .keepAlways
+        add(highlightedMenu)
+
+        app.buttons["player.sleep.chapter"]
+            .coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5)).tap()
+        XCTAssertEqual(timer.label, "Sleep at end of chapter")
+        timer.tap()
+        let chapterMenu = XCTAttachment(screenshot: app.screenshot())
+        chapterMenu.name = "Selected chapter cell within equal bounds"
+        chapterMenu.lifetime = .keepAlways
+        add(chapterMenu)
+
+        launch(scenario: "playerPaused")
+        let noChaptersPlayer = openPlayer()
+        let noChaptersTimer = app.buttons["player.sleepTimer"]
+        reveal(noChaptersTimer, in: noChaptersPlayer)
+        noChaptersTimer.tap()
+        let onlyEpisode = app.buttons["player.sleep.episode"]
+        XCTAssertTrue(onlyEpisode.waitForExistence(timeout: 5))
+        onlyEpisode.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        XCTAssertEqual(noChaptersTimer.label, "Sleep at end of episode")
+    }
+
+    @MainActor
+    func testSleepMenuUsesHoursForLongRemainingTime() {
+        launch(scenario: "playerPaused")
+        let player = openPlayer()
+        let speed = app.buttons["player.speed"]
+        reveal(speed, in: player)
+        speed.tap()
+        let halfSpeed = app.menuItems["0.5×"]
+        XCTAssertTrue(halfSpeed.waitForExistence(timeout: 5))
+        halfSpeed.tap()
+
+        let progress = app.sliders["player.progress"]
+        reveal(progress, in: player)
+        progress.adjust(toNormalizedSliderPosition: 0)
+        let timer = app.buttons["player.sleepTimer"]
+        reveal(timer, in: player)
+        let playCenter = app.buttons["player.playPause"].frame.midX
+        timer.tap()
+        XCTAssertEqual(app.buttons["player.sleep.60"].label, "1h")
+        let episode = app.buttons["player.sleep.episode"]
+        XCTAssertTrue(episode.label.contains("1h 6m left"), episode.label)
+        let hoursMenu = XCTAttachment(screenshot: app.screenshot())
+        hoursMenu.name = "Sleep timer with hours display"
+        hoursMenu.lifetime = .keepAlways
+        add(hoursMenu)
+        episode.tap()
+        XCTAssertEqual(app.buttons["player.playPause"].frame.midX, playCenter, accuracy: 1)
+        XCTAssertGreaterThanOrEqual(timer.frame.minX, app.buttons["player.skipForward"].frame.maxX)
+        XCTAssertLessThanOrEqual(timer.frame.maxX, player.frame.maxX)
+        let hoursTimer = XCTAttachment(screenshot: app.screenshot())
+        hoursTimer.name = "Active sleep timer with hours display"
+        hoursTimer.lifetime = .keepAlways
+        add(hoursTimer)
+    }
+
+    @MainActor
+    func testEndOfEpisodeSleepUsesActualDurationAndCurrentSpeed() {
+        launch(scenario: "playerPaused")
+        tab("Settings").tap()
+        let format = app.descendants(matching: .any)["settings.durationFormat"]
+        XCTAssertTrue(format.waitForExistence(timeout: 5))
+        format.tap()
+        app.buttons["Minutes (100:00)"].tap()
+        let player = openPlayer()
+        let speed = app.buttons["player.speed"]
+        reveal(speed, in: player)
+        speed.tap()
+        let halfSpeed = app.menuItems["0.5×"]
+        XCTAssertTrue(halfSpeed.waitForExistence(timeout: 5))
+        halfSpeed.tap()
+
+        let timer = app.buttons["player.sleepTimer"]
+        reveal(timer, in: player)
+        timer.tap()
+        XCTAssertEqual(app.buttons["player.sleep.60"].label, "60m")
+        let episode = app.buttons["player.sleep.episode"]
+        XCTAssertTrue(episode.waitForExistence(timeout: 5))
+        XCTAssertTrue(episode.label.contains("41 min left"), episode.label)
+        episode.tap()
+        XCTAssertEqual(timer.label, "Sleep at end of episode")
+        let halfSpeedTimer = XCTAttachment(screenshot: app.screenshot())
+        halfSpeedTimer.name = "End-of-episode sleep estimate at half speed"
+        halfSpeedTimer.lifetime = .keepAlways
+        add(halfSpeedTimer)
+
+        speed.tap()
+        let normalSpeed = app.menuItems["1×"]
+        XCTAssertTrue(normalSpeed.waitForExistence(timeout: 5))
+        normalSpeed.tap()
+        let normalSpeedTimer = XCTAttachment(screenshot: app.screenshot())
+        normalSpeedTimer.name = "End-of-episode sleep estimate after changing to normal speed"
+        normalSpeedTimer.lifetime = .keepAlways
+        add(normalSpeedTimer)
+        timer.tap()
+        XCTAssertTrue(episode.waitForExistence(timeout: 5))
+        XCTAssertTrue(episode.label.contains("21 min left"), episode.label)
+    }
+
+    @MainActor
     func testChapterSeekbarDisplaysActiveChapterAndSeeks() {
         launch(scenario: "playerChapters")
 

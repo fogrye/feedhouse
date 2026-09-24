@@ -61,6 +61,10 @@ final class PlayerProxy {
         controller.setSleepDuration(duration)
     }
 
+    func setSleepEndOfChapter() {
+        controller.setSleepEndOfChapter()
+    }
+
     func setSleepEndOfEpisode() {
         controller.setSleepEndOfEpisode()
     }

@@ -3,6 +3,7 @@ import Synchronization
 import XCTest
 @testable import PodKnot
 import PodKnotCore
+import SwiftUI
 
 // swiftlint:disable:next type_body_length
 final class PlaybackControllerTests: XCTestCase {
@@ -312,6 +313,49 @@ final class PlaybackControllerTests: XCTestCase {
     }
 
     @MainActor
+    func testEndOfChapterStopsAtBoundaryWithoutAdvancingQueue() async throws {
+        let fixture = try await makeFixture(chapters: [
+            Chapter(title: "Intro", startTime: 0),
+            Chapter(title: "Part two", startTime: 40)
+        ])
+        let engine = ManualPlaybackEngine()
+        let controller = PlaybackController(library: fixture.store, engine: engine)
+        let proxy = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
+        proxy.playEpisode(fixture.firstEpisode)
+        proxy.addToQueue(fixture.secondEpisode)
+        let identity = try XCTUnwrap(proxy.playback.identity)
+        engine.emitPrepared(duration: 100, identity: identity)
+        proxy.setSleepEndOfChapter()
+        XCTAssertEqual(proxy.sleepTimer, .endOfChapter(identity, end: 40, total: 40))
+
+        engine.emitTime(39, identity: identity)
+        XCTAssertEqual(proxy.playback.state, .playing)
+        engine.emitTime(40, identity: identity)
+        XCTAssertEqual(proxy.sleepTimer, .inactive)
+        XCTAssertEqual(proxy.playback.state, .paused)
+        XCTAssertEqual(proxy.playback.identity, identity)
+        XCTAssertEqual(proxy.queue.map(\.episodeID), [fixture.secondEpisode])
+    }
+
+    @MainActor
+    func testMoonPhaseKeepsDiskFixedWhileLeftIlluminationWanes() {
+        let bounds = CGRect(x: 0, y: 0, width: 20, height: 20)
+        let full = MoonPhase(fullness: 1).path(in: bounds).cgPath
+        let gibbous = MoonPhase(fullness: 0.75).path(in: bounds).cgPath
+        let quarter = MoonPhase(fullness: 0.5).path(in: bounds).cgPath
+        let crescent = MoonPhase(fullness: 0.1).path(in: bounds).cgPath
+        let new = MoonPhase(fullness: 0).path(in: bounds).cgPath
+        XCTAssertTrue(full.contains(CGPoint(x: 18, y: 10)))
+        XCTAssertTrue(gibbous.contains(CGPoint(x: 14, y: 10)))
+        XCTAssertFalse(gibbous.contains(CGPoint(x: 16, y: 10)))
+        XCTAssertTrue(quarter.contains(CGPoint(x: 9, y: 10)))
+        XCTAssertFalse(quarter.contains(CGPoint(x: 11, y: 10)))
+        XCTAssertTrue(crescent.contains(CGPoint(x: 1, y: 10)))
+        XCTAssertFalse(crescent.contains(CGPoint(x: 3, y: 10)))
+        XCTAssertFalse(new.contains(CGPoint(x: 0.1, y: 10)))
+    }
+
+    @MainActor
     func testPausedRestorationAndBackgroundSavePersistFinitePlaybackState() async throws {
         let fixture = try await makeFixture()
         let playbackSave = fixture.store.enqueuePlaybackState(
@@ -470,7 +514,8 @@ final class PlaybackControllerTests: XCTestCase {
     @MainActor
     private func makeFixture(
         storeURL: URL? = nil,
-        saveHook: (@Sendable () throws -> Void)? = nil
+        saveHook: (@Sendable () throws -> Void)? = nil,
+        chapters: [Chapter] = []
     ) async throws -> Fixture {
         let store = try await LibraryStore.open(
             storeURL: storeURL,
@@ -482,7 +527,8 @@ final class PlaybackControllerTests: XCTestCase {
             effectiveURL: URL(string: "https://example.com/feed.xml")!,
             title: "Test Podcast",
             episodes: [
-                Episode(guid: "a", title: "A", enclosureURL: URL(string: "https://example.com/a.mp3")!, duration: 100),
+                Episode(guid: "a", title: "A", enclosureURL: URL(string: "https://example.com/a.mp3")!,
+                        duration: 100, chapters: chapters),
                 Episode(guid: "b", title: "B", enclosureURL: URL(string: "https://example.com/b.mp3")!, duration: 100),
                 Episode(guid: "c", title: "C", enclosureURL: URL(string: "https://example.com/c.mp3")!, duration: 100)
             ]

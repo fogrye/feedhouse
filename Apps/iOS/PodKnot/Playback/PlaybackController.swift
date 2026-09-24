@@ -29,6 +29,8 @@ final class PlaybackController {
     private var wasPlayingBeforeInterruption = false
     private var sleepDeadline: Date?
     private var sleepEndIdentity: PlaybackIdentity?
+    private var sleepChapterEnd: TimeInterval?
+    private var sleepInitialRemaining: TimeInterval?
     private var sleepTask: Task<Void, Never>?
     private var lastPositionPersistence: Date?
     private var persistenceSequence: UInt64 = 0
@@ -66,12 +68,14 @@ final class PlaybackController {
         rate = Self.validRate(saved.rate) ?? 1
         if let deadline = saved.sleepDeadline, deadline > now() {
             sleepDeadline = deadline
+            sleepInitialRemaining = deadline.timeIntervalSince(now())
         }
 
         if let episodeID = saved.current, let source = source(for: episodeID) {
             start(source, position: saved.position, shouldPlay: false)
             if saved.sleepEndEpisode == episodeID {
                 sleepEndIdentity = identity
+                sleepInitialRemaining = duration.map { max(0, $0 - position) }
                 persist()
                 publish()
             }
@@ -184,10 +188,32 @@ final class PlaybackController {
             return
         }
         sleepEndIdentity = nil
+        sleepChapterEnd = nil
         sleepDeadline = now().addingTimeInterval(duration)
+        sleepInitialRemaining = duration
         persist()
         publish()
         scheduleSleepTask()
+    }
+
+    func setSleepEndOfChapter() {
+        acceptAction()
+        guard let identity, let current,
+              let chapterEnd = SleepChapterBoundary.next(
+                in: current.chapters, after: position, duration: duration
+              )
+        else {
+            reject(.durationUnavailable)
+            return
+        }
+        sleepDeadline = nil
+        sleepEndIdentity = identity
+        sleepChapterEnd = chapterEnd
+        sleepInitialRemaining = chapterEnd - position
+        sleepTask?.cancel()
+        sleepTask = nil
+        persist()
+        publish()
     }
 
     func setSleepEndOfEpisode() {
@@ -198,6 +224,8 @@ final class PlaybackController {
         }
         sleepDeadline = nil
         sleepEndIdentity = identity
+        sleepChapterEnd = nil
+        sleepInitialRemaining = duration.map { max(0, $0 - position) }
         sleepTask?.cancel()
         sleepTask = nil
         persist()
@@ -208,6 +236,8 @@ final class PlaybackController {
         acceptAction()
         sleepDeadline = nil
         sleepEndIdentity = nil
+        sleepChapterEnd = nil
+        sleepInitialRemaining = nil
         sleepTask?.cancel()
         sleepTask = nil
         persist()
@@ -289,6 +319,7 @@ final class PlaybackController {
             notifyPlaybackBoundary()
         }
         let rebindEndOfEpisodeSleep = sleepEndIdentity?.episodeID == source.episodeID
+        let rebindChapterEnd = rebindEndOfEpisodeSleep ? sleepChapterEnd : nil
         itemGeneration &+= 1
         seekGeneration &+= 1
         pendingUserSeekGeneration = nil
@@ -303,6 +334,7 @@ final class PlaybackController {
         clockRevision &+= 1
         if rebindEndOfEpisodeSleep {
             sleepEndIdentity = identity
+            sleepChapterEnd = rebindChapterEnd
         } else {
             clearEndOfEpisodeSleepIfNeeded(for: source.episodeID)
         }
@@ -459,6 +491,10 @@ final class PlaybackController {
         if updatePosition(eventPosition), shouldPersistTimePosition() {
             persist(periodic: true)
         }
+        if let sleepChapterEnd, sleepEndIdentity == eventIdentity, position >= sleepChapterEnd {
+            expireSleepTimer()
+            return
+        }
         refreshSleepTimer()
         publish()
     }
@@ -478,6 +514,10 @@ final class PlaybackController {
                 return
             }
             updatePosition(eventPosition)
+            if let sleepChapterEnd, sleepEndIdentity == eventIdentity, position >= sleepChapterEnd {
+                expireSleepTimer()
+                return
+            }
             publish()
             if shouldAutoplay {
                 engine.play(rate: rate)
@@ -489,6 +529,10 @@ final class PlaybackController {
         }
         if succeeded {
             updatePosition(eventPosition)
+            if let sleepChapterEnd, sleepEndIdentity == eventIdentity, position >= sleepChapterEnd {
+                expireSleepTimer()
+                return
+            }
             acceptAction()
             persist()
             publish()
@@ -537,7 +581,9 @@ final class PlaybackController {
         failure = nil
         shouldAutoplay = false
         sleepDeadline = nil
+        sleepChapterEnd = nil
         sleepEndIdentity = nil
+        sleepInitialRemaining = nil
         sleepTask?.cancel()
         sleepTask = nil
         clockRevision &+= 1
@@ -564,7 +610,9 @@ final class PlaybackController {
 
     private func expireSleepTimer() {
         sleepDeadline = nil
+        sleepChapterEnd = nil
         sleepEndIdentity = nil
+        sleepInitialRemaining = nil
         sleepTask?.cancel()
         sleepTask = nil
         shouldAutoplay = false
@@ -595,6 +643,8 @@ final class PlaybackController {
     private func clearEndOfEpisodeSleepIfNeeded(for episodeID: EpisodeID) {
         guard let sleepEndIdentity, sleepEndIdentity.episodeID != episodeID else { return }
         self.sleepEndIdentity = nil
+        self.sleepChapterEnd = nil
+        self.sleepInitialRemaining = nil
     }
 
     private func isCurrent(_ identity: PlaybackIdentity) -> Bool {
@@ -625,7 +675,7 @@ final class PlaybackController {
             queue: queue.upcoming,
             rate: rate,
             sleepDeadline: sleepDeadline,
-            sleepEndEpisode: sleepEndIdentity?.episodeID
+            sleepEndEpisode: sleepChapterEnd == nil ? sleepEndIdentity?.episodeID : nil
         )
         pendingPersistence[sequence] = task
         if periodic { periodicSave = sequence }
@@ -691,10 +741,14 @@ final class PlaybackController {
         if let sleepDeadline {
             sleepTimer = .duration(
                 deadline: sleepDeadline,
-                remaining: max(0, sleepDeadline.timeIntervalSince(now()))
+                remaining: max(0, sleepDeadline.timeIntervalSince(now())),
+                total: sleepInitialRemaining ?? max(0, sleepDeadline.timeIntervalSince(now()))
             )
+        } else if let sleepEndIdentity, let sleepChapterEnd {
+            sleepTimer = .endOfChapter(sleepEndIdentity, end: sleepChapterEnd,
+                                       total: sleepInitialRemaining ?? max(0, sleepChapterEnd - position))
         } else if let sleepEndIdentity {
-            sleepTimer = .endOfEpisode(sleepEndIdentity)
+            sleepTimer = .endOfEpisode(sleepEndIdentity, total: sleepInitialRemaining)
         } else {
             sleepTimer = .inactive
         }
