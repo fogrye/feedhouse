@@ -131,12 +131,13 @@ final class SmokeTests: XCTestCase {
             accent: .systemTeal
         )
 
-        // The first gap is x=109...111: within 8pt of the next chapter's start.
-        XCTAssertEqual(bar.position(forTrackX: 105), 600)
-        XCTAssertEqual(bar.position(forTrackX: 117), 600)
-        XCTAssertLessThan(bar.position(forTrackX: 99), 600)
-        XCTAssertGreaterThan(bar.position(forTrackX: 123), 600)
-        XCTAssertEqual(bar.position(forTrackX: 205), 1_200)
+        // A four-point capture range still bridges the visual gap without swallowing nearby seeks.
+        XCTAssertLessThan(bar.position(forTrackX: 106), 600)
+        XCTAssertEqual(bar.position(forTrackX: 107), 600)
+        XCTAssertEqual(bar.position(forTrackX: 115), 600)
+        XCTAssertGreaterThan(bar.position(forTrackX: 116), 600)
+        XCTAssertLessThan(bar.position(forTrackX: 206), 1_200)
+        XCTAssertEqual(bar.position(forTrackX: 207), 1_200)
     }
 
     func testDurationDisplayStyleDefaultsToHoursAndPersistsUserChoice() {
