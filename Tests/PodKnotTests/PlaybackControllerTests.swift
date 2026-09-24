@@ -361,6 +361,40 @@ final class PlaybackControllerTests: XCTestCase {
     }
 
     @MainActor
+    func testEndOfMediaWithOverstatedDurationDoesNotLeaveRemainingTime() async throws {
+        let fixture = try await makeFixture()
+        let engine = ManualPlaybackEngine()
+        let controller = PlaybackController(library: fixture.store, engine: engine)
+        let proxy = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
+        proxy.playEpisode(fixture.firstEpisode)
+        proxy.setSleepEndOfEpisode()
+        let identity = try XCTUnwrap(proxy.playback.identity)
+        engine.emitPrepared(duration: 3_300, identity: identity)
+        engine.emitEnded(position: 3_263, identity: identity)
+
+        XCTAssertEqual(proxy.playback.state, .paused)
+        XCTAssertEqual(proxy.playback.duration, 3_263)
+        XCTAssertEqual(proxy.clock.position, 3_263)
+    }
+
+    @MainActor
+    func testActualMediaEndAdvancesQueueDespiteOverstatedDuration() async throws {
+        let fixture = try await makeFixture()
+        let engine = ManualPlaybackEngine()
+        let controller = PlaybackController(library: fixture.store, engine: engine)
+        let proxy = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
+        proxy.playEpisode(fixture.firstEpisode)
+        proxy.addToQueue(fixture.secondEpisode)
+        let identity = try XCTUnwrap(proxy.playback.identity)
+        engine.emitPrepared(duration: 100, identity: identity)
+        engine.emitEnded(position: 80, identity: identity)
+
+        XCTAssertEqual(proxy.playback.identity?.episodeID, fixture.secondEpisode)
+        try await controller.flushPersistence()
+        XCTAssertEqual(fixture.store.episode(id: fixture.firstEpisode)?.progress, 80)
+    }
+
+    @MainActor
     func testEndOfChapterStopsAtBoundaryWithoutAdvancingQueue() async throws {
         let fixture = try await makeFixture(chapters: [
             Chapter(title: "Intro", startTime: 0),

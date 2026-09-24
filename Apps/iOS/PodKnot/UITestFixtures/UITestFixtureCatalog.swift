@@ -179,6 +179,7 @@ enum UITestFixtureCatalog {
         if resetsState {
             UserDefaults.standard.removeObject(forKey: "podknot.theme")
             UserDefaults.standard.removeObject(forKey: DurationDisplayStyle.storageKey)
+            UserDefaults.standard.removeObject(forKey: "playback.showTotalDuration")
             if ProcessInfo.processInfo.arguments.contains("--podknot-minutes-duration") {
                 UserDefaults.standard.set(
                     DurationDisplayStyle.minutes.rawValue,

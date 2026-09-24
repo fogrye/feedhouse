@@ -101,6 +101,33 @@ final class PlayerUITests: PodKnotUITestCase {
         XCTAssertTrue(app.staticTexts["episode.detail.title"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Show less"].waitForExistence(timeout: 5))
     }
+
+    @MainActor
+    func testRemainingTimeTogglesToTotalDurationAndPersistsAcrossLaunch() {
+        launch(scenario: "playerPaused")
+        let player = openPlayer()
+        let time = app.buttons["player.timeRemaining"]
+        reveal(time, in: player)
+        XCTAssertEqual(time.label, "Time remaining")
+        XCTAssertEqual(time.value as? String, "20:11")
+        time.tap()
+        XCTAssertEqual(time.label, "Total duration")
+        XCTAssertEqual(time.value as? String, "32:59")
+        let totalDurationAppearance = XCTAttachment(screenshot: app.screenshot())
+        totalDurationAppearance.name = "Player total duration after time-label tap"
+        totalDurationAppearance.lifetime = .keepAlways
+        add(totalDurationAppearance)
+
+        launch(scenario: "playerPaused", resetState: false)
+        let reopened = openPlayer()
+        let persistedTime = app.buttons["player.timeRemaining"]
+        reveal(persistedTime, in: reopened)
+        XCTAssertEqual(persistedTime.label, "Total duration")
+        XCTAssertEqual(persistedTime.value as? String, "32:59")
+        persistedTime.tap()
+        XCTAssertEqual(persistedTime.label, "Time remaining")
+        XCTAssertEqual(persistedTime.value as? String, "20:11")
+    }
     @MainActor
     func testPlayerDescriptionBlockOpensExpandedEpisodeDescriptionFromHeadingAndEdge() {
         launch(scenario: "playerPaused")

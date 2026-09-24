@@ -8,6 +8,7 @@ struct PlaybackProgressView: View {
     let chapters: [Chapter]
     let onOpenChapters: (() -> Void)?
     let showsChapterHeading: Bool
+    @AppStorage("playback.showTotalDuration") private var showTotalDuration = false
 
     @State private var draft: TimeInterval?
     @State private var draftIdentity: PlaybackIdentity?
@@ -124,15 +125,27 @@ struct PlaybackProgressView: View {
         HStack {
             Text(PlaybackProgressFormat.time(displayedPosition))
             Spacer()
-            if let duration, canSeek {
-                Text("-\(PlaybackProgressFormat.time(max(0, duration - displayedPosition)))")
-            } else {
-                Text("—")
+            Button {
+                showTotalDuration.toggle()
+            } label: {
+                if let duration, canSeek {
+                    Text(showTotalDuration
+                         ? PlaybackProgressFormat.time(duration)
+                         : "-\(PlaybackProgressFormat.time(max(0, duration - displayedPosition)))")
+                } else {
+                    Text("—")
+                }
             }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("player.timeRemaining")
+            .accessibilityLabel(showTotalDuration ? "Total duration" : "Time remaining")
+            .accessibilityValue(duration.map { PlaybackProgressFormat.time(
+                showTotalDuration ? $0 : max(0, $0 - displayedPosition)
+            ) } ?? "Unavailable")
+            .accessibilityHint("Double tap to show \(showTotalDuration ? "time remaining" : "total duration").")
         }
         .font(.system(size: 12).monospacedDigit())
         .foregroundStyle(.secondary)
-        .allowsHitTesting(false)
     }
 
     private var duration: TimeInterval? {

@@ -562,6 +562,9 @@ final class PlaybackController {
 
     private func handleEnd(identity eventIdentity: PlaybackIdentity, position eventPosition: TimeInterval?) {
         guard isCurrent(eventIdentity), let current else { return }
+        if let actualEnd = eventPosition.flatMap(Self.validDuration) {
+            duration = actualEnd
+        }
         updatePosition(eventPosition ?? duration ?? position)
         if sleepEndIdentity == eventIdentity {
             expireSleepTimer()
