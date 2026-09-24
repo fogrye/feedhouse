@@ -4,6 +4,7 @@ final class AddPodcastUITests: PodKnotUITestCase {
     @MainActor
     func testEntryExplainsBothAddMethods() {
         launch(scenario: "directorySearch")
+        tab("Library").tap()
         app.buttons["library.addPodcast"].tap()
 
         XCTAssertTrue(app.navigationBars["Add Podcast"].waitForExistence(timeout: 5))
@@ -33,6 +34,7 @@ final class AddPodcastUITests: PodKnotUITestCase {
     @MainActor
     func testRSSPreviewStartsDisabledUntilAnAddressIsEntered() {
         launch(scenario: "rssFailure")
+        tab("Library").tap()
         app.buttons["library.addPodcast"].tap()
         app.buttons["Add by RSS Link"].tap()
 
@@ -45,6 +47,7 @@ final class AddPodcastUITests: PodKnotUITestCase {
     @MainActor
     func testDirectorySearchShowsResultCountAndPreviewDetails() {
         launch(scenario: "directorySearch")
+        tab("Library").tap()
         app.buttons["library.addPodcast"].tap()
 
         let search = app.searchFields["Podcast name"]
@@ -81,6 +84,7 @@ final class AddPodcastUITests: PodKnotUITestCase {
     @MainActor
     func testNoResultsOffersChangeSearch() {
         launch(scenario: "searchNoResults")
+        tab("Library").tap()
         app.buttons["library.addPodcast"].tap()
 
         let search = app.searchFields["Podcast name"]
@@ -99,6 +103,7 @@ final class AddPodcastUITests: PodKnotUITestCase {
     @MainActor
     func testDirectoryFailurePreservesQueryAcrossRetry() {
         launch(scenario: "directoryFailure")
+        tab("Library").tap()
         app.buttons["library.addPodcast"].tap()
 
         let search = app.searchFields["Podcast name"]
@@ -121,6 +126,7 @@ final class AddPodcastUITests: PodKnotUITestCase {
     @MainActor
     func testInvalidRSSAddressRemainsVisibleWithItsValidationMessage() {
         launch(scenario: "rssFailure")
+        tab("Library").tap()
         app.buttons["library.addPodcast"].tap()
         app.buttons["Add by RSS Link"].tap()
 
@@ -144,6 +150,7 @@ final class AddPodcastUITests: PodKnotUITestCase {
     @MainActor
     func testRSSConnectionFailurePreservesEnteredAddressAcrossRetry() {
         launch(scenario: "rssFailure")
+        tab("Library").tap()
         app.buttons["library.addPodcast"].tap()
         app.buttons["Add by RSS Link"].tap()
 
@@ -168,6 +175,7 @@ final class AddPodcastUITests: PodKnotUITestCase {
     @MainActor
     func testAlreadyFollowingUsesMessageAndOpenPodcastAction() {
         launch(scenario: "alreadyFollowing")
+        tab("Library").tap()
         app.buttons["library.addPodcast"].tap()
 
         let search = app.searchFields["Podcast name"]

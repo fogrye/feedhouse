@@ -52,9 +52,6 @@ struct EpisodeRowPresentation {
         isQueued: Bool
     ) -> Resolution {
         let duration = Self.duration(episode.duration)
-        let bytes = downloads.items[episode.id].map {
-            max($0.bytesWritten, $0.bytesExpected)
-        } ?? episode.download?.byteCount
         let isCurrent = player.playback.identity?.episodeID == episode.id
         if isCurrent, case .playing = player.playback.state {
             return currentResolution(episode: episode, player: player, duration: duration)
@@ -63,8 +60,7 @@ struct EpisodeRowPresentation {
            let resolution = downloadResolution(
                episode: episode,
                downloads: downloads,
-               duration: duration,
-               bytes: bytes
+               duration: duration
            ) {
             return resolution
         }
@@ -73,24 +69,23 @@ struct EpisodeRowPresentation {
             : episode.progress
         if ProgressRules.isComplete(position: episode.progress, duration: episode.duration)
             || ProgressRules.isComplete(position: position, duration: episode.duration) {
-            return (.played, "Played")
+            return (.played, dateAndDuration(episode, duration))
         }
         if isCurrent {
             return currentResolution(episode: episode, player: player, duration: duration)
         }
         if isQueued {
-            return (.queued, queued(duration))
+            return (.queued, dateAndDuration(episode, duration))
         }
         if let resolution = downloadResolution(
             episode: episode,
             downloads: downloads,
-            duration: duration,
-            bytes: bytes
+            duration: duration
         ) {
             return resolution
         }
         if episode.download != nil {
-            return (.downloaded, downloaded(bytes))
+            return (.downloaded, dateAndDuration(episode, duration))
         }
         return libraryState(episode, duration)
     }
@@ -103,35 +98,30 @@ struct EpisodeRowPresentation {
         let fraction = fraction(position, duration: duration)
         switch player.playback.state {
         case .playing:
-            return (.playing(progress: fraction), playing(duration, position))
+            return (.playing(progress: fraction), dateAndRemaining(episode, duration, position))
         case .failed:
-            return (.failed, "Playback failed")
+            return (.failed, statusAndDate("Playback failed", episode, duration))
         default:
-            return (.inProgress(progress: fraction), inProgress(duration, position))
+            return (.inProgress(progress: fraction), dateAndRemaining(episode, duration, position))
         }
     }
     private static func downloadResolution(
         episode: StoredEpisode,
         downloads: DownloadService,
-        duration: TimeInterval?,
-        bytes: Int64?
+        duration: TimeInterval?
     ) -> Resolution? {
         guard let item = downloads.items[episode.id] else { return nil }
         switch item.state {
         case .queued:
-            return (.queued, queued(duration))
+            return (.queued, dateAndDuration(episode, duration))
         case .downloading(let progress):
-            let progress = clamped(progress)
-            return (
-                .downloading(progress: progress),
-                "Downloading \(Int((progress * 100).rounded()))%"
-            )
+            return (.downloading(progress: clamped(progress)), dateAndDuration(episode, duration))
         case .downloaded:
-            return (.downloaded, downloaded(bytes))
+            return (.downloaded, dateAndDuration(episode, duration))
         case .failed(.storageFull):
-            return (.storageBlocked, "Storage full")
+            return (.storageBlocked, statusAndDate("Storage full", episode, duration))
         case .failed:
-            return (.failed, "Download failed")
+            return (.failed, statusAndDate("Download failed", episode, duration))
         case .cancelled:
             return libraryState(episode, duration)
         }
@@ -140,16 +130,13 @@ struct EpisodeRowPresentation {
         _ episode: StoredEpisode,
         _ duration: TimeInterval?
     ) -> Resolution {
-        guard let duration else {
-            return (.available, dateAndDuration(episode, nil))
-        }
         if ProgressRules.isComplete(position: episode.progress, duration: episode.duration) {
-            return (.played, "Played")
+            return (.played, dateAndDuration(episode, duration))
         }
         if episode.progress > 0 {
             return (
                 .inProgress(progress: fraction(episode.progress, duration: duration)),
-                inProgress(duration, episode.progress)
+                dateAndRemaining(episode, duration, episode.progress)
             )
         }
         return (.available, dateAndDuration(episode, duration))
@@ -165,30 +152,31 @@ struct EpisodeRowPresentation {
         guard let duration else { return 0 }
         return clamped(position / duration)
     }
-    private static func playing(_ duration: TimeInterval?, _ position: TimeInterval) -> String {
-        guard let duration else { return "Playing" }
-        return "Playing · \(PlaybackProgressFormat.time(max(0, duration - position)))"
+    private static func dateAndRemaining(
+        _ episode: StoredEpisode, _ duration: TimeInterval?, _ position: TimeInterval
+    ) -> String? {
+        let remaining = duration.map { "\(Int(ceil(max(0, $0 - position) / 60))) min left" }
+        return [episode.publicationDate.map { relativeDate($0) }, remaining]
+            .compactMap { $0 }.joined(separator: " · ")
     }
-    private static func inProgress(_ duration: TimeInterval?, _ position: TimeInterval) -> String {
-        guard let duration else { return "In progress" }
-        return "\(PlaybackProgressFormat.time(position)) played · " +
-            "\(PlaybackProgressFormat.time(max(0, duration - position)))"
+    private static func statusAndDate(
+        _ status: String, _ episode: StoredEpisode, _ duration: TimeInterval?
+    ) -> String {
+        [status, dateAndDuration(episode, duration)].compactMap { $0 }.joined(separator: " · ")
     }
-    private static func queued(_ duration: TimeInterval?) -> String {
-        guard let duration else { return "Queued" }
-        return "Queued · \(PlaybackProgressFormat.time(duration))"
-    }
-    private static func downloaded(_ bytes: Int64?) -> String {
-        guard let bytes, bytes > 0 else { return "Downloaded" }
-        return "Downloaded · " +
-            ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
-    }
-    private static func dateAndDuration(_ episode: StoredEpisode, _ duration: TimeInterval?) -> String? {
+    static func dateAndDuration(_ episode: StoredEpisode, _ duration: TimeInterval?) -> String? {
+        let validDuration = Self.duration(duration)
         let values = [
-            episode.publicationDate?.formatted(date: .abbreviated, time: .omitted),
-            duration.map(PlaybackProgressFormat.time)
+            episode.publicationDate.map { relativeDate($0) },
+            validDuration.map { "\(Int(ceil($0 / 60))) min" }
         ].compactMap { $0 }
         return values.isEmpty ? nil : values.joined(separator: " · ")
+    }
+    static func relativeDate(_ date: Date, now: Date = .now, calendar: Calendar = .current) -> String {
+        if calendar.isDate(date, inSameDayAs: now) { return "Today" }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+           calendar.isDate(date, inSameDayAs: yesterday) { return "Yesterday" }
+        return date.formatted(.dateTime.month(.abbreviated).day().year())
     }
 }
 enum EpisodeRowLayout: Equatable, Sendable {
@@ -239,7 +227,7 @@ struct EpisodeRow: View {
                         }
                         Text(subtitle)
                             .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(state.subtitleColor)
                             .lineLimit(1)
                             .truncationMode(.tail)
                     }
@@ -248,7 +236,7 @@ struct EpisodeRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             if showsAction {
                 stateAction
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(state.actionColor)
                     .frame(width: 44, height: 52)
             }
         }
@@ -291,26 +279,18 @@ struct EpisodeRow: View {
     }
     @ViewBuilder
     private var stateAction: some View {
-        switch state {
-        case .failed:
-            Image(systemName: "arrow.clockwise").font(.headline)
-        case .storageBlocked:
-            Image(systemName: "externaldrive.fill").font(.headline)
-        case .queued:
-            Image(systemName: "ellipsis").font(.headline)
-        case .playing, .downloading:
-            Image(systemName: "pause.fill").font(.headline)
-        case .played:
-            Image(systemName: "arrow.counterclockwise")
-                .font(.headline)
-                .accessibilityLabel("Replay")
-                .accessibilityIdentifier("episode.row.replay")
-        case .available, .inProgress, .downloaded:
-            Image(systemName: "play.fill").font(.headline)
+        VStack(spacing: 3) {
+            Image(systemName: state.actionSymbol)
+                .font(.system(size: 21, weight: .medium))
+            if let caption = state.actionCaption {
+                Text(caption)
+                    .font(.system(size: 10))
+            }
         }
+        .accessibilityLabel(state.actionLabel)
     }
 }
-private extension EpisodeRowState {
+extension EpisodeRowState {
     var progress: Double? {
         switch self {
         case .inProgress(let progress), .playing(let progress), .downloading(let progress):
@@ -323,20 +303,51 @@ private extension EpisodeRowState {
         if case .playing = self { return true }
         return false
     }
+    var actionSymbol: String {
+        switch self {
+        case .failed: "arrow.counterclockwise"
+        case .storageBlocked: "externaldrive.badge.exclamationmark"
+        case .queued: "forward.frame.fill"
+        case .playing: "pause.fill"
+        case .downloading: "pause.circle"
+        case .played: "arrow.uturn.backward"
+        case .downloaded: "play.circle"
+        case .available, .inProgress: "play.fill"
+        }
+    }
     var actionLabel: String {
         switch self {
-        case .available, .inProgress, .downloaded:
-            "Play"
-        case .playing, .downloading:
-            "Pause"
-        case .played:
-            "Replay"
-        case .failed:
-            "Retry"
-        case .storageBlocked:
-            "Manage"
-        case .queued:
-            "More"
+        case .available, .inProgress, .downloaded: "Play"
+        case .playing, .downloading: "Pause"
+        case .played: "Replay"
+        case .failed: "Retry"
+        case .storageBlocked: "Manage"
+        case .queued: "Next"
+        }
+    }
+    var actionCaption: String? {
+        switch self {
+        case .available, .inProgress, .playing: nil
+        case .downloaded: "Play"
+        case .played: "Replay"
+        case .queued: "Next"
+        case .downloading(let progress): "\(Int((min(max(progress, 0), 1) * 100).rounded()))%"
+        case .failed: "Retry"
+        case .storageBlocked: "Manage"
+        }
+    }
+    var actionColor: Color {
+        switch self {
+        case .failed: .red
+        case .storageBlocked: .brown
+        default: .accentColor
+        }
+    }
+    var subtitleColor: Color {
+        switch self {
+        case .failed: .red
+        case .storageBlocked: .brown
+        default: .secondary
         }
     }
 }

@@ -4,6 +4,8 @@ final class AppShellUITests: PodKnotUITestCase {
     @MainActor
     func testFreshEmptyLibraryKeepsAllTabsUsable() {
         launch(scenario: "emptyLibrary")
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 5))
+        tab("Library").tap()
 
         let addPodcast = app.buttons["library.addPodcast"]
         XCTAssertTrue(addPodcast.waitForExistence(timeout: 5))
@@ -67,6 +69,7 @@ final class AppShellUITests: PodKnotUITestCase {
     func testLibraryOrdersPodcastsByNewestPublishedEpisode() {
         app.launchArguments.append("--podknot-library-date-order")
         launch(scenario: "populated")
+        tab("Library").tap()
 
         let newest = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
         let older = app.descendants(matching: .any)["Local Only Dispatches, PodKnot"]
@@ -136,6 +139,7 @@ final class AppShellUITests: PodKnotUITestCase {
     @MainActor
     func testPlayerAndLibraryNavigationSurviveTabSwitch() {
         launch(scenario: "populated")
+        tab("Library").tap()
 
         let podcast = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
         XCTAssertTrue(podcast.waitForExistence(timeout: 5))
@@ -181,11 +185,12 @@ final class AppShellUITests: PodKnotUITestCase {
             )
         }
 
-        tab("Home").tap()
-        let home = app.collectionViews.firstMatch
-        XCTAssertTrue(home.waitForExistence(timeout: 5))
+        tab("Library").tap()
+        app.descendants(matching: .any)["Atlas Signals, PodKnot"].tap()
+        let detail = app.scrollViews.firstMatch
+        XCTAssertTrue(detail.waitForExistence(timeout: 5))
         for _ in 0 ..< 4 {
-            home.swipeUp()
+            detail.swipeUp()
         }
 
         let compactDock = app.descendants(matching: .any)["playback.dock.compact"]
@@ -200,13 +205,13 @@ final class AppShellUITests: PodKnotUITestCase {
         XCTAssertLessThanOrEqual(compactPlayer.frame.maxY, compactDock.frame.maxY + 1)
         XCTAssertLessThanOrEqual(compactPlayPause.frame.maxX, compactDock.frame.maxX + 1)
 
-        let start = home.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
-        let end = home.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.42))
+        let start = detail.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+        let end = detail.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.42))
         start.press(forDuration: 0.2, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
         XCTAssertTrue(compactDock.exists, "Reversing scroll direction below the top must keep the dock compact")
 
         for _ in 0 ..< 4 {
-            home.swipeDown()
+            detail.swipeDown()
         }
         XCTAssertTrue(expandedDock.waitForExistence(timeout: 5))
         XCTAssertTrue(compactDock.waitForNonExistence(timeout: 5))
@@ -216,23 +221,25 @@ final class AppShellUITests: PodKnotUITestCase {
         app.launchArguments.append("--podknot-dock-scroll-fixture")
         launch(scenario: "populated")
 
-        tab("Home").tap()
-        let home = app.collectionViews.firstMatch
-        XCTAssertTrue(home.waitForExistence(timeout: 5))
-        home.swipeUp()
+        tab("Library").tap()
+        app.descendants(matching: .any)["Atlas Signals, PodKnot"].tap()
+        let detail = app.scrollViews.firstMatch
+        XCTAssertTrue(detail.waitForExistence(timeout: 5))
+        detail.swipeUp()
 
         let compactDock = app.descendants(matching: .any)["playback.dock.compact"]
         XCTAssertTrue(compactDock.waitForExistence(timeout: 5))
         compactDock.buttons["playback.dock.selectedTab"].tap()
 
         XCTAssertTrue(app.descendants(matching: .any)["playback.dock.expanded"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.navigationBars["Home"].exists)
+        XCTAssertTrue(app.staticTexts["podcast.detail.title"].exists)
     }
 
     @MainActor
     func testCompactSelectedTabExpandsBeforeReturningToRoot() {
         app.launchArguments.append("--podknot-dock-scroll-fixture")
         launch(scenario: "populated")
+        tab("Library").tap()
 
         let podcast = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
         XCTAssertTrue(podcast.waitForExistence(timeout: 5))
@@ -260,10 +267,11 @@ final class AppShellUITests: PodKnotUITestCase {
         app.launchArguments.append("--podknot-dock-scroll-fixture")
         launch(scenario: "populated")
 
-        tab("Home").tap()
-        let home = app.collectionViews.firstMatch
-        XCTAssertTrue(home.waitForExistence(timeout: 5))
-        home.swipeUp()
+        tab("Library").tap()
+        app.descendants(matching: .any)["Atlas Signals, PodKnot"].tap()
+        let detail = app.scrollViews.firstMatch
+        XCTAssertTrue(detail.waitForExistence(timeout: 5))
+        detail.swipeUp()
 
         let compactDock = app.descendants(matching: .any)["playback.dock.compact"]
         XCTAssertTrue(compactDock.waitForExistence(timeout: 5))

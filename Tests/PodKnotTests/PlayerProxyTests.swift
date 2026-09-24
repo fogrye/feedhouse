@@ -81,6 +81,21 @@ final class PlayerProxyTests: XCTestCase {
     }
 
     @MainActor
+    func testBulkCatchUpAppendKeepsExistingQueueAndPersistsOnlyNewEpisodes() async throws {
+        let fixture = try await makeFixture()
+        let controller = PlaybackController(library: fixture.store, engine: ManualPlaybackEngine())
+        let proxy = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
+
+        proxy.playEpisode(fixture.a)
+        proxy.addToQueue(fixture.c)
+        proxy.addToQueue([fixture.b, fixture.c, fixture.b, fixture.a])
+        XCTAssertEqual(proxy.queue.map(\.episodeID), [fixture.c, fixture.b])
+
+        try await controller.flushPersistence()
+        XCTAssertEqual(fixture.store.snapshot.queue, [fixture.c, fixture.b])
+    }
+
+    @MainActor
     private func makeFixture() async throws -> (store: LibraryStore, a: EpisodeID, b: EpisodeID, c: EpisodeID) {
         let store = try await LibraryStore.open(inMemory: true)
         let podcast = Podcast(

@@ -173,4 +173,20 @@ final class SmokeTests: XCTestCase {
         XCTAssertEqual(PlaybackProgressFormat.time(3_600), "1:00:00")
         XCTAssertEqual(PlaybackProgressFormat.time(6_000), "1:40:00")
     }
+    @MainActor
+    func testEpisodeRowRelativeDatesUseCalendarDays() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let now = try XCTUnwrap(calendar.date(from: DateComponents(
+            year: 2026, month: 9, day: 24, hour: 0, minute: 5
+        )))
+        let sameDay = try XCTUnwrap(calendar.date(byAdding: .minute, value: 1, to: now))
+        let yesterday = try XCTUnwrap(calendar.date(byAdding: .minute, value: -10, to: now))
+        let earlier = try XCTUnwrap(calendar.date(byAdding: .day, value: -2, to: now))
+
+        XCTAssertEqual(EpisodeRowPresentation.relativeDate(sameDay, now: now, calendar: calendar), "Today")
+        XCTAssertEqual(EpisodeRowPresentation.relativeDate(yesterday, now: now, calendar: calendar), "Yesterday")
+        let olderLabel = EpisodeRowPresentation.relativeDate(earlier, now: now, calendar: calendar)
+        XCTAssertFalse(["Today", "Yesterday"].contains(olderLabel))
+    }
 }

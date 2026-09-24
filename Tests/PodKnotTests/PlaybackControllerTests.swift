@@ -21,11 +21,16 @@ final class PlaybackControllerTests: XCTestCase {
 
         proxy.playQueued(fixture.thirdEpisode)
         XCTAssertEqual(proxy.playback.identity?.episodeID, fixture.thirdEpisode)
-        XCTAssertEqual(proxy.queue.map(\.episodeID), [fixture.secondEpisode])
+        XCTAssertEqual(proxy.queue.map(\.episodeID), [fixture.firstEpisode, fixture.secondEpisode])
 
         let cIdentity = try XCTUnwrap(proxy.playback.identity)
         engine.emitPrepared(duration: 100, identity: cIdentity)
         engine.emitEnded(position: 100, identity: cIdentity)
+        XCTAssertEqual(proxy.playback.identity?.episodeID, fixture.firstEpisode)
+        XCTAssertEqual(proxy.queue.map(\.episodeID), [fixture.secondEpisode])
+        let aIdentity = try XCTUnwrap(proxy.playback.identity)
+        engine.emitPrepared(duration: 100, identity: aIdentity)
+        engine.emitEnded(position: 100, identity: aIdentity)
         XCTAssertEqual(proxy.playback.identity?.episodeID, fixture.secondEpisode)
         XCTAssertTrue(proxy.queue.isEmpty)
         let bIdentity = try XCTUnwrap(proxy.playback.identity)
@@ -33,10 +38,53 @@ final class PlaybackControllerTests: XCTestCase {
         engine.emitEnded(position: 100, identity: bIdentity)
         try await controller.flushPersistence()
         XCTAssertEqual(fixture.store.episode(id: fixture.thirdEpisode)?.progress, 100)
+        XCTAssertEqual(fixture.store.episode(id: fixture.firstEpisode)?.progress, 100)
         XCTAssertEqual(fixture.store.episode(id: fixture.secondEpisode)?.progress, 100)
         XCTAssertEqual(proxy.playback.state, .idle)
         XCTAssertNil(proxy.playback.identity)
         XCTAssertNil(proxy.prepared)
+    }
+
+    @MainActor
+    func testPlayQueuedKeepsInterruptedEpisodeFirstAndResumesIt() async throws {
+        let fixture = try await makeFixture()
+        let engine = ManualPlaybackEngine()
+        let controller = PlaybackController(library: fixture.store, engine: engine)
+        let proxy = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
+        proxy.playEpisode(fixture.firstEpisode)
+        let firstIdentity = try XCTUnwrap(proxy.playback.identity)
+        engine.emitPrepared(duration: 100, identity: firstIdentity)
+        engine.emitTime(37, identity: firstIdentity)
+        proxy.addToQueue(fixture.secondEpisode)
+        proxy.addToQueue(fixture.thirdEpisode)
+
+        proxy.playQueued(fixture.thirdEpisode)
+        XCTAssertEqual(proxy.playback.identity?.episodeID, fixture.thirdEpisode)
+        XCTAssertEqual(proxy.queue.map(\.episodeID), [fixture.firstEpisode, fixture.secondEpisode])
+        try await controller.flushPersistence()
+        XCTAssertEqual(fixture.store.snapshot.queue, [fixture.firstEpisode, fixture.secondEpisode])
+        XCTAssertEqual(fixture.store.episode(id: fixture.firstEpisode)?.progress, 37)
+
+        let thirdIdentity = try XCTUnwrap(proxy.playback.identity)
+        engine.emitPrepared(duration: 100, identity: thirdIdentity)
+        engine.emitEnded(position: 100, identity: thirdIdentity)
+        XCTAssertEqual(proxy.playback.identity?.episodeID, fixture.firstEpisode)
+        XCTAssertEqual(proxy.clock.position, 37)
+        XCTAssertEqual(proxy.queue.map(\.episodeID), [fixture.secondEpisode])
+    }
+
+    @MainActor
+    func testDirectPlayOfQueuedEpisodeAlsoPreservesCurrentButUnqueuedPlayDoesNot() async throws {
+        let fixture = try await makeFixture()
+        let controller = PlaybackController(library: fixture.store, engine: ManualPlaybackEngine())
+        let proxy = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
+        proxy.playEpisode(fixture.firstEpisode)
+        proxy.addToQueue(fixture.secondEpisode)
+
+        proxy.playEpisode(fixture.secondEpisode)
+        XCTAssertEqual(proxy.queue.map(\.episodeID), [fixture.firstEpisode])
+        proxy.playEpisode(fixture.thirdEpisode)
+        XCTAssertEqual(proxy.queue.map(\.episodeID), [fixture.firstEpisode])
     }
 
     @MainActor

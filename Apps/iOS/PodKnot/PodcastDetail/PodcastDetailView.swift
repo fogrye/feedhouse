@@ -30,13 +30,6 @@ struct PodcastDetailView: View {
         libraryStore.snapshot.episodes.filter { $0.id.feedID == feedID }
     }
 
-    private var latestEpisode: StoredEpisode? {
-        episodes.max {
-            ($0.publicationDate ?? .distantPast, $0.id.guid)
-                < ($1.publicationDate ?? .distantPast, $1.id.guid)
-        }
-    }
-
     var body: some View {
         Group {
             if let podcast {
@@ -125,28 +118,14 @@ struct PodcastDetailView: View {
 
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu {
-                            Button("Play Latest", systemImage: "play.fill") {
-                                if let latestEpisode {
-                                    player.playEpisode(latestEpisode.id)
-                                }
-                            }
-                            .accessibilityIdentifier("podcast.playLatest")
-                            .disabled(latestEpisode == nil)
-
-                            Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
-                                if let latestEpisode {
-                                    player.playNext(latestEpisode.id)
-                                }
-                            }
-                            .accessibilityIdentifier("podcast.playNext")
-                            .disabled(latestEpisode == nil)
-
-                            Divider()
-
-                            Button("Unfollow", systemImage: "minus.circle", role: .destructive, action: unfollow)
-                                .tint(.red)
-                                .disabled(isUnfollowing)
-                                .accessibilityIdentifier("podcast.unfollow")
+                            PodcastActionMenu(
+                                episodes: podcastEpisodes,
+                                current: player.playback.identity?.episodeID ?? libraryStore.snapshot.current,
+                                player: player,
+                                isUnfollowing: isUnfollowing,
+                                identifierPrefix: "podcast",
+                                unfollow: unfollow
+                            )
                         } label: {
                             Image(systemName: "ellipsis")
                         }
@@ -248,5 +227,79 @@ struct PodcastDetailView: View {
             }
         }
     }
+}
 
+@MainActor
+struct PodcastActionMenu: View {
+    let episodes: [StoredEpisode]
+    let current: EpisodeID?
+    let player: PlayerProxy
+    let isUnfollowing: Bool
+    let identifierPrefix: String
+    let unfollow: () -> Void
+
+    var body: some View {
+        let latest = episodes.max {
+            ($0.publicationDate ?? .distantPast, $0.id.guid)
+                < ($1.publicationDate ?? .distantPast, $1.id.guid)
+        }
+        let catchUp = catchUpEpisodeIDs
+
+        Button("Play Latest", systemImage: "play.fill") {
+            if let latest {
+                player.playEpisode(latest.id)
+            }
+        }
+        .accessibilityIdentifier("\(identifierPrefix).playLatest")
+        .disabled(latest == nil)
+
+        Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
+            if let latest {
+                player.playNext(latest.id)
+            }
+        }
+        .accessibilityIdentifier("\(identifierPrefix).playNext")
+        .disabled(latest == nil)
+
+        Button("Queue to Catch Up", systemImage: "text.badge.plus") {
+            player.addToQueue(catchUp)
+        }
+        .accessibilityIdentifier("\(identifierPrefix).queueCatchUp")
+        .disabled(catchUp.isEmpty)
+
+        Divider()
+
+        Button("Unfollow", systemImage: "minus.circle", role: .destructive, action: unfollow)
+            .tint(.red)
+            .disabled(isUnfollowing)
+            .accessibilityIdentifier("\(identifierPrefix).unfollow")
+    }
+
+    private var catchUpEpisodeIDs: [EpisodeID] {
+        let ordered = episodes.sorted {
+            ($0.publicationDate ?? .distantPast, $0.id.guid)
+                < ($1.publicationDate ?? .distantPast, $1.id.guid)
+        }
+        guard !ordered.isEmpty else { return [] }
+
+        var lastListenedIndex: Int?
+        var lastListenedAt = Date.distantPast
+        for (index, episode) in ordered.enumerated() {
+            if let date = episode.lastListenedAt, date >= lastListenedAt {
+                lastListenedAt = date
+                lastListenedIndex = index
+            }
+        }
+        let start = lastListenedIndex
+            ?? ordered.firstIndex(where: { $0.id == current })
+            ?? ordered.lastIndex(where: { $0.progress > 0 })
+            ?? 0
+        let queued = Set(player.queue.map(\.episodeID))
+        return ordered[start...].compactMap { episode in
+            guard episode.id != current, !queued.contains(episode.id),
+                  !ProgressRules.isComplete(position: episode.progress, duration: episode.duration)
+            else { return nil }
+            return episode.id
+        }
+    }
 }

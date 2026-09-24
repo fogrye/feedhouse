@@ -39,7 +39,7 @@ final class FadingMultilineLabel: UIView {
         second.lineBreakMode = .byClipping
 
         for label in [first, second] {
-            label.font = .preferredFont(forTextStyle: .headline)
+            label.font = .preferredFont(forTextStyle: .body)
             label.adjustsFontForContentSizeCategory = true
             label.textColor = .label
             label.isAccessibilityElement = false

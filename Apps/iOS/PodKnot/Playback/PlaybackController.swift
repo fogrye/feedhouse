@@ -109,7 +109,9 @@ final class PlaybackController {
             reject(.unknownEpisode(episodeID))
             return
         }
-        queue = QueueRules.selectCurrent(episodeID, in: queue)
+        queue = queue.upcoming.contains(episodeID)
+            ? QueueRules.selectQueued(episodeID, in: queue)
+            : QueueRules.selectCurrent(episodeID, in: queue)
         clearEndOfEpisodeSleepIfNeeded(for: episodeID)
         start(source, position: source.restoredPosition, shouldPlay: true)
     }
@@ -252,13 +254,28 @@ final class PlaybackController {
         mutateQueue(episodeID) { QueueRules.append($0, in: self.queue) }
     }
 
+    func addToQueue(_ episodeIDs: [EpisodeID]) {
+        guard !episodeIDs.isEmpty else { return }
+        acceptAction()
+        let known = Set(library.snapshot.episodes.map(\.id))
+        if let unknown = episodeIDs.first(where: { !known.contains($0) }) {
+            reject(.unknownEpisode(unknown))
+            return
+        }
+        let updated = QueueState(current: queue.current, upcoming: queue.upcoming + episodeIDs)
+        guard updated != queue else { return }
+        queue = updated
+        persist()
+        publish()
+    }
+
     func playQueued(_ episodeID: EpisodeID) {
         acceptAction()
         guard queue.upcoming.contains(episodeID), let source = source(for: episodeID) else {
             reject(.unknownEpisode(episodeID))
             return
         }
-        queue = QueueRules.selectCurrent(episodeID, in: queue)
+        queue = QueueRules.selectQueued(episodeID, in: queue)
         clearEndOfEpisodeSleepIfNeeded(for: episodeID)
         start(source, position: source.restoredPosition, shouldPlay: true)
     }
@@ -736,7 +753,7 @@ final class PlaybackController {
             failure: failure
         )
         let clock = ClockProjection(identity: identity, position: position, revision: clockRevision)
-        let queue = queue.upcoming.compactMap { queueRow(for: $0) }
+        let queue = queueRows()
         let sleepTimer: SleepTimerProjection
         if let sleepDeadline {
             sleepTimer = .duration(
@@ -762,6 +779,25 @@ final class PlaybackController {
         )
         proxy?.accept(projection)
         systemAudioBridge?.accept(projection)
+    }
+
+    private func queueRows() -> [QueueRowProjection] {
+        guard queue.upcoming.count > 32 else {
+            return queue.upcoming.compactMap { queueRow(for: $0) }
+        }
+        let snapshot = library.snapshot
+        let episodes = Dictionary(uniqueKeysWithValues: snapshot.episodes.map { ($0.id, $0) })
+        let podcasts = Dictionary(uniqueKeysWithValues: snapshot.podcasts.map { ($0.feedID, $0) })
+        return queue.upcoming.compactMap { episodeID in
+            guard let episode = episodes[episodeID] else { return nil }
+            let podcast = podcasts[episodeID.feedID]
+            return QueueRowProjection(
+                episodeID: episodeID,
+                title: episode.title,
+                podcastTitle: podcast?.title ?? episode.author ?? "",
+                artworkURL: episode.artworkURL ?? podcast?.artworkURL
+            )
+        }
     }
 
     private func queueRow(for episodeID: EpisodeID) -> QueueRowProjection? {

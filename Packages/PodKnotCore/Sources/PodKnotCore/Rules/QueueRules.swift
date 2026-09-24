@@ -21,6 +21,16 @@ public enum QueueRules {
         QueueState(current: item, upcoming: state.upcoming)
     }
 
+    public static func selectQueued<Item: Hashable & Sendable>(
+        _ item: Item,
+        in state: QueueState<Item>
+    ) -> QueueState<Item> {
+        guard let interrupted = state.current, interrupted != item else {
+            return selectCurrent(item, in: state)
+        }
+        return QueueState(current: item, upcoming: [interrupted] + state.upcoming)
+    }
+
     public static func playNext<Item: Hashable & Sendable>(
         _ item: Item,
         in state: QueueState<Item>

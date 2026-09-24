@@ -4,6 +4,7 @@ final class PodcastDetailUITests: PodKnotUITestCase {
     @MainActor
     func testPodcastWithoutArtworkShowsSharedFallback() {
         launch(scenario: "missingArtwork")
+        tab("Library").tap()
 
         let podcast = app.descendants(matching: .any)["No Cover Stories, PodKnot"]
         XCTAssertTrue(podcast.waitForExistence(timeout: 5))
@@ -21,6 +22,7 @@ final class PodcastDetailUITests: PodKnotUITestCase {
     @MainActor
     func testPopulatedPodcastShowsDetailsAndEpisodesInOrder() {
         launch(scenario: "populated")
+        tab("Library").tap()
 
         let podcast = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
         XCTAssertTrue(podcast.waitForExistence(timeout: 5))
@@ -53,6 +55,7 @@ final class PodcastDetailUITests: PodKnotUITestCase {
     @MainActor
     func testPodcastMorePlaysLatestAndQueuesItNext() {
         launch(scenario: "alreadyFollowing")
+        tab("Library").tap()
         let podcast = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
         XCTAssertTrue(podcast.waitForExistence(timeout: 5))
         podcast.tap()
@@ -75,6 +78,7 @@ final class PodcastDetailUITests: PodKnotUITestCase {
         )
 
         launch(scenario: "alreadyFollowing")
+        tab("Library").tap()
         let refreshedPodcast = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
         XCTAssertTrue(refreshedPodcast.waitForExistence(timeout: 5))
         refreshedPodcast.tap()
@@ -91,9 +95,114 @@ final class PodcastDetailUITests: PodKnotUITestCase {
     }
 
     @MainActor
+    func testCatchUpQueuesOldestToNewestWhenPodcastHasNoListeningHistory() {
+        launch(scenario: "alreadyFollowing")
+        tab("Library").tap()
+        app.descendants(matching: .any)["Atlas Signals, PodKnot"].tap()
+        app.buttons["podcast.more"].tap()
+        let catchUp = app.buttons["podcast.queueCatchUp"]
+        XCTAssertTrue(catchUp.waitForExistence(timeout: 5))
+        let menuAppearance = XCTAttachment(screenshot: app.screenshot())
+        menuAppearance.name = "Podcast catch-up menu"
+        menuAppearance.lifetime = .keepAlways
+        add(menuAppearance)
+        catchUp.tap()
+
+        tab("Up Next").tap()
+        let queue = app.descendants(matching: .any)["queue.list"]
+        XCTAssertTrue(queue.waitForExistence(timeout: 5))
+        for (number, position) in [(1, 1), (2, 2), (3, 3)] {
+            let row = queue.buttons.matching(
+                NSPredicate(format: "identifier ENDSWITH %@", String(format: ":atlas-%03d", number))
+            ).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 5))
+            XCTAssertEqual(row.value as? String, "Position \(position) of 3")
+        }
+    }
+
+    @MainActor
+    func testCatchUpStartsAfterCurrentAndSkipsPlayedOrAlreadyQueuedEpisodes() {
+        app.launchArguments += [
+            "--podknot-many-episodes", "--podknot-home-recent-listening", "--podknot-catch-up-queue"
+        ]
+        launch(scenario: "populated")
+        tab("Library").tap()
+        app.descendants(matching: .any)["Atlas Signals, PodKnot"].tap()
+        app.buttons["podcast.more"].tap()
+        let catchUp = app.buttons["podcast.queueCatchUp"]
+        XCTAssertTrue(catchUp.waitForExistence(timeout: 5))
+        catchUp.tap()
+
+        tab("Up Next").tap()
+        let queue = app.descendants(matching: .any)["queue.list"]
+        XCTAssertTrue(queue.waitForExistence(timeout: 5))
+        for (number, position) in [(3, 1), (2, 2), (4, 3), (1, 4)] {
+            let row = queue.buttons.matching(
+                NSPredicate(format: "identifier ENDSWITH %@", String(format: ":atlas-%03d", number))
+            ).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 5))
+            XCTAssertEqual(row.value as? String, "Position \(position) of 4")
+        }
+        XCTAssertFalse(queue.buttons.matching(NSPredicate(format: "identifier ENDSWITH %@", ":atlas-005")).firstMatch.exists)
+        XCTAssertFalse(queue.buttons.matching(NSPredicate(format: "identifier ENDSWITH %@", ":atlas-006")).firstMatch.exists)
+    }
+
+    @MainActor
+    func testLibraryPodcastContextMenuMatchesDetailAndQueuesCatchUp() {
+        launch(scenario: "alreadyFollowing")
+        tab("Library").tap()
+        let podcast = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
+        XCTAssertTrue(podcast.waitForExistence(timeout: 5))
+        podcast.press(forDuration: 1)
+
+        for (identifier, label) in [
+            ("playLatest", "Play Latest"),
+            ("playNext", "Play Next"),
+            ("queueCatchUp", "Queue to Catch Up"),
+            ("unfollow", "Unfollow")
+        ] {
+            let action = app.buttons["library.podcast.\(identifier)"]
+            XCTAssertTrue(action.waitForExistence(timeout: 5))
+            XCTAssertEqual(action.label, label)
+        }
+        let menuAppearance = XCTAttachment(screenshot: app.screenshot())
+        menuAppearance.name = "Library podcast catch-up context menu"
+        menuAppearance.lifetime = .keepAlways
+        add(menuAppearance)
+        app.buttons["library.podcast.queueCatchUp"].tap()
+
+        tab("Up Next").tap()
+        let queue = app.descendants(matching: .any)["queue.list"]
+        XCTAssertTrue(queue.waitForExistence(timeout: 5))
+        for (number, position) in [(1, 1), (2, 2), (3, 3)] {
+            let row = queue.buttons.matching(
+                NSPredicate(format: "identifier ENDSWITH %@", String(format: ":atlas-%03d", number))
+            ).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 5))
+            XCTAssertEqual(row.value as? String, "Position \(position) of 3")
+        }
+
+        tab("Library").tap()
+        podcast.tap()
+        app.buttons["podcast.more"].tap()
+        for (identifier, label) in [
+            ("playLatest", "Play Latest"),
+            ("playNext", "Play Next"),
+            ("queueCatchUp", "Queue to Catch Up"),
+            ("unfollow", "Unfollow")
+        ] {
+            let action = app.buttons["podcast.\(identifier)"]
+            XCTAssertTrue(action.waitForExistence(timeout: 5))
+            XCTAssertEqual(action.label, label)
+        }
+        XCTAssertFalse(app.buttons["podcast.queueCatchUp"].isEnabled)
+    }
+
+    @MainActor
     func testPodcastWithManyEpisodesShowsArchiveControls() {
         app.launchArguments.append("--podknot-many-episodes")
         launch(scenario: "populated")
+        tab("Library").tap()
 
         let podcast = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
         XCTAssertTrue(podcast.waitForExistence(timeout: 5))
@@ -207,6 +316,7 @@ final class PodcastDetailUITests: PodKnotUITestCase {
     func testCollapsedTitleTracksDetailHeaderVisibility() {
         app.launchArguments.append("--podknot-dock-scroll-fixture")
         launch(scenario: "populated")
+        tab("Library").tap()
 
         let podcast = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
         XCTAssertTrue(podcast.waitForExistence(timeout: 5))
@@ -235,6 +345,7 @@ final class PodcastDetailUITests: PodKnotUITestCase {
         let title = "Field Atlas: Stories of Nature, Science, and the Places We Call Home"
         app.launchArguments.append("--podknot-detail-long-titles")
         launch(scenario: "populated")
+        tab("Library").tap()
 
         let podcast = app.descendants(matching: .any)["\(title), PodKnot"]
         XCTAssertTrue(podcast.waitForExistence(timeout: 5))
@@ -257,6 +368,7 @@ final class PodcastDetailUITests: PodKnotUITestCase {
     @MainActor
     func testUnfollowReturnsToTheLibrary() {
         launch(scenario: "populated")
+        tab("Library").tap()
 
         let podcast = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
         XCTAssertTrue(podcast.waitForExistence(timeout: 5))

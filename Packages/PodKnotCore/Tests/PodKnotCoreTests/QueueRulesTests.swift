@@ -30,6 +30,23 @@ final class QueueRulesTests: XCTestCase {
         XCTAssertEqual(QueueRules.clear(in: moved), QueueState(current: c))
     }
 
+    func testSelectingQueuedItemKeepsInterruptedCurrentBeforeRemainingQueue() {
+        let feed = FeedID(rawValue: "feed")
+        let a = EpisodeID(feedID: feed, guid: "a")
+        let b = EpisodeID(feedID: feed, guid: "b")
+        let c = EpisodeID(feedID: feed, guid: "c")
+        let selected = QueueRules.selectQueued(c, in: QueueState(current: a, upcoming: [b, c]))
+        XCTAssertEqual(selected, QueueState(current: c, upcoming: [a, b]))
+        XCTAssertEqual(
+            QueueRules.selectQueued(c, in: QueueState(upcoming: [b, c])),
+            QueueState(current: c, upcoming: [b])
+        )
+        XCTAssertEqual(
+            QueueRules.selectCurrent(c, in: QueueState(current: a, upcoming: [b, c])),
+            QueueState(current: c, upcoming: [b])
+        )
+    }
+
     func testCompletionAdvancesOnceAndStopsAtEnd() {
         let feed = FeedID(rawValue: "feed")
         let a = EpisodeID(feedID: feed, guid: "a")

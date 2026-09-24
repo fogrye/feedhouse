@@ -37,6 +37,38 @@ final class LibraryStoreIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testListeningDateTracksLocalSelectionAndProgressWithoutOtherLibraryMutations() async throws {
+        let store = try await LibraryStore.open(storeURL: storeURL)
+        guard case let .followed(feedID) = try await store.follow(podcast) else {
+            return XCTFail("Expected a new follow")
+        }
+        let first = EpisodeID(feedID: feedID, guid: "one")
+        let second = EpisodeID(feedID: feedID, guid: "two")
+        XCTAssertNil(store.episode(id: first)?.lastListenedAt)
+
+        try await store.setPlayback(current: first, position: 0)
+        let selectedAt = try XCTUnwrap(store.episode(id: first)?.lastListenedAt)
+        XCTAssertEqual(store.episode(id: first)?.progress, 0)
+        XCTAssertNil(store.episode(id: second)?.lastListenedAt)
+
+        try await store.setQueue([second])
+        try await store.setPlayback(current: first, position: 0)
+        XCTAssertEqual(store.episode(id: first)?.lastListenedAt, selectedAt)
+
+        try await store.setPlayback(current: first, position: 12)
+        let progressedAt = try XCTUnwrap(store.episode(id: first)?.lastListenedAt)
+        XCTAssertGreaterThanOrEqual(progressedAt, selectedAt)
+        XCTAssertEqual(store.episode(id: first)?.progress, 12)
+        try await store.setPlayed(first, isPlayed: true)
+        XCTAssertEqual(store.episode(id: first)?.lastListenedAt, progressedAt)
+        XCTAssertNil(store.episode(id: second)?.lastListenedAt)
+
+        let reloaded = try await LibraryStore.open(storeURL: storeURL)
+        XCTAssertEqual(reloaded.episode(id: first)?.lastListenedAt, progressedAt)
+        XCTAssertNil(reloaded.episode(id: second)?.lastListenedAt)
+    }
+
+    @MainActor
     func testLibraryNewCountStopsAtFirstPartiallyPlayedEpisodeAndUpdatesOnRefresh() async throws {
         let store = try await LibraryStore.open(storeURL: storeURL)
         let episodes = (1 ... 4).map { number in
@@ -138,6 +170,7 @@ final class LibraryStoreIntegrationTests: XCTestCase {
         }
         let episodeID = EpisodeID(feedID: feedID, guid: "one")
         try await store.setPlayback(current: episodeID, position: 42)
+        let listenedAt = try XCTUnwrap(store.episode(id: episodeID)?.lastListenedAt)
         let refreshed = Podcast(
             requestedURL: podcast.requestedURL,
             effectiveURL: podcast.effectiveURL,
@@ -160,6 +193,7 @@ final class LibraryStoreIntegrationTests: XCTestCase {
 
         XCTAssertEqual(store.episode(id: episodeID)?.chapters, refreshed.episodes[0].chapters)
         XCTAssertEqual(store.episode(id: episodeID)?.progress, 42)
+        XCTAssertEqual(store.episode(id: episodeID)?.lastListenedAt, listenedAt)
         XCTAssertEqual(store.snapshot.current, episodeID)
         XCTAssertEqual(store.snapshot.position, 42)
     }
@@ -254,6 +288,7 @@ final class LibraryStoreIntegrationTests: XCTestCase {
         try Data("audio".utf8).write(to: localFile)
 
         try await store.setPlayback(current: first, position: 42)
+        let listenedAt = try XCTUnwrap(store.episode(id: first)?.lastListenedAt)
         try await store.setQueue([second])
         try await store.recordDownload(episodeID: first, relativePath: "downloads/one.mp3", byteCount: 5)
         try await store.unfollow(feedID: feedID)
@@ -261,6 +296,7 @@ final class LibraryStoreIntegrationTests: XCTestCase {
         let unfollowed = try await LibraryStore.open(storeURL: storeURL)
         XCTAssertTrue(unfollowed.snapshot.podcasts.isEmpty)
         assertRetainedState(unfollowed, first: first, second: second, localFile: localFile)
+        XCTAssertEqual(unfollowed.episode(id: first)?.lastListenedAt, listenedAt)
 
         let requestedAlias = Podcast(
             requestedURL: podcast.requestedURL,
@@ -284,21 +320,45 @@ final class LibraryStoreIntegrationTests: XCTestCase {
         let reloaded = try await LibraryStore.open(storeURL: storeURL)
         XCTAssertEqual(reloaded.snapshot.podcasts.map(\.feedID), [feedID])
         assertRetainedState(reloaded, first: first, second: second, localFile: localFile)
+        XCTAssertEqual(reloaded.episode(id: first)?.lastListenedAt, listenedAt)
     }
     @MainActor
     func testMigratesV1StoreWithoutChangingLibraryData() async throws {
-        try seedV1Store()
+        try seedLegacyStore(schema: Schema(versionedSchema: SchemaV1.self), includesSyncAccount: false)
 
         let migrated = try await LibraryStore.open(storeURL: storeURL)
 
         XCTAssertEqual(migrated.snapshot.podcasts.map(\.title), ["Legacy"])
         XCTAssertEqual(migrated.snapshot.episodes.map(\.title), ["Legacy episode"])
+        XCTAssertNil(migrated.snapshot.episodes.first?.lastListenedAt)
         let account = try await migrated.syncAccount()
         let markers = try await migrated.syncMarkers()
         let cursors = try await migrated.podcastActionCursors()
         XCTAssertNil(account)
         XCTAssertTrue(markers.isEmpty)
         XCTAssertTrue(cursors.isEmpty)
+    }
+
+    @MainActor
+    func testMigratesV2StorePreservingEpisodesAndSyncAccount() async throws {
+        try seedLegacyStore(schema: Schema(versionedSchema: SchemaV2.self), includesSyncAccount: true)
+
+        let migrated = try await LibraryStore.open(storeURL: storeURL)
+        XCTAssertEqual(migrated.snapshot.podcasts.map(\.title), ["Legacy"])
+        XCTAssertEqual(migrated.snapshot.episodes.map(\.title), ["Legacy episode"])
+        XCTAssertEqual(migrated.snapshot.current, EpisodeID(feedID: FeedID(rawValue: "legacy-feed"), guid: "legacy"))
+        XCTAssertEqual(migrated.snapshot.position, 19)
+        XCTAssertEqual(migrated.snapshot.episodes.first?.progress, 19)
+        XCTAssertNil(migrated.snapshot.episodes.first?.lastListenedAt)
+        let account = try await migrated.syncAccount()
+        XCTAssertEqual(account?.username, "legacy-user")
+        XCTAssertEqual(account?.actionCursor, 42)
+
+        let reopened = try await LibraryStore.open(storeURL: storeURL)
+        XCTAssertEqual(reopened.snapshot.episodes.map(\.title), ["Legacy episode"])
+        XCTAssertEqual(reopened.snapshot.position, 19)
+        let reopenedAccount = try await reopened.syncAccount()
+        XCTAssertEqual(reopenedAccount?.actionCursor, 42)
     }
 
     @MainActor
@@ -443,8 +503,7 @@ final class LibraryStoreIntegrationTests: XCTestCase {
         XCTAssertEqual(reopenedMarkers, markersBefore)
     }
 
-    private func seedV1Store() throws {
-        let schema = Schema(versionedSchema: SchemaV1.self)
+    private func seedLegacyStore(schema: Schema, includesSyncAccount: Bool) throws {
         let configuration = ModelConfiguration(
             "Library",
             schema: schema,
@@ -463,12 +522,28 @@ final class LibraryStoreIntegrationTests: XCTestCase {
             artworkURL: nil,
             followedOrder: 0
         )
-        let episode = StoredEpisodeRecord()
+        let episode = SchemaV2.StoredEpisodeRecord()
         episode.stableID = "11:legacy-feedlegacy"
         episode.feedID = "legacy-feed"
         episode.guid = "legacy"
         episode.title = "Legacy episode"
         episode.enclosureURL = "https://example.com/legacy.mp3"
+        if includesSyncAccount {
+            episode.progress = 19
+            let playback = StoredPlaybackRecord()
+            playback.currentEpisodeKey = episode.stableID
+            playback.position = 19
+            context.insert(playback)
+        }
+        if includesSyncAccount {
+            context.insert(StoredSyncAccountRecord(
+                generation: UUID(),
+                serverURL: "https://sync.example.com",
+                username: "legacy-user",
+                deviceID: "phone",
+                actionCursor: 42
+            ))
+        }
         context.insert(podcast)
         context.insert(episode)
         try context.save()

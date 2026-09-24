@@ -271,6 +271,22 @@ enum UITestFixtureCatalog {
             if hasManyEpisodesFixture {
                 try await store.setPlayed(EpisodeID(feedID: feedID, guid: "atlas-003"), isPlayed: true)
             }
+            if scenario == .populated,
+               ProcessInfo.processInfo.arguments.contains("--podknot-home-recent-listening") {
+                for number in [1, 2, 4, 5] {
+                    try await store.setPlayback(
+                        current: EpisodeID(feedID: feedID, guid: String(format: "atlas-%03d", number)),
+                        position: TimeInterval(number * 60)
+                    )
+                }
+            }
+            if scenario == .populated,
+               ProcessInfo.processInfo.arguments.contains("--podknot-catch-up-queue") {
+                try await store.setQueue([
+                    EpisodeID(feedID: feedID, guid: "atlas-003"),
+                    EpisodeID(feedID: feedID, guid: "atlas-002")
+                ])
+            }
         case .syncStress:
             if hasSyncStressFixture {
                 for podcast in await makeStressPodcasts() {
@@ -531,7 +547,7 @@ enum UITestFixtureCatalog {
                 title: "Local Only Dispatch",
                 enclosureURL: URL(string: "https://fixtures.podknot.example/local-only-001.mp3")!,
                 publicationDate: ProcessInfo.processInfo.arguments.contains("--podknot-library-date-order")
-                    ? Date(timeIntervalSince1970: atlasEpisodeData[0].date - 86_400) : nil,
+                    ? Date(timeIntervalSince1970: atlasEpisodeData[0].date - 172_800) : nil,
                 duration: 1200
             )
         ]

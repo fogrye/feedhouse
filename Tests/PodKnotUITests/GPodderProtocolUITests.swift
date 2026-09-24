@@ -154,7 +154,7 @@ final class GPodderProtocolUITests: PodKnotUITestCase {
         )
         XCTAssertTrue(app.staticTexts["Loading Library"].waitForExistence(timeout: 5))
         attachScreenshot(named: "10k fixture seeding loading")
-        XCTAssertTrue(app.navigationBars["Library"].waitForExistence(timeout: 180))
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 180))
         connect(to: server.url)
         try server.setRemoteEpisodeActions(stressRemoteEpisodeActions(), serverTimestamp: actionCursor)
 

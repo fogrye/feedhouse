@@ -52,36 +52,14 @@ struct LibraryView: View {
                         )
                     }
                     .contextMenu {
-                        let episode = latestEpisode(for: podcast)
-
-                        Button {
-                            if let episode {
-                                player.playEpisode(episode.id)
-                            }
-                        } label: {
-                            Label("Play Latest", systemImage: "play.fill")
-                        }
-                        .disabled(episode == nil)
-                        .accessibilityIdentifier("library.podcast.playLatest")
-
-                        Button {
-                            if let episode {
-                                player.playNext(episode.id)
-                            }
-                        } label: {
-                            Label("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward")
-                        }
-                        .disabled(episode == nil)
-                        .accessibilityIdentifier("library.podcast.playNext")
-
-                        Divider()
-
-                        Button("Unfollow", systemImage: "minus.circle", role: .destructive) {
-                            unfollow(podcast)
-                        }
-                        .tint(.red)
-                        .accessibilityIdentifier("library.podcast.unfollow")
-                        .disabled(pendingUnfollows.contains(podcast.feedID))
+                        PodcastActionMenu(
+                            episodes: libraryStore.snapshot.episodes.filter { $0.id.feedID == podcast.feedID },
+                            current: player.playback.identity?.episodeID ?? libraryStore.snapshot.current,
+                            player: player,
+                            isUnfollowing: pendingUnfollows.contains(podcast.feedID),
+                            identifierPrefix: "library.podcast",
+                            unfollow: { unfollow(podcast) }
+                        )
                     }
                     .overlay(alignment: .bottom) {
                         if podcast.feedID != visiblePodcasts.last?.feedID {
@@ -135,10 +113,6 @@ struct LibraryView: View {
         .navigationDestination(for: FeedID.self) { feedID in
             PodcastDetailView(feedID: feedID, onPlaybackDockScroll: onPlaybackDockScroll)
         }
-    }
-
-    private func latestEpisode(for podcast: StoredPodcast) -> StoredEpisode? {
-        libraryStore.libraryList.latestEpisodeByFeed[podcast.feedID].flatMap(libraryStore.episode(id:))
     }
 
     private func unfollow(_ podcast: StoredPodcast) {

@@ -81,6 +81,10 @@ final class PlayerProxy {
         controller.addToQueue(episodeID)
     }
 
+    func addToQueue(_ episodeIDs: [EpisodeID]) {
+        controller.addToQueue(episodeIDs)
+    }
+
     func playQueued(_ episodeID: EpisodeID) {
         controller.playQueued(episodeID)
     }

@@ -17,7 +17,7 @@ struct AppShell: View {
     @Environment(LibraryStore.self) private var libraryStore
     @AppStorage(AppTheme.storageKey) private var themeRawValue = AppTheme.petrol.rawValue
 
-    @State private var selection = PlaybackDockTab.library
+    @State private var selection = PlaybackDockTab.home
     @State private var homePath = NavigationPath()
     @State private var libraryPath = NavigationPath()
     @State private var upNextPath = NavigationPath()

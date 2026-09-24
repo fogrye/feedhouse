@@ -23,7 +23,7 @@ actor LibraryDatabase {
         saveHook: (@Sendable () throws -> Void)? = nil
     ) throws -> LibraryDatabaseResult<Void> {
         precondition(openedContext == nil, "LibraryDatabase can only be opened once")
-        let schema = Schema(versionedSchema: SchemaV2.self)
+        let schema = Schema(versionedSchema: SchemaV3.self)
         let configuration: ModelConfiguration
         if inMemory {
             configuration = ModelConfiguration(
@@ -1074,10 +1074,16 @@ actor LibraryDatabase {
         playback.rate = rate.isFinite && rate > 0 ? rate : 1
         playback.sleepDeadline = sleepDeadline
         playback.sleepEndEpisodeKey = sleepEndEpisode.map(Self.episodeIDString)
-        let crossedUnplayedBoundary = currentRecord.map { ($0.progress == 0) != (normalized == 0) } ?? false
-        currentRecord?.progress = normalized
-        let recordsSyncMutation = currentRecord != nil
+        let playbackChanged = currentRecord != nil
             && (episodeID != snapshot.current || normalized != snapshot.position)
+        let crossedUnplayedBoundary = currentRecord.map { ($0.progress == 0) != (normalized == 0) } ?? false
+        if playbackChanged {
+            currentRecord?.lastListenedAt = Date()
+        }
+        if currentRecord?.progress != normalized {
+            currentRecord?.progress = normalized
+        }
+        let recordsSyncMutation = playbackChanged
         let syncNeeded: Bool
         if recordsSyncMutation, let currentRecord {
             syncNeeded = try upsertSyncMarker(domain: .playback, entityID: currentRecord.stableID)
@@ -1086,7 +1092,8 @@ actor LibraryDatabase {
         }
         var episodes = snapshot.episodes
         if let currentRecord, let index = episodes.firstIndex(where: { $0.id == episodeID }),
-           episodes[index].progress != normalized {
+           episodes[index].progress != normalized
+            || episodes[index].lastListenedAt != currentRecord.lastListenedAt {
             episodes[index] = Self.storedEpisodes(from: [currentRecord])[0]
         }
         try saveAndPublish(updatedSnapshot: LibrarySnapshot(
@@ -1551,6 +1558,7 @@ actor LibraryDatabase {
                     duration: record.duration,
                     artworkURL: record.artworkURL.flatMap(URL.init(string:)),
                     progress: record.progress,
+                    lastListenedAt: record.lastListenedAt,
                     download: download,
                     chapters: chapters
                 )

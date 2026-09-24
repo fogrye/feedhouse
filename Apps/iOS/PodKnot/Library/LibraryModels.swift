@@ -22,6 +22,7 @@ struct StoredEpisode: Equatable, Sendable {
     let duration: TimeInterval?
     let artworkURL: URL?
     let progress: TimeInterval
+    let lastListenedAt: Date?
     let download: DownloadMetadata?
     let chapters: [Chapter]
 }
@@ -142,7 +143,7 @@ enum SchemaV1: VersionedSchema {
     static let versionIdentifier = Schema.Version(1, 0, 0)
     static let models: [any PersistentModel.Type] = [
         StoredPodcastRecord.self,
-        StoredEpisodeRecord.self,
+        SchemaV2.StoredEpisodeRecord.self,
         StoredPlaybackRecord.self
     ]
 }
@@ -157,12 +158,55 @@ enum SchemaV2: VersionedSchema {
         StoredSyncMarkerRecord.self,
         StoredPodcastActionCursorRecord.self
     ]
+
+    @Model
+    final class StoredEpisodeRecord {
+        @Attribute(.unique) var stableID: String
+        var feedID: String
+        var guid: String
+        var title: String
+        var author: String?
+        var episodeDescription: String?
+        var enclosureURL: String
+        var publicationDate: Date?
+        var duration: TimeInterval?
+        var artworkURL: String?
+        var sourceOrder: Int
+        var progress: TimeInterval
+        var queuePosition: Int?
+        var downloadRelativePath: String?
+        var downloadByteCount: Int64?
+        var chaptersData: Data?
+
+        init() {
+            stableID = ""
+            feedID = ""
+            guid = ""
+            title = ""
+            enclosureURL = ""
+            sourceOrder = 0
+            progress = 0
+        }
+    }
+}
+
+enum SchemaV3: VersionedSchema {
+    static let versionIdentifier = Schema.Version(3, 0, 0)
+    static let models: [any PersistentModel.Type] = [
+        StoredPodcastRecord.self,
+        StoredEpisodeRecord.self,
+        StoredPlaybackRecord.self,
+        StoredSyncAccountRecord.self,
+        StoredSyncMarkerRecord.self,
+        StoredPodcastActionCursorRecord.self
+    ]
 }
 
 enum PodKnotMigrationPlan: SchemaMigrationPlan {
-    static let schemas: [any VersionedSchema.Type] = [SchemaV1.self, SchemaV2.self]
+    static let schemas: [any VersionedSchema.Type] = [SchemaV1.self, SchemaV2.self, SchemaV3.self]
     static let stages: [MigrationStage] = [
-        .lightweight(fromVersion: SchemaV1.self, toVersion: SchemaV2.self)
+        .lightweight(fromVersion: SchemaV1.self, toVersion: SchemaV2.self),
+        .lightweight(fromVersion: SchemaV2.self, toVersion: SchemaV3.self)
     ]
 }
 
@@ -219,6 +263,7 @@ final class StoredEpisodeRecord {
     var artworkURL: String?
     var sourceOrder: Int
     var progress: TimeInterval
+    var lastListenedAt: Date?
     var queuePosition: Int?
     var downloadRelativePath: String?
     var downloadByteCount: Int64?

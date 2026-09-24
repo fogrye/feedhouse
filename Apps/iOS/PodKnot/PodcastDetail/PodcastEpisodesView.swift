@@ -168,28 +168,22 @@ struct PodcastEpisodeRows: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel(episode.title)
 
-                    if isQueued && !isPlayed(episode) {
-                        Menu {
-                            episodeActions(for: episode, isQueued: true)
-                        } label: {
-                            Image(systemName: "ellipsis")
-                                .font(.headline)
-                                .frame(width: 52, height: 52)
+                    Button {
+                        primaryAction(for: episode)
+                    } label: {
+                        VStack(spacing: 3) {
+                            Image(systemName: presentation.state.actionSymbol)
+                                .font(.system(size: 21, weight: .medium))
+                            if let caption = presentation.state.actionCaption {
+                                Text(caption).font(.system(size: 10))
+                            }
                         }
-                        .accessibilityLabel("More actions for \(episode.title)")
-                    } else {
-                        Button {
-                            primaryAction(for: episode)
-                        } label: {
-                            Image(systemName: primarySymbol(for: episode))
-                                .font(.headline)
-                                .frame(width: 52, height: 52)
-                        }
-                        .accessibilityLabel(
-                            "\(isPlayed(episode) ? "Replay" : playLabel(for: episode)) \(episode.title)"
-                        )
-                        .accessibilityIdentifier("podcast.episode.primaryAction")
+                        .frame(width: 52, height: 52)
                     }
+                    .accessibilityLabel(
+                        "\(primaryLabel(for: episode, state: presentation.state)) \(episode.title)"
+                    )
+                    .accessibilityIdentifier("podcast.episode.primaryAction")
                 }
                 .contextMenu {
                     episodeActions(for: episode, isQueued: isQueued)
@@ -283,11 +277,13 @@ struct PodcastEpisodeRows: View {
         }
     }
 
-    private func primarySymbol(for episode: StoredEpisode) -> String {
-        if isCurrent(episode), player.playback.state == .playing {
-            return "pause.fill"
+    private func primaryLabel(for episode: StoredEpisode, state: EpisodeRowState) -> String {
+        switch state {
+        case .queued: "Play Now"
+        case .playing: "Pause"
+        case .played: "Replay"
+        default: playLabel(for: episode)
         }
-        return isPlayed(episode) ? "arrow.counterclockwise" : "play.fill"
     }
 
     private func playLabel(for episode: StoredEpisode) -> String {

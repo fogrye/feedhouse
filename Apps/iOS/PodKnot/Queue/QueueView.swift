@@ -39,21 +39,39 @@ struct QueueView: View {
                     ) { index, row in
                         let isPlayed = isPlayed(row.episodeID)
 
-                        Button {
-                            player.playQueued(row.episodeID)
-                        } label: {
-                            EpisodeRow(
-                                title: row.title,
-                                subtitle: queueSubtitle(for: row.episodeID),
-                                artworkURL: row.artworkURL,
-                                state: .queued,
-                                showsAction: !editMode.isEditing
-                            )
+                        HStack(spacing: 0) {
+                            Button {
+                                player.playQueued(row.episodeID)
+                            } label: {
+                                EpisodeRow(
+                                    title: row.title,
+                                    subtitle: queueSubtitle(for: row.episodeID),
+                                    artworkURL: row.artworkURL,
+                                    state: .queued,
+                                    showsAction: false
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier(queueIdentifier(for: row.episodeID))
+                            .accessibilityLabel("\(row.title), \(row.podcastTitle)")
+                            .accessibilityValue("Position \(index + 1) of \(player.queue.count)")
+                            .accessibilityHint("Plays this episode now.")
+                            if !editMode.isEditing {
+                                Button {
+                                    player.playQueued(row.episodeID)
+                                } label: {
+                                    VStack(spacing: 3) {
+                                        Image(systemName: "forward.frame.fill")
+                                            .font(.system(size: 21, weight: .medium))
+                                        Text("Next").font(.system(size: 10))
+                                    }
+                                    .frame(width: 52, height: 52)
+                                }
+                                .foregroundStyle(Color.accentColor)
+                                .accessibilityLabel("Play \(row.title) now")
+                                .accessibilityIdentifier("queue.playQueued")
+                            }
                         }
-                        .accessibilityIdentifier(queueIdentifier(for: row.episodeID))
-                        .accessibilityLabel("\(row.title), \(row.podcastTitle)")
-                        .accessibilityValue("Position \(index + 1) of \(player.queue.count)")
-                        .accessibilityHint("Plays this episode.")
                         .accessibilityActions {
                             Button("Play Now") {
                                 player.playQueued(row.episodeID)
@@ -238,14 +256,9 @@ private extension QueueView {
         "\(player.queue.count) \(player.queue.count == 1 ? "episode" : "episodes") in Up Next"
     }
 
-    func queueSubtitle(for episodeID: EpisodeID) -> String {
-        guard let duration = libraryStore.episode(id: episodeID)?.duration,
-              duration.isFinite,
-              duration > 0
-        else {
-            return "Up Next"
-        }
-        return "Up Next · \(PlaybackProgressFormat.time(duration))"
+    func queueSubtitle(for episodeID: EpisodeID) -> String? {
+        guard let episode = libraryStore.episode(id: episodeID) else { return nil }
+        return EpisodeRowPresentation.dateAndDuration(episode, episode.duration)
     }
 
     func isPlayed(_ episodeID: EpisodeID) -> Bool {

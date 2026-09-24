@@ -47,6 +47,28 @@ final class QueueUITests: PodKnotUITestCase {
     }
 
     @MainActor
+    func testFirstQueuedControlStartsEpisodeLikeRowTap() {
+        launch(scenario: "populated")
+        tab("Up Next").tap()
+        let queue = app.descendants(matching: .any)["queue.list"]
+        XCTAssertTrue(queue.waitForExistence(timeout: 5))
+        let queuedControls = queue.buttons.matching(identifier: "queue.playQueued")
+        XCTAssertEqual(queuedControls.count, 2)
+        let miniPlayer = app.buttons["player.mini"]
+        XCTAssertTrue(miniPlayer.waitForExistence(timeout: 5))
+        XCTAssertTrue(miniPlayer.label.contains("First Coordinates"))
+        queuedControls.element(boundBy: 0).tap()
+        XCTAssertTrue(miniPlayer.waitForExistence(timeout: 5))
+        XCTAssertTrue(miniPlayer.label.contains("Second Bearings"))
+        let interruptedRow = queue.buttons.matching(
+            NSPredicate(format: "identifier ENDSWITH %@", ":atlas-001")
+        ).firstMatch
+        XCTAssertTrue(interruptedRow.waitForExistence(timeout: 5))
+        XCTAssertEqual(interruptedRow.value as? String, "Position 1 of 2")
+        XCTAssertEqual(queuedControls.count, 2)
+    }
+
+    @MainActor
     func testTappingCurrentEpisodeAnywhereClosesQueueWithoutNavigating() {
         launch(scenario: "populated")
 

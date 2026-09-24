@@ -320,14 +320,9 @@ private extension PlayerQueueView {
 
 private extension PlayerQueueView {
 
-    private func queueSubtitle(for episodeID: EpisodeID) -> String {
-        guard let duration = libraryStore.episode(id: episodeID)?.duration,
-              duration.isFinite,
-              duration > 0
-        else {
-            return "Up Next"
-        }
-        return "Up Next · \(PlaybackProgressFormat.time(duration))"
+    private func queueSubtitle(for episodeID: EpisodeID) -> String? {
+        guard let episode = libraryStore.episode(id: episodeID) else { return nil }
+        return EpisodeRowPresentation.dateAndDuration(episode, episode.duration)
     }
 
     private func isPlayed(_ episodeID: EpisodeID) -> Bool {

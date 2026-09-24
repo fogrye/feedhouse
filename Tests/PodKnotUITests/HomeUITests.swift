@@ -2,12 +2,16 @@ import XCTest
 
 final class HomeUITests: PodKnotUITestCase {
     @MainActor
-    func testContinueListeningAndNewEpisodesReflectSnapshot() {
+    func testContinueListeningAndNewReleasesReflectSnapshot() {
         launch(scenario: "populated")
         tab("Home").tap()
 
         XCTAssertTrue(app.staticTexts["Continue Listening"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["New Episodes"].waitForExistence(timeout: 5))
+        XCTAssertTrue(
+            app.staticTexts.matching(
+                NSPredicate(format: "label BEGINSWITH %@", "New Releases ·")
+            ).firstMatch.waitForExistence(timeout: 5)
+        )
         XCTAssertTrue(
             app.buttons.matching(
                 NSPredicate(format: "identifier BEGINSWITH %@", "home.continue.")
@@ -18,6 +22,76 @@ final class HomeUITests: PodKnotUITestCase {
                 NSPredicate(format: "identifier BEGINSWITH %@", "home.new.")
             ).firstMatch.exists
         )
+        let capture = XCTAttachment(screenshot: app.screenshot())
+        capture.name = "Home H2 rows and releases"
+        capture.lifetime = .keepAlways
+        add(capture)
+    }
+
+    @MainActor
+    func testContinueListeningShowsThreeMostRecentlyPlayedUnfinishedEpisodes() {
+        app.launchArguments += ["--podknot-many-episodes", "--podknot-home-recent-listening"]
+        launch(scenario: "populated")
+        tab("Home").tap()
+
+        let rows = app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "home.continue.")
+        )
+        XCTAssertEqual(rows.count, 3)
+        let newest = app.buttons.matching(
+            NSPredicate(format: "identifier ENDSWITH %@", ":atlas-005")
+        ).firstMatch
+        let middle = app.buttons.matching(
+            NSPredicate(format: "identifier ENDSWITH %@", ":atlas-004")
+        ).firstMatch
+        let oldest = app.buttons.matching(
+            NSPredicate(format: "identifier ENDSWITH %@", ":atlas-002")
+        ).firstMatch
+        XCTAssertTrue(newest.waitForExistence(timeout: 5))
+        XCTAssertTrue(middle.waitForExistence(timeout: 5))
+        XCTAssertTrue(oldest.waitForExistence(timeout: 5))
+        XCTAssertLessThan(newest.frame.minY, middle.frame.minY)
+        XCTAssertLessThan(middle.frame.minY, oldest.frame.minY)
+        XCTAssertFalse(rows.matching(NSPredicate(format: "identifier ENDSWITH %@", ":atlas-001")).firstMatch.exists)
+        XCTAssertFalse(rows.matching(NSPredicate(format: "identifier ENDSWITH %@", ":atlas-003")).firstMatch.exists)
+    }
+
+    @MainActor
+    func testContinueListeningRowOpensEpisodeDetail() {
+        launch(scenario: "populated")
+        tab("Home").tap()
+
+        let episode = app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "home.continue.")
+        ).firstMatch
+        XCTAssertTrue(episode.waitForExistence(timeout: 5))
+        episode.tap()
+        XCTAssertTrue(app.buttons["episode.play"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["First Coordinates"].exists)
+    }
+
+    @MainActor
+    func testReleasesScrollHorizontallyInPublicationOrder() {
+        app.launchArguments.append("--podknot-library-date-order")
+        launch(scenario: "populated")
+        tab("Home").tap()
+
+        XCTAssertTrue(app.staticTexts["New Releases · 3"].waitForExistence(timeout: 5))
+        let carousel = app.scrollViews["home.releases"]
+        XCTAssertTrue(carousel.waitForExistence(timeout: 5))
+        let atlas = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Atlas Signals,")).firstMatch
+        let local = app.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "Local Only Dispatches,")
+        ).firstMatch
+        XCTAssertTrue(atlas.waitForExistence(timeout: 5))
+        XCTAssertTrue(local.waitForExistence(timeout: 5))
+        XCTAssertLessThan(atlas.frame.minX, local.frame.minX)
+        carousel.swipeLeft()
+        let undated = app.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "No Cover Stories,")
+        ).firstMatch
+        XCTAssertTrue(undated.waitForExistence(timeout: 5))
+        XCTAssertTrue(undated.isHittable)
     }
 
     @MainActor
@@ -43,27 +117,21 @@ final class HomeUITests: PodKnotUITestCase {
     }
 
     @MainActor
-    func testHomeEpisodeSwipeActionsMarkPlayedAndAddToQueue() {
+    func testHomeReleaseCanBeQueuedFromContextMenu() {
         launch(scenario: "alreadyFollowing")
         tab("Home").tap()
 
-        let newEpisodes = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "home.new."))
-        XCTAssertTrue(newEpisodes.firstMatch.waitForExistence(timeout: 5))
-        let playedEpisode = app.buttons[newEpisodes.firstMatch.identifier]
-        playedEpisode.swipeRight()
-
-        let markPlayed = app.buttons["episode.markPlayed"]
-        XCTAssertTrue(markPlayed.waitForExistence(timeout: 5))
-        markPlayed.tap()
-        XCTAssertTrue(playedEpisode.waitForNonExistence(timeout: 5))
-
-        let queuedEpisode = newEpisodes.firstMatch
-        XCTAssertTrue(queuedEpisode.waitForExistence(timeout: 5))
-        let queuedEpisodeTitle = queuedEpisode.label
-        queuedEpisode.swipeLeft()
-
-        let addToQueue = app.buttons["episode.addToQueue"]
+        let releases = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "home.new."))
+        let release = releases.firstMatch
+        XCTAssertTrue(release.waitForExistence(timeout: 5))
+        let title = release.label
+        release.press(forDuration: 1)
+        let addToQueue = app.buttons["Add to Queue"]
         XCTAssertTrue(addToQueue.waitForExistence(timeout: 5))
+        let preview = XCTAttachment(screenshot: app.screenshot())
+        preview.name = "New release card context preview"
+        preview.lifetime = .keepAlways
+        add(preview)
         addToQueue.tap()
 
         tab("Up Next").tap()
@@ -71,43 +139,8 @@ final class HomeUITests: PodKnotUITestCase {
         XCTAssertTrue(queue.waitForExistence(timeout: 5))
         XCTAssertTrue(
             queue.descendants(matching: .any)
-                .matching(NSPredicate(format: "label BEGINSWITH %@", queuedEpisodeTitle))
-                .firstMatch
-                .waitForExistence(timeout: 5)
-        )
-    }
-
-    @MainActor
-    func testSlowScrollCollapsesDockByTravel() {
-        app.launchArguments.append("--podknot-dock-scroll-fixture")
-        launch(scenario: "populated")
-
-        tab("Home").tap()
-        let home = app.collectionViews.firstMatch
-        XCTAssertTrue(home.waitForExistence(timeout: 5))
-        let expandedDock = app.descendants(matching: .any)["playback.dock.expanded"]
-        XCTAssertTrue(expandedDock.waitForExistence(timeout: 5))
-
-        let shortStart = home.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.82))
-        let shortEnd = home.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.79))
-        shortStart.press(
-            forDuration: 0.2,
-            thenDragTo: shortEnd,
-            withVelocity: .slow,
-            thenHoldForDuration: 0.3
-        )
-        XCTAssertTrue(expandedDock.exists)
-
-        let longStart = home.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.82))
-        let longEnd = home.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.62))
-        longStart.press(
-            forDuration: 0.2,
-            thenDragTo: longEnd,
-            withVelocity: .slow,
-            thenHoldForDuration: 0.3
-        )
-        XCTAssertTrue(
-            app.descendants(matching: .any)["playback.dock.compact"].waitForExistence(timeout: 5)
+                .matching(NSPredicate(format: "label CONTAINS %@", title.components(separatedBy: ", ").last ?? title))
+                .firstMatch.waitForExistence(timeout: 5)
         )
     }
 }

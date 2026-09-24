@@ -15,7 +15,7 @@ final class EpisodeRowUITests: PodKnotUITestCase {
             (identifier: "played", action: "Replay"),
             (identifier: "failed", action: "Retry"),
             (identifier: "storageBlocked", action: "Manage"),
-            (identifier: "queued", action: "More")
+            (identifier: "queued", action: "Next")
         ]
         for state in states {
             let row = app.descendants(matching: .any)["episode.row.catalog.\(state.identifier)"]
