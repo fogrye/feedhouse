@@ -3,6 +3,7 @@ import SwiftUI
 import UIKit
 
 struct AudioRoutePicker: UIViewRepresentable {
+    @AppStorage(AppTheme.storageKey) private var themeRawValue = AppTheme.petrol.rawValue
     func makeUIView(context _: Context) -> AVRoutePickerView {
         let picker = AVRoutePickerView()
         picker.accessibilityIdentifier = "player.airplay"
@@ -11,7 +12,7 @@ struct AudioRoutePicker: UIViewRepresentable {
     }
 
     func updateUIView(_ picker: AVRoutePickerView, context _: Context) {
-        let tint = UIColor(AppTheme.petrol.primary)
+        let tint = UIColor((AppTheme(rawValue: themeRawValue) ?? .petrol).primary)
         picker.tintColor = tint
         picker.activeTintColor = tint
     }

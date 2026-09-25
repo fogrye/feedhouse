@@ -64,7 +64,7 @@ struct AppShell: View {
                     .environment(player)
                     .environment(libraryStore)
                     .environment(artworkStore)
-                    .tint(AppTheme.petrol.primary)
+                    .tint(theme.primary)
                     .environment(\.colorScheme, .light)
                 }
             }
