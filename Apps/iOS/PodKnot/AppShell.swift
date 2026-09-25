@@ -54,10 +54,9 @@ struct AppShell: View {
                 isPresented: playerPresentation.isPresented,
                 presentation: playerPresentation
             ) {
-                if let snapshot = playerPresentation.renderSnapshot {
+                if playerPresentation.renderSnapshot != nil {
                     NowPlayingView(
                         player: player,
-                        presentedIdentity: snapshot.identity,
                         onMinimize: { playerPresentation.dismiss() },
                         onOpenEpisode: openPlayerEpisode,
                         onOpenPodcast: openPlayerPodcast
@@ -71,8 +70,8 @@ struct AppShell: View {
             }
         }
         .onChange(of: player.prepared?.identity) { _, identity in
-            playerPresentation.invalidate(for: identity)
             if identity == nil {
+                playerPresentation.dismiss()
                 setPlaybackDockCompact(false)
             }
         }

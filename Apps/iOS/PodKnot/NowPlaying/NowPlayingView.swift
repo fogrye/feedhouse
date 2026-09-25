@@ -3,7 +3,6 @@ import SwiftUI
 import UIKit
 struct NowPlayingView: View {
     let player: PlayerProxy
-    let presentedIdentity: PlaybackIdentity
     let onMinimize: () -> Void
     let onOpenEpisode: (EpisodeID, Bool) -> Void
     let onOpenPodcast: (FeedID) -> Void
@@ -29,7 +28,7 @@ struct NowPlayingView: View {
     var body: some View {
         GeometryReader { viewport in
             Group {
-                if let prepared = player.prepared, prepared.identity == presentedIdentity {
+                if let prepared = player.prepared {
                     playerView(prepared, in: viewport.size)
                 } else {
                     Color.clear

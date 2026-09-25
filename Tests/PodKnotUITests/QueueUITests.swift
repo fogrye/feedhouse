@@ -47,25 +47,44 @@ final class QueueUITests: PodKnotUITestCase {
     }
 
     @MainActor
-    func testFirstQueuedControlStartsEpisodeLikeRowTap() {
+    func testNextControlStartsSelectedEpisodeAndQueuesInterruptedEpisodeFirst() {
         launch(scenario: "populated")
         tab("Up Next").tap()
         let queue = app.descendants(matching: .any)["queue.list"]
         XCTAssertTrue(queue.waitForExistence(timeout: 5))
-        let queuedControls = queue.buttons.matching(identifier: "queue.playQueued")
-        XCTAssertEqual(queuedControls.count, 2)
+        let nextControls = queue.buttons.matching(identifier: "queue.playQueued")
+        XCTAssertEqual(nextControls.count, 2)
         let miniPlayer = app.buttons["player.mini"]
         XCTAssertTrue(miniPlayer.waitForExistence(timeout: 5))
         XCTAssertTrue(miniPlayer.label.contains("First Coordinates"))
-        queuedControls.element(boundBy: 0).tap()
-        XCTAssertTrue(miniPlayer.waitForExistence(timeout: 5))
-        XCTAssertTrue(miniPlayer.label.contains("Second Bearings"))
+        nextControls.element(boundBy: 1).tap()
+        XCTAssertTrue(miniPlayer.label.contains("Third Horizon"))
         let interruptedRow = queue.buttons.matching(
             NSPredicate(format: "identifier ENDSWITH %@", ":atlas-001")
         ).firstMatch
         XCTAssertTrue(interruptedRow.waitForExistence(timeout: 5))
         XCTAssertEqual(interruptedRow.value as? String, "Position 1 of 2")
-        XCTAssertEqual(queuedControls.count, 2)
+        XCTAssertEqual(nextControls.count, 2)
+    }
+
+    @MainActor
+    func testSelectingQueuedEpisodeKeepsExpandedPlayerShowingNewEpisode() {
+        launch(scenario: "populated")
+        let player = openPlayer()
+        let queueButton = app.buttons["player.queue"]
+        reveal(queueButton, in: player)
+        queueButton.tap()
+        let queue = app.descendants(matching: .any)["player.queue.expanded"]
+        XCTAssertTrue(queue.waitForExistence(timeout: 5))
+        let second = app.buttons.matching(
+            NSPredicate(format: "identifier ENDSWITH %@", ":atlas-002")
+        ).firstMatch
+        XCTAssertTrue(second.waitForExistence(timeout: 5))
+        second.tap()
+        XCTAssertTrue(player.waitForExistence(timeout: 5))
+        XCTAssertTrue(queue.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Second Bearings"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["player.playPause"].isHittable)
     }
 
     @MainActor

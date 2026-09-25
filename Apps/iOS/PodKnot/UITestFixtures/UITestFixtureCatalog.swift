@@ -248,9 +248,12 @@ enum UITestFixtureCatalog {
                 scenario == .offlineDownloaded || scenario == .syncUseServer || scenario == .syncMerge {
                 try await store.setPlayback(
                     current: current,
-                    position: scenario == .playerPaused || scenario == .playerChapters ||
-                        scenario == .offlineDownloaded || scenario == .syncUseServer || scenario == .syncMerge
-                        ? 768 : 0
+                    position: scenario == .populated
+                        && ProcessInfo.processInfo.arguments.contains("--podknot-near-end")
+                        ? 1978.5
+                        : scenario == .playerPaused || scenario == .playerChapters ||
+                            scenario == .offlineDownloaded || scenario == .syncUseServer || scenario == .syncMerge
+                            ? 768 : 0
                 )
             }
             if scenario == .populated || scenario == .offlineDownloaded ||

@@ -81,6 +81,37 @@ final class PlayerUITests: PodKnotUITestCase {
     }
 
     @MainActor
+    func testPlayAtZeroRemainingStartsQueuedEpisodeWithoutClosingPlayer() {
+        app.launchArguments.append("--podknot-near-end")
+        launch(scenario: "populated")
+        let player = openPlayer()
+        let time = app.buttons["player.timeRemaining"]
+        reveal(time, in: player)
+        XCTAssertEqual(time.value as? String, "0:00")
+        let play = app.buttons["player.playPause"]
+        reveal(play, in: player)
+        play.tap()
+        XCTAssertTrue(player.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Second Bearings"].waitForExistence(timeout: 5))
+        XCTAssertEqual(play.label, "Pause")
+    }
+
+    @MainActor
+    func testForwardAtZeroRemainingStartsQueuedEpisode() {
+        app.launchArguments.append("--podknot-near-end")
+        launch(scenario: "populated")
+        let player = openPlayer()
+        let time = app.buttons["player.timeRemaining"]
+        reveal(time, in: player)
+        XCTAssertEqual(time.value as? String, "0:00")
+        let forward = app.buttons["player.skipForward"]
+        reveal(forward, in: player)
+        forward.tap()
+        XCTAssertTrue(player.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Second Bearings"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testRestoredPausedPositionDoesNotAutoplay() {
         launch(scenario: "playerPaused")
 

@@ -14,6 +14,7 @@ final class PlaybackController {
 
     private var current: PlaybackSource?
     private var queue = QueueState<EpisodeID>()
+    private var interruptedPositions: [EpisodeID: TimeInterval] = [:]
     private var itemGeneration: UInt64 = 0
     private var seekGeneration: UInt64 = 0
     private var state: TransportState = .idle
@@ -109,11 +110,13 @@ final class PlaybackController {
             reject(.unknownEpisode(episodeID))
             return
         }
-        queue = queue.upcoming.contains(episodeID)
-            ? QueueRules.selectQueued(episodeID, in: queue)
-            : QueueRules.selectCurrent(episodeID, in: queue)
         clearEndOfEpisodeSleepIfNeeded(for: episodeID)
-        start(source, position: source.restoredPosition, shouldPlay: true)
+        if queue.upcoming.contains(episodeID) {
+            start(source, position: source.restoredPosition, shouldPlay: true, selectingQueuedEpisode: true)
+        } else {
+            queue = QueueRules.selectCurrent(episodeID, in: queue)
+            start(source, position: source.restoredPosition, shouldPlay: true)
+        }
     }
 
     func togglePlayPause() {
@@ -143,6 +146,7 @@ final class PlaybackController {
     }
 
     func skipForward() {
+        if advanceFromPausedEnd() { return }
         skip(by: 30)
     }
 
@@ -275,15 +279,15 @@ final class PlaybackController {
             reject(.unknownEpisode(episodeID))
             return
         }
-        queue = QueueRules.selectQueued(episodeID, in: queue)
         clearEndOfEpisodeSleepIfNeeded(for: episodeID)
-        start(source, position: source.restoredPosition, shouldPlay: true)
+        start(source, position: source.restoredPosition, shouldPlay: true, selectingQueuedEpisode: true)
     }
 
     func removeQueue(_ episodeID: EpisodeID) {
         guard queue.upcoming.contains(episodeID) else { return }
         acceptAction()
         queue = QueueRules.remove(episodeID, from: queue)
+        interruptedPositions.removeValue(forKey: episodeID)
         persist()
         publish()
     }
@@ -298,6 +302,7 @@ final class PlaybackController {
     func clearQueue() {
         acceptAction()
         queue = QueueRules.clear(in: queue)
+        interruptedPositions.removeAll()
         persist()
         publish()
     }
@@ -327,10 +332,29 @@ final class PlaybackController {
         current.map { PlaybackIdentity(episodeID: $0.episodeID, itemGeneration: itemGeneration) }
     }
 
-    private func start(_ source: PlaybackSource, position: TimeInterval, shouldPlay: Bool) {
-        if let current, current.episodeID != source.episodeID {
-            if let enginePosition = engine.currentPosition() {
-                updatePosition(enginePosition)
+    private func start(
+        _ source: PlaybackSource,
+        position: TimeInterval,
+        shouldPlay: Bool,
+        selectingQueuedEpisode: Bool = false,
+        capturePreviousPosition: Bool = true
+    ) {
+        let previous = current
+        if capturePreviousPosition, let previous, previous.episodeID != source.episodeID,
+           let enginePosition = engine.currentPosition() {
+            updatePosition(enginePosition)
+        }
+        if selectingQueuedEpisode {
+            queue = ProgressRules.isComplete(position: self.position, duration: duration)
+                ? QueueRules.selectCurrent(source.episodeID, in: queue)
+                : QueueRules.selectQueued(source.episodeID, in: queue)
+        }
+        if let previous, previous.episodeID != source.episodeID {
+            if queue.upcoming.contains(previous.episodeID),
+               !ProgressRules.isComplete(position: self.position, duration: duration) {
+                interruptedPositions[previous.episodeID] = self.position
+            } else {
+                interruptedPositions.removeValue(forKey: previous.episodeID)
             }
             persist()
             notifyPlaybackBoundary()
@@ -344,7 +368,10 @@ final class PlaybackController {
         preferLocalSeekOnResume = false
         current = source
         duration = Self.validDuration(source.duration)
-        self.position = ProgressRules.clampedPosition(position, duration: duration)
+        self.position = ProgressRules.clampedPosition(
+            interruptedPositions.removeValue(forKey: source.episodeID) ?? position,
+            duration: duration
+        )
         state = .loading
         failure = nil
         shouldAutoplay = shouldPlay
@@ -389,6 +416,7 @@ final class PlaybackController {
             expireSleepTimer()
             return
         }
+        if advanceFromPausedEnd() { return }
         let preferLocalSeek = preferLocalSeekOnResume
         preferLocalSeekOnResume = false
         if state == .paused,
@@ -407,6 +435,22 @@ final class PlaybackController {
         }
         shouldAutoplay = true
         engine.play(rate: rate)
+    }
+
+    @discardableResult
+    private func advanceFromPausedEnd() -> Bool {
+        guard state == .paused, let current, let duration,
+              duration - position < 1,
+              let nextID = queue.upcoming.first,
+              let next = source(for: nextID)
+        else {
+            return false
+        }
+        acceptAction()
+        updatePosition(duration)
+        queue = QueueRules.complete(current.episodeID, position: duration, duration: duration, in: queue)
+        start(next, position: next.restoredPosition, shouldPlay: true, capturePreviousPosition: false)
+        return true
     }
 
     private func skip(by offset: TimeInterval) {
@@ -594,6 +638,7 @@ final class PlaybackController {
         itemGeneration &+= 1
         seekGeneration &+= 1
         queue = QueueState()
+        interruptedPositions.removeAll()
         current = nil
         duration = nil
         if !keepingPosition { position = 0 }

@@ -45,11 +45,6 @@ final class PlayerMorphPresentationState {
         isPresented = false
     }
 
-    func invalidate(for identity: PlaybackIdentity?) {
-        guard let snapshot = renderSnapshot, snapshot.identity != identity else { return }
-        dismiss()
-    }
-
     func cancelPresentation() {
         isPresented = false
         renderSnapshot = nil
