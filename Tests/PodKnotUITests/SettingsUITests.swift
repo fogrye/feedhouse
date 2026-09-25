@@ -2,6 +2,17 @@ import XCTest
 
 final class SettingsUITests: PodKnotUITestCase {
     @MainActor
+    func testExportSubscriptionsOpensFileShareSheet() {
+        launch(scenario: "populated")
+        openSettings()
+
+        let export = app.buttons["settings.subscriptions.export"]
+        XCTAssertTrue(export.waitForExistence(timeout: 5))
+        export.tap()
+        XCTAssertTrue(app.staticTexts["Save to Files"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testSettingsShowsAndPersistsThemeSelection() {
         launch(scenario: "populated")
         openSettings()

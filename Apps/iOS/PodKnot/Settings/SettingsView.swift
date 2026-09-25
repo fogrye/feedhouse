@@ -1,3 +1,4 @@
+import UIKit
 import SwiftUI
 
 struct SettingsView: View {
@@ -8,11 +9,14 @@ struct SettingsView: View {
     }
 
     @Environment(PlayerProxy.self) private var player
+    @Environment(LibraryStore.self) private var library
 
     @AppStorage(AppTheme.storageKey) private var themeRawValue = AppTheme.petrol.rawValue
     @AppStorage(DurationDisplayStyle.storageKey)
     private var durationDisplayStyleRawValue = DurationDisplayStyle.hoursMinutesSeconds.rawValue
     @AppStorage("playback.customRate") private var customRate = 0.0
+    @State private var exportFile: ExportedSubscriptions?
+    @State private var exportError: String?
 
     var body: some View {
         Form {
@@ -73,6 +77,20 @@ struct SettingsView: View {
                 .accessibilityIdentifier("settings.sync.gpodder")
             }
 
+            Section("Subscriptions") {
+                Button {
+                    do {
+                        let url = try SubscriptionOPML(podcasts: library.snapshot.podcasts).writeTemporaryFile()
+                        exportFile = ExportedSubscriptions(url: url)
+                    } catch {
+                        exportError = error.localizedDescription
+                    }
+                } label: {
+                    Label("Export Subscriptions (OPML)", systemImage: "square.and.arrow.up")
+                }
+                .accessibilityIdentifier("settings.subscriptions.export")
+            }
+
             Section("Downloads") {
                 NavigationLink {
                     DownloadsView(onPlaybackDockScroll: onPlaybackDockScroll)
@@ -92,6 +110,17 @@ struct SettingsView: View {
         }
         .playbackDockScrollBehavior(onDirection: onPlaybackDockScroll)
         .accessibilityIdentifier("settings.root")
+        .sheet(item: $exportFile) { file in
+            SubscriptionShareSheet(url: file.url)
+        }
+        .alert("Couldn't Export Subscriptions", isPresented: Binding(
+            get: { exportError != nil },
+            set: { if !$0 { exportError = nil } }
+        )) {
+            Button("OK", role: .cancel) { exportError = nil }
+        } message: {
+            Text(exportError ?? "")
+        }
         .navigationTitle("Settings")
     }
 
@@ -130,6 +159,21 @@ struct SettingsView: View {
     private var currentTheme: AppTheme {
         AppTheme(rawValue: themeRawValue) ?? .petrol
     }
+}
+
+private struct ExportedSubscriptions: Identifiable {
+    let url: URL
+    var id: URL { url }
+}
+
+private struct SubscriptionShareSheet: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
 private struct ThemeView: View {
