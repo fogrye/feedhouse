@@ -501,10 +501,6 @@ final class PlayerUITests: PodKnotUITestCase {
         launch(scenario: "playerChapters")
 
         let player = openPlayer()
-        let chapterHeading = app.staticTexts.matching(
-            NSPredicate(format: "label CONTAINS %@", "Chapter 3")
-        ).firstMatch
-        XCTAssertTrue(chapterHeading.waitForExistence(timeout: 5))
         let chapterCount = app.buttons["player.chapters"]
         XCTAssertTrue(chapterCount.waitForExistence(timeout: 5))
         XCTAssertTrue(chapterCount.label.contains("3 of 6"))

@@ -72,7 +72,7 @@ struct PlaybackProgressView: View {
             seekBar(chapters: chapters, showsChapterHeading: true)
 
             HStack(alignment: .top) {
-                Text("Chapter \(index + 1) · \(chapters[index].title)")
+                Text(chapters[index].title)
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
