@@ -7,6 +7,20 @@ final class GPodderProtocolUITests: PodKnotUITestCase {
     private let sessionCookie = "sessionid=gpodder-test-session"
 
     @MainActor
+    func testLargeLibraryRelaunchMemory() {
+        app.launchArguments.append("--podknot-sync-stress")
+        launch(scenario: "syncStress")
+        XCTAssertTrue(tab("Library").waitForExistence(timeout: 30))
+        app.terminate()
+
+        measure(metrics: [XCTMemoryMetric(application: app)]) {
+            launch(scenario: "syncStress", resetState: false)
+            XCTAssertTrue(tab("Library").waitForExistence(timeout: 30))
+            app.terminate()
+        }
+    }
+
+    @MainActor
     func testStandardServerConnectsAndUploadsPlayedEpisodeWithSessionCookie() throws {
         let server = try GPodderTestServer(mode: .standard)
         defer { server.stop() }

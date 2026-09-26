@@ -27,7 +27,64 @@ struct StoredEpisode: Equatable, Sendable {
     let progress: TimeInterval
     let lastListenedAt: Date?
     let download: DownloadMetadata?
-    let chapters: [Chapter]
+    private let chapterStorage: StoredEpisodeChapterStorage
+
+    var chapters: [Chapter] {
+        chapterStorage.chapters
+    }
+
+    init(
+        id: EpisodeID,
+        title: String,
+        author: String?,
+        description: String?,
+        enclosureURL: URL,
+        publicationDate: Date?,
+        duration: TimeInterval?,
+        artworkURL: URL?,
+        progress: TimeInterval,
+        lastListenedAt: Date?,
+        download: DownloadMetadata?,
+        chaptersData: Data?
+    ) {
+        self.id = id
+        self.title = title
+        self.author = author
+        self.description = description
+        self.enclosureURL = enclosureURL
+        self.publicationDate = publicationDate
+        self.duration = duration
+        self.artworkURL = artworkURL
+        self.progress = progress
+        self.lastListenedAt = lastListenedAt
+        self.download = download
+        chapterStorage = StoredEpisodeChapterStorage(data: chaptersData)
+    }
+}
+
+private final class StoredEpisodeChapterStorage: @unchecked Sendable, Equatable {
+    private let data: Data?
+    private let lock = NSLock()
+    private var cachedChapters: [Chapter]?
+
+    init(data: Data?) {
+        self.data = data
+    }
+
+    var chapters: [Chapter] {
+        lock.withLock {
+            if let cachedChapters {
+                return cachedChapters
+            }
+            let decoded = data.flatMap { try? JSONDecoder().decode([Chapter].self, from: $0) } ?? []
+            cachedChapters = decoded
+            return decoded
+        }
+    }
+
+    static func == (lhs: StoredEpisodeChapterStorage, rhs: StoredEpisodeChapterStorage) -> Bool {
+        lhs === rhs || lhs.data == rhs.data
+    }
 }
 
 enum RecentEpisodeRules {

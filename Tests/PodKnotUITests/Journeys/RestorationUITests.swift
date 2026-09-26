@@ -9,10 +9,7 @@ final class RestorationUITests: PodKnotUITestCase {
         launch(scenario: "offlineDownloaded", resetState: false)
         assertRestoredPlayback()
 
-        tab("Up Next").tap()
-        XCTAssertTrue(app.descendants(matching: .any)["queue.list"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Second Bearings"].exists)
-        XCTAssertTrue(app.staticTexts["Third Horizon"].exists)
+        assertQueue(["atlas-002", "atlas-003"], on: .upNext)
 
         tab("Settings").tap()
         let downloads = app.buttons["settings.downloads"]

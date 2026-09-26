@@ -461,6 +461,7 @@ final class QueueUITests: PodKnotUITestCase {
         XCTAssertTrue(played.waitForExistence(timeout: 5))
         played.tap()
         XCTAssertTrue(second.waitForNonExistence(timeout: 5))
+        assertQueue(["atlas-003"], on: .expandedPlayer)
 
         reveal(third, in: queue)
         third.swipeLeft()
@@ -468,6 +469,7 @@ final class QueueUITests: PodKnotUITestCase {
         XCTAssertTrue(remove.waitForExistence(timeout: 5))
         remove.tap()
         XCTAssertTrue(third.waitForNonExistence(timeout: 5))
+        assertQueue([], on: .expandedPlayer)
     }
 
     @MainActor

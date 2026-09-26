@@ -1097,10 +1097,22 @@ actor LibraryDatabase {
             syncNeeded = false
         }
         var episodes = snapshot.episodes
-        if let currentRecord, let index = episodes.firstIndex(where: { $0.id == episodeID }),
-           episodes[index].progress != normalized
-            || episodes[index].lastListenedAt != currentRecord.lastListenedAt {
-            episodes[index] = Self.storedEpisodes(from: [currentRecord])[0]
+        if let currentRecord, let index = episodes.firstIndex(where: { $0.id == episodeID }) {
+            let published = episodes[index]
+            let changedMinute = Int(published.progress / 60) != Int(normalized / 60)
+            let changedCompletion = ProgressRules.isComplete(
+                position: published.progress,
+                duration: published.duration
+            ) != ProgressRules.isComplete(position: normalized, duration: currentRecord.duration)
+            let shouldRefreshEpisode = episodeID != snapshot.current
+                || crossedUnplayedBoundary
+                || changedMinute
+                || changedCompletion
+            if shouldRefreshEpisode,
+               published.progress != normalized
+                || published.lastListenedAt != currentRecord.lastListenedAt {
+                episodes[index] = Self.storedEpisodes(from: [currentRecord])[0]
+            }
         }
         try saveAndPublish(updatedSnapshot: LibrarySnapshot(
             podcasts: snapshot.podcasts,
@@ -1555,7 +1567,6 @@ actor LibraryDatabase {
     }
 
     private static func storedEpisodes(from records: [StoredEpisodeRecord]) -> [StoredEpisode] {
-        let chapterDecoder = JSONDecoder()
         return records
             .sorted { ($0.feedID, $0.sourceOrder, $0.guid) < ($1.feedID, $1.sourceOrder, $1.guid) }
             .map { record in
@@ -1563,9 +1574,6 @@ actor LibraryDatabase {
                 let download = record.downloadRelativePath.flatMap { path in
                     record.downloadByteCount.map { DownloadMetadata(relativePath: path, byteCount: $0) }
                 }
-                let chapters = record.chaptersData.flatMap {
-                    try? chapterDecoder.decode([Chapter].self, from: $0)
-                } ?? []
                 return StoredEpisode(
                     id: episodeID,
                     title: record.title,
@@ -1578,7 +1586,7 @@ actor LibraryDatabase {
                     progress: record.progress,
                     lastListenedAt: record.lastListenedAt,
                     download: download,
-                    chapters: chapters
+                    chaptersData: record.chaptersData
                 )
             }
     }

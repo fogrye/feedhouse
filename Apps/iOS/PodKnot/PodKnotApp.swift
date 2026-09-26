@@ -119,6 +119,7 @@ private final class AppRuntime {
     }
 
     func start(appDelegate: DownloadSessionDelegateBridge) async {
+        await artworkStore.maintain()
         guard !usesConnectedGPodderFixture else { return }
         appDelegate.scheduleSyncRefresh()
         await gPodderSyncService.restore()

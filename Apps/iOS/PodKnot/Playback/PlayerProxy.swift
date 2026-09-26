@@ -153,30 +153,31 @@ final class PlayerProxy {
 
     private func prewarm(_ input: PlayerPreparedInput, generation: UInt64) {
         prewarmTask = Task { @MainActor [weak self, artworkStore] in
-            let artwork = await artworkStore.artwork(for: input.artworkURL)
-            guard !Task.isCancelled,
-                  let self,
-                  self.presentationGeneration == generation,
-                  self.preparedInput == input,
-                  !artwork.isFallback
-            else {
-                return
+            for await artwork in artworkStore.updates(for: input.artworkURL) {
+                guard !Task.isCancelled,
+                      let self,
+                      self.presentationGeneration == generation,
+                      self.preparedInput == input
+                else {
+                    return
+                }
+                guard !artwork.isFallback else { continue }
+                self.preparedRevision &+= 1
+                self.prepared = PreparedSnapshot(
+                    identity: input.identity,
+                    title: input.title,
+                    podcastTitle: input.podcastTitle,
+                    description: input.description,
+                    author: input.author,
+                    publicationDate: input.publicationDate,
+                    duration: input.duration,
+                    artworkURL: input.artworkURL,
+                    chapters: input.chapters,
+                    artwork: artwork.image,
+                    palette: artwork.palette,
+                    revision: self.preparedRevision
+                )
             }
-            self.preparedRevision &+= 1
-            self.prepared = PreparedSnapshot(
-                identity: input.identity,
-                title: input.title,
-                podcastTitle: input.podcastTitle,
-                description: input.description,
-                author: input.author,
-                publicationDate: input.publicationDate,
-                duration: input.duration,
-                artworkURL: input.artworkURL,
-                chapters: input.chapters,
-                artwork: artwork.image,
-                palette: artwork.palette,
-                revision: self.preparedRevision
-            )
         }
     }
 }

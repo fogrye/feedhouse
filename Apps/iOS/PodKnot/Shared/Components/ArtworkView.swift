@@ -1,12 +1,24 @@
 import SwiftUI
 
+private struct ArtworkViewRequest: Hashable {
+    let url: URL?
+    let maxPixelSize: Int
+}
+
 struct ArtworkView: View {
     let url: URL?
     let size: CGFloat
     let accessibilityLabel: String
 
     @Environment(ArtworkStore.self) private var artworkStore
+    @Environment(\.displayScale) private var displayScale
     @State private var snapshot = ArtworkSnapshot.fallback
+    @State private var displayedURL: URL?
+
+    private var request: ArtworkViewRequest {
+        let pixels = max(1, Int(ceil(size * displayScale)))
+        return ArtworkViewRequest(url: url, maxPixelSize: ArtworkStore.normalizedPixelSize(pixels))
+    }
 
     init(url: URL?, size: CGFloat, accessibilityLabel: String = "Artwork") {
         self.url = url
@@ -34,13 +46,16 @@ struct ArtworkView: View {
         .accessibilityLabel(snapshot.isFallback ? "Artwork unavailable" : accessibilityLabel)
         .accessibilityValue(snapshot.isFallback ? "Unavailable" : "Available")
         .accessibilityIdentifier(snapshot.isFallback ? "artwork.placeholder" : "artwork.cover")
-        .task(id: url) {
-            snapshot = .fallback
-            let artwork = await artworkStore.artwork(for: url)
-            guard !Task.isCancelled else {
-                return
+        .task(id: request) {
+            if displayedURL != url {
+                snapshot = .fallback
+                displayedURL = url
             }
-            snapshot = artwork
+            for await artwork in artworkStore.updates(for: url, maxPixelSize: request.maxPixelSize) {
+                guard !Task.isCancelled else { return }
+                if artwork.isFallback && !snapshot.isFallback { continue }
+                snapshot = artwork
+            }
         }
     }
 }

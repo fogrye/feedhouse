@@ -64,12 +64,8 @@ final class EpisodeRowUITests: PodKnotUITestCase {
     @MainActor
     func testMarkPlayedShowsReplayActionInPodcastRow() {
         launch(scenario: "alreadyFollowing")
-        tab("Home").tap()
-        let episode = app.buttons.matching(
-            NSPredicate(format: "identifier ENDSWITH %@", ":atlas-001")
-        ).firstMatch
-        XCTAssertTrue(episode.waitForExistence(timeout: 5))
-        episode.tap()
+        openPodcastRows()
+        app.buttons["First Coordinates"].tap()
 
         let more = app.buttons["episode.more"]
         XCTAssertTrue(more.waitForExistence(timeout: 5))
@@ -83,7 +79,6 @@ final class EpisodeRowUITests: PodKnotUITestCase {
             ? episodeInfo.buttons["BackButton"]
             : episodeInfo.buttons.firstMatch
         back.tap()
-        openPodcastRows()
         XCTAssertTrue(app.buttons["Replay First Coordinates"].waitForExistence(timeout: 5))
     }
 

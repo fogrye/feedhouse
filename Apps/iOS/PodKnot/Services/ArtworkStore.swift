@@ -40,46 +40,76 @@ struct ArtworkSnapshot: @unchecked Sendable {
     static let fallback = ArtworkSnapshot(image: nil, palette: .fallback, isFallback: true)
 }
 
-private final class CachedArtwork {
-    let snapshot: ArtworkSnapshot
-
-    init(_ snapshot: ArtworkSnapshot) {
-        self.snapshot = snapshot
-    }
-}
-
+/// UI facade. Networking, decoding, memory-cache bookkeeping and disk I/O are
+/// isolated from the main actor by ArtworkPipeline and ArtworkDiskCache.
 @MainActor @Observable final class ArtworkStore {
-    private let session: URLSession
-    @ObservationIgnored private let cache = NSCache<NSURL, CachedArtwork>()
-    private var requests: [URL: Task<ArtworkSnapshot, Never>] = [:]
+    private let pipeline: ArtworkPipeline
+    @ObservationIgnored private var memoryWarningObserver: NSObjectProtocol?
 
-    init(session: URLSession = .shared) {
-        self.session = session
-        cache.totalCostLimit = 48 * 1_024 * 1_024
-        cache.countLimit = 80
+    init(session: URLSession? = nil, diskCache: ArtworkDiskCache = ArtworkDiskCache()) {
+        pipeline = ArtworkPipeline(session: session, disk: diskCache)
+        memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.removeAllCachedArtwork()
+            }
+        }
     }
 
-    func artwork(for url: URL?) async -> ArtworkSnapshot {
-        guard let key = Self.normalizedURL(for: url) else {
-            return .fallback
+    isolated deinit {
+        if let memoryWarningObserver {
+            NotificationCenter.default.removeObserver(memoryWarningObserver)
         }
-
-        if let snapshot = cache.object(forKey: key as NSURL)?.snapshot {
-            return snapshot
-        }
-
-        let request = requests[key] ?? Task { [session] in
-            await Self.fetchArtwork(at: key, with: session)
-        }
-        requests[key] = request
-
-        let snapshot = await request.value
-        let image = snapshot.image?.cgImage
-        let cost = image.map { $0.bytesPerRow * $0.height } ?? 1
-        cache.setObject(CachedArtwork(snapshot), forKey: key as NSURL, cost: cost)
-        requests[key] = nil
-        return snapshot
     }
+
+    func artwork(for url: URL?, maxPixelSize: Int = 512) async -> ArtworkSnapshot {
+        guard let url = Self.normalizedURL(for: url) else { return .fallback }
+        let size = Self.normalizedPixelSize(maxPixelSize)
+        if let cached = await pipeline.cached(for: url) {
+            if cached.expiresAt <= Date() {
+                Task { [pipeline] in _ = await pipeline.refresh(url) }
+            }
+            return cached.snapshots[size] ?? .fallback
+        }
+        return await pipeline.refresh(url).snapshots[size] ?? .fallback
+    }
+
+    /// Delivers stale artwork immediately, then its revalidated replacement.
+    /// Cancelling a subscriber never cancels a download shared with other views.
+    func updates(for url: URL?, maxPixelSize: Int = 512) -> AsyncStream<ArtworkSnapshot> {
+        let url = Self.normalizedURL(for: url)
+        let size = Self.normalizedPixelSize(maxPixelSize)
+        return AsyncStream { continuation in
+            let task = Task { [pipeline] in
+                defer { continuation.finish() }
+                guard let url else {
+                    continuation.yield(.fallback)
+                    return
+                }
+                if let cached = await pipeline.cached(for: url) {
+                    guard !Task.isCancelled else { return }
+                    continuation.yield(cached.snapshots[size] ?? .fallback)
+                    if cached.expiresAt > Date() { return }
+                }
+                let refreshed = await pipeline.refresh(url)
+                guard !Task.isCancelled else { return }
+                continuation.yield(refreshed.snapshots[size] ?? .fallback)
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// Memory pressure must not discard the persistent cache.
+    func removeAllCachedArtwork() {
+        Task { [pipeline] in await pipeline.removeMemory() }
+    }
+
+    func clearCache() async throws { try await pipeline.clear() }
+    func diskUsage() async throws -> Int { try await pipeline.diskUsage() }
+    func maintain() async { await pipeline.maintain() }
 
     nonisolated static func normalizedURL(for url: URL?) -> URL? {
         guard let url,
@@ -100,27 +130,14 @@ private final class CachedArtwork {
         return components.url
     }
 
-    private nonisolated static func fetchArtwork(at url: URL, with session: URLSession) async -> ArtworkSnapshot {
-        do {
-            let (data, response) = try await session.data(from: url)
-            guard let response = response as? HTTPURLResponse,
-                  (200 ..< 300).contains(response.statusCode),
-                  let source = CGImageSourceCreateWithData(data as CFData, nil),
-                  let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                      kCGImageSourceCreateThumbnailFromImageAlways: true,
-                      kCGImageSourceCreateThumbnailWithTransform: true,
-                      kCGImageSourceThumbnailMaxPixelSize: 512,
-                      kCGImageSourceShouldCacheImmediately: true
-                  ] as CFDictionary)
-            else {
-                return .fallback
-            }
-            let image = UIImage(cgImage: thumbnail)
-            return ArtworkSnapshot(image: image, palette: palette(for: image), isFallback: false)
-        } catch {
-            return .fallback
+    nonisolated static func normalizedPixelSize(_ value: Int) -> Int {
+        switch max(1, value) {
+        case ...128: 128
+        case ...256: 256
+        default: 512
         }
     }
+
 
     nonisolated static func palette(for image: UIImage) -> ArtworkPalette {
         guard let image = image.cgImage else { return .fallback }

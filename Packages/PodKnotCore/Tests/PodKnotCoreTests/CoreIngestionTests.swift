@@ -270,6 +270,18 @@ final class CoreIngestionTests: XCTestCase {
         XCTAssertEqual(episode.id(for: feedID), EpisodeID(feedID: feedID, guid: "https://example.com/three.mp3"))
     }
 
+    func testParserRejectsFeedAboveMemorySafetyLimit() {
+        let oversized = Data(repeating: 0x20, count: RSSFeedParser.maximumFeedByteCount + 1)
+
+        XCTAssertEqual(
+            RSSFeedParser().parse(
+                oversized,
+                requestedURL: URL(string: "https://example.com/feed.xml")!
+            ),
+            .failure(.invalidFeed)
+        )
+    }
+
     func testHTTPAndHTTPSNormalizerCanonicalizesWebFeedURLs() {
         XCTAssertEqual(
             FeedURLNormalizer.normalize("http://EXAMPLE.com:80/feed.xml#fragment"),

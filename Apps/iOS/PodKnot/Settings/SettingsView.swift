@@ -10,6 +10,7 @@ struct SettingsView: View {
 
     @Environment(PlayerProxy.self) private var player
     @Environment(LibraryStore.self) private var library
+    @Environment(ArtworkStore.self) private var artworkStore
 
     @AppStorage(AppTheme.storageKey) private var themeRawValue = AppTheme.petrol.rawValue
     @AppStorage(DurationDisplayStyle.storageKey)
@@ -17,6 +18,9 @@ struct SettingsView: View {
     @AppStorage("playback.customRate") private var customRate = 0.0
     @State private var exportFile: ExportedSubscriptions?
     @State private var exportError: String?
+    @State private var artworkCacheUsage: Int?
+    @State private var artworkCacheBusy = false
+    @State private var artworkCacheMessage: String?
 
     var body: some View {
         Form {
@@ -100,6 +104,33 @@ struct SettingsView: View {
                 .accessibilityIdentifier("settings.downloads")
             }
 
+            Section("Artwork Cache") {
+                LabeledContent(
+                    "Storage used",
+                    value: artworkCacheUsage.map {
+                        ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file)
+                    } ?? (artworkCacheMessage != nil && !artworkCacheBusy ? "Unavailable" : "Calculating…")
+                )
+                .accessibilityIdentifier("settings.artworkCache.usage")
+
+                Button("Clear Artwork Cache", role: .destructive) {
+                    Task { await clearArtworkCache() }
+                }
+                .disabled(artworkCacheBusy)
+                .accessibilityIdentifier("settings.artworkCache.clear")
+
+                if let artworkCacheMessage {
+                    Text(artworkCacheMessage)
+                        .font(.subheadline)
+                        .foregroundStyle(artworkCacheMessage.hasPrefix("Couldn't") ? Color.red : Color.secondary)
+                        .accessibilityIdentifier("settings.artworkCache.status")
+                }
+
+                Text("Artwork is stored temporarily, up to 150 MB, and cleaned automatically. Clearing it won't remove downloaded audio or your library. Covers may reload as you browse.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
             Section("Privacy") {
                 Text("Your library and downloads stay on this device.")
             }
@@ -110,6 +141,9 @@ struct SettingsView: View {
         }
         .playbackDockScrollBehavior(onDirection: onPlaybackDockScroll)
         .accessibilityIdentifier("settings.root")
+        .task {
+            await loadArtworkCacheUsage()
+        }
         .sheet(item: $exportFile) { file in
             SubscriptionShareSheet(url: file.url)
         }
@@ -125,6 +159,36 @@ struct SettingsView: View {
     }
 
     @Environment(GPodderSyncService.self) private var gPodderSync
+
+    private func loadArtworkCacheUsage() async {
+        artworkCacheBusy = true
+        defer { artworkCacheBusy = false }
+        do {
+            artworkCacheUsage = try await artworkStore.diskUsage()
+        } catch {
+            artworkCacheMessage = "Couldn't read artwork cache: \(error.localizedDescription)"
+        }
+    }
+
+    private func clearArtworkCache() async {
+        guard !artworkCacheBusy else { return }
+        artworkCacheBusy = true
+        artworkCacheMessage = "Clearing artwork cache…"
+        defer { artworkCacheBusy = false }
+        do {
+            try await artworkStore.clearCache()
+        } catch {
+            artworkCacheMessage = "Couldn't clear artwork cache: \(error.localizedDescription)"
+            return
+        }
+        artworkCacheUsage = nil
+        do {
+            artworkCacheUsage = try await artworkStore.diskUsage()
+            artworkCacheMessage = "Artwork cache cleared."
+        } catch {
+            artworkCacheMessage = "Artwork cache cleared, but storage usage couldn't be read: \(error.localizedDescription)"
+        }
+    }
 
     private var rate: Binding<Double> {
         Binding(

@@ -4,6 +4,9 @@ import Foundation
 #endif
 
 public struct RSSFeedParser: Sendable {
+    static let maximumFeedByteCount = 20 * 1_024 * 1_024
+    static let maximumEpisodeCount = 10_000
+
     public init() {}
 
     public func parse(
@@ -17,25 +20,30 @@ public struct RSSFeedParser: Sendable {
             return .failure(.invalidInput)
         }
 
-        let delegate = Delegate()
-        let parser = XMLParser(data: data)
-        parser.delegate = delegate
-        guard parser.parse(), let title = delegate.channel.title?.nonEmpty else {
+        guard data.count <= Self.maximumFeedByteCount else {
             return .failure(.invalidFeed)
         }
 
         var usedGUIDs = Set<String>()
         var episodes = [Episode]()
-        for item in delegate.items {
+        var rejectedFeed = false
+        let delegate = Delegate { item, parser in
+            guard episodes.count < Self.maximumEpisodeCount else {
+                rejectedFeed = true
+                parser.abortParsing()
+                return
+            }
             guard let enclosureURL = item.enclosureURL,
                   let episodeTitle = item.title?.nonEmpty
             else {
-                continue
+                return
             }
 
             let guid = item.guid?.nonEmpty ?? enclosureURL.absoluteString
             guard usedGUIDs.insert(guid).inserted else {
-                return .failure(.invalidFeed)
+                rejectedFeed = true
+                parser.abortParsing()
+                return
             }
             let description = item.contentEncoded?.nonEmpty ?? item.description?.nonEmpty
             episodes.append(Episode(
@@ -49,6 +57,11 @@ public struct RSSFeedParser: Sendable {
                 artworkURL: item.artworkURL,
                 chapters: chapters(from: item.chapterAttributes, fallbackHTML: description)
             ))
+        }
+        let parser = XMLParser(data: data)
+        parser.delegate = delegate
+        guard parser.parse(), !rejectedFeed, let title = delegate.channel.title?.nonEmpty else {
+            return .failure(.invalidFeed)
         }
 
         return .success(Podcast(
@@ -186,11 +199,15 @@ private final class Delegate: NSObject, XMLParserDelegate {
     }
 
     var channel = Channel()
-    var items = [Item]()
+    private let didFinishItem: (Item, XMLParser) -> Void
     private var currentItem: Item?
     private var elements = [String]()
     private var text = ""
     private var categoryFrames = [(name: String?, hasChildren: Bool)]()
+
+    init(didFinishItem: @escaping (Item, XMLParser) -> Void) {
+        self.didFinishItem = didFinishItem
+    }
 
     func parser(
         _ parser: XMLParser,
@@ -276,7 +293,7 @@ private final class Delegate: NSObject, XMLParserDelegate {
         }
 
         if element == "item", let item = currentItem {
-            items.append(item)
+            didFinishItem(item, parser)
             currentItem = nil
         }
         _ = elements.popLast()

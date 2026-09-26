@@ -10,6 +10,7 @@ final class SystemAudioBridge {
     private var commandTargets: [(MPRemoteCommand, Any)] = []
     private var artworkTask: Task<Void, Never>?
     private var artworkIdentity: PlaybackIdentity?
+    private var artworkURL: URL?
     private var artwork: MPMediaItemArtwork?
     private var latestProjection: PlayerControllerProjection?
 
@@ -39,31 +40,34 @@ final class SystemAudioBridge {
         guard let prepared = projection.prepared else {
             artworkTask?.cancel()
             artworkIdentity = nil
+            artworkURL = nil
             artwork = nil
             nowPlaying.nowPlayingInfo = nil
             return
         }
 
-        if artworkIdentity != prepared.identity {
+        if artworkIdentity != prepared.identity || artworkURL != prepared.artworkURL {
             artworkTask?.cancel()
             artworkIdentity = prepared.identity
+            artworkURL = prepared.artworkURL
             artwork = nil
             artworkTask = Task { @MainActor [weak self, artworkStore] in
-                let snapshot = await artworkStore.artwork(for: prepared.artworkURL)
-                guard !Task.isCancelled,
-                      let self,
-                      self.artworkIdentity == prepared.identity,
-                      let image = snapshot.image
-                else {
-                    return
-                }
-                self.artwork = Self.mediaArtwork(for: image)
-                if let latestProjection = self.latestProjection {
-                    self.publish(latestProjection)
+                for await snapshot in artworkStore.updates(for: prepared.artworkURL) {
+                    guard !Task.isCancelled,
+                          let self,
+                          self.artworkIdentity == prepared.identity,
+                          self.artworkURL == prepared.artworkURL
+                    else {
+                        return
+                    }
+                    guard let image = snapshot.image else { continue }
+                    self.artwork = Self.mediaArtwork(for: image)
+                    if let latestProjection = self.latestProjection {
+                        self.publish(latestProjection)
+                    }
                 }
             }
         }
-
         publish(projection)
     }
 
