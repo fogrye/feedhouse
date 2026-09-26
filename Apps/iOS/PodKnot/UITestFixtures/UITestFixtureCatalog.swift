@@ -275,6 +275,14 @@ enum UITestFixtureCatalog {
             if hasManyEpisodesFixture {
                 try await store.setPlayed(EpisodeID(feedID: feedID, guid: "atlas-003"), isPlayed: true)
             }
+            if ProcessInfo.processInfo.arguments.contains("--podknot-home-releases"),
+               !hasManyEpisodesFixture {
+                let oldestNumber = Int(ProcessInfo.processInfo.environment["PODKNOT_BADGE_EPISODES"] ?? "") ?? 3
+                try await store.setPlayed(
+                    EpisodeID(feedID: feedID, guid: String(format: "atlas-%03d", oldestNumber)),
+                    isPlayed: true
+                )
+            }
             if scenario == .populated,
                ProcessInfo.processInfo.arguments.contains("--podknot-home-recent-listening") {
                 for number in [1, 2, 4, 5] {

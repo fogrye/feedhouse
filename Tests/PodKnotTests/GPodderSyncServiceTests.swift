@@ -455,6 +455,36 @@ final class GPodderSyncServiceTests: XCTestCase {
     }
 
     @MainActor
+    func testPlaybackNearEndUploadsCompletedPositionWithoutChangingLocalProgress() async throws {
+        let transport = RecordingTransport(capabilities: standardCapabilities)
+        let library = try await LibraryStore.open(storeURL: storeURL)
+        _ = try await library.applyRemoteFollow(podcast)
+        let service = makeService(library: library, factory: .init(defaultTransport: transport))
+        await connect(service, strategy: .merge)
+        let feedID = try XCTUnwrap(library.podcast(url: podcast.requestedURL)?.feedID)
+        let episodeID = EpisodeID(feedID: feedID, guid: "one")
+
+        try await library.setPlayback(current: episodeID, position: 40)
+        await service.pushPlayback()
+
+        try await library.setPlayback(current: episodeID, position: 58.4)
+        await service.pushPlayback()
+
+        XCTAssertEqual(library.episode(id: episodeID)?.progress, 58.4)
+        let pushedActions = await transport.pushedActions
+        XCTAssertEqual(pushedActions.map(\.action), ["play", "play"])
+        XCTAssertEqual(pushedActions.map(\.position), [40, 60])
+        XCTAssertEqual(pushedActions.map(\.total), [60, 60])
+
+        try await library.setPlayed(episodeID, isPlayed: true)
+        await service.pushPlayback()
+        XCTAssertEqual(library.episode(id: episodeID)?.progress, 60)
+        let afterMarkPlayed = await transport.pushedActions
+        XCTAssertEqual(afterMarkPlayed.count, 3)
+        XCTAssertEqual(afterMarkPlayed.last?.position, 60)
+    }
+
+    @MainActor
     func testPlaybackCancellationStopsWorkerWithoutAcknowledgingMarker() async throws {
         let transport = RecordingTransport(
             capabilities: standardCapabilities,

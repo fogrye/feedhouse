@@ -110,7 +110,7 @@ struct PlayerPreparedInput: Hashable {
 struct PlayerControllerProjection {
     let prepared: PlayerPreparedInput?
     let playback: PlaybackProjection
-    let clock: ClockProjection
+    var clock: ClockProjection
     let queue: [QueueRowProjection]
     let sleepTimer: SleepTimerProjection
     let actionError: PlayerActionError?

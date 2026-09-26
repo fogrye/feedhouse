@@ -166,6 +166,7 @@ private final class DownloadSessionDelegateBridge: NSObject, UIApplicationDelega
     private var backgroundEventsCompletion: (() -> Void)?
     private var playbackPushTask: Task<Void, Never>?
     private var playbackTaskID = UIBackgroundTaskIdentifier.invalid
+    private var playbackTaskGeneration = 0
     private var backgroundSyncTask: Task<Void, Never>?
     func setRuntimeLoader(_ loader: @escaping RuntimeLoader) {
         runtimeLoader = loader
@@ -278,21 +279,26 @@ private final class DownloadSessionDelegateBridge: NSObject, UIApplicationDelega
         }
     }
 
-    func applicationDidEnterBackground(_ application: UIApplication) {
+    func saveAndSyncPlaybackForBackground(_ application: UIApplication) {
         playbackController?.saveForBackground()
+        playbackPushTask?.cancel()
+        endPlaybackTask(application)
+        playbackTaskGeneration &+= 1
+        let generation = playbackTaskGeneration
         playbackTaskID = application.beginBackgroundTask(withName: "PodKnot playback sync") { [weak self] in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.playbackTaskGeneration == generation else { return }
                 self.playbackPushTask?.cancel()
-                await self.sync?.cancelPlaybackSync()
                 self.endPlaybackTask(application)
+                await self.sync?.cancelPlaybackSync()
             }
         }
         playbackPushTask = Task { @MainActor [weak self] in
-            defer { self?.endPlaybackTask(application) }
-            guard let sync = self?.sync else { return }
+            guard let self, let sync = self.sync else { return }
             await sync.pushPlayback()
-            self?.playbackPushTask = nil
+            guard self.playbackTaskGeneration == generation else { return }
+            self.playbackPushTask = nil
+            self.endPlaybackTask(application)
         }
     }
 
@@ -383,7 +389,8 @@ struct PodKnotApp: App {
                 guard !UITestFixtureCatalog.usesConnectedGPodderFixture else { return }
 #endif
                 Task { await runtime.gPodderSyncService.syncForegroundIfStale() }
-            } else if phase == .inactive || phase == .background {
+            } else if phase == .background {
+                appDelegate.saveAndSyncPlaybackForBackground(UIApplication.shared)
                 appDelegate.scheduleSyncRefresh()
             }
         }

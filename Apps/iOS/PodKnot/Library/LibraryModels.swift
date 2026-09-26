@@ -44,9 +44,11 @@ enum RecentEpisodeRules {
     }
 
     static func newEpisodes(_ episodes: [StoredEpisode], excluding current: EpisodeID?) -> [StoredEpisode] {
+        let listenedFeeds = Set(episodes.lazy.filter(isListened).map(\.id.feedID))
         var reachedListened = Set<FeedID>()
         return newestFirst(episodes).compactMap { _, episode in
-            guard !reachedListened.contains(episode.id.feedID) else { return nil }
+            guard listenedFeeds.contains(episode.id.feedID),
+                  !reachedListened.contains(episode.id.feedID) else { return nil }
             if isListened(episode) {
                 reachedListened.insert(episode.id.feedID)
                 return nil

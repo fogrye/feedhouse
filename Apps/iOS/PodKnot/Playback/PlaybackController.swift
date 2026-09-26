@@ -1,5 +1,6 @@
 import Foundation
 import PodKnotCore
+import UIKit
 
 // swiftlint:disable file_length
 @MainActor
@@ -37,6 +38,7 @@ final class PlaybackController {
     private var persistenceSequence: UInt64 = 0
     private var pendingPersistence: [UInt64: Task<Void, Error>] = [:]
     private var periodicSave: UInt64?
+    private var persistenceFailure: Error?
     private var errorRevision: UInt64 = 0
     var onPlaybackBoundary: (() -> Void)?
 
@@ -317,12 +319,9 @@ final class PlaybackController {
     }
 
     func refreshSleepTimer() {
-        guard let sleepDeadline else {
-            return
-        }
+        guard let sleepDeadline else { return }
         guard now() >= sleepDeadline else {
-            publish()
-            scheduleSleepTask()
+            if sleepTask == nil { scheduleSleepTask() }
             return
         }
         expireSleepTimer()
@@ -549,15 +548,26 @@ final class PlaybackController {
 
     private func handleTime(identity eventIdentity: PlaybackIdentity, position eventPosition: TimeInterval) {
         guard isCurrent(eventIdentity), remoteResumeSeekGeneration == nil else { return }
-        if updatePosition(eventPosition), shouldPersistTimePosition() {
-            persist(periodic: true)
-        }
+        let changed = updatePosition(eventPosition)
+        let shouldSave = changed && shouldPersistTimePosition()
+        if shouldSave { persist(periodic: true) }
         if let sleepChapterEnd, sleepEndIdentity == eventIdentity, position >= sleepChapterEnd {
             expireSleepTimer()
             return
         }
-        refreshSleepTimer()
-        publish()
+        if let sleepDeadline, now() >= sleepDeadline {
+            expireSleepTimer()
+            return
+        }
+        guard changed else { return }
+        let clock = ClockProjection(identity: identity, position: position, revision: clockRevision)
+        projection.clock = clock
+        if UIApplication.shared.applicationState != .background {
+            proxy?.acceptClock(clock)
+        }
+        // The system advances elapsed time using playback rate; only resync at the
+        // persistence checkpoint rather than replacing metadata twice per second.
+        if shouldSave { systemAudioBridge?.accept(projection) }
     }
 
     private func handleSeekCompletion(
@@ -695,12 +705,17 @@ final class PlaybackController {
 
     private func scheduleSleepTask() {
         sleepTask?.cancel()
-        guard let sleepDeadline else { return }
+        guard let sleepDeadline else {
+            sleepTask = nil
+            return
+        }
         let remaining = max(0, sleepDeadline.timeIntervalSince(now()))
-        let nanoseconds = UInt64(max(1, min(remaining, 1) * 1_000_000_000))
+        // Sleep until the deadline instead of waking every second during playback.
+        let nanoseconds = UInt64(max(1, min(remaining, 86_400) * 1_000_000_000))
         sleepTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: nanoseconds)
             guard !Task.isCancelled else { return }
+            self?.sleepTask = nil
             self?.refreshSleepTimer()
         }
     }
@@ -743,20 +758,28 @@ final class PlaybackController {
             sleepEndEpisode: sleepChapterEnd == nil ? sleepEndIdentity?.episodeID : nil
         )
         pendingPersistence[sequence] = task
-        if periodic { periodicSave = sequence }
+        if periodic {
+            periodicSave = sequence
+            // Throttle retries even if storage fails immediately.
+            lastPositionPersistence = now()
+        }
         Task { @MainActor [weak self] in
             do {
                 try await task.value
                 guard let self else { return }
-                self.pendingPersistence.removeValue(forKey: sequence)
-                if positionChanged { self.lastPositionPersistence = self.now() }
+                if positionChanged, !periodic { self.lastPositionPersistence = self.now() }
             } catch {
                 guard let self else { return }
+                // A flush may already have consumed this sequence's failure.
+                if self.pendingPersistence[sequence] != nil, self.persistenceFailure == nil {
+                    self.persistenceFailure = error
+                }
                 if self.identity == savedIdentity, self.errorRevision == savedRevision {
                     self.actionError = .persistenceFailed
                     self.publish()
                 }
             }
+            self?.pendingPersistence.removeValue(forKey: sequence)
             if self?.periodicSave == sequence { self?.periodicSave = nil }
         }
     }
@@ -773,6 +796,10 @@ final class PlaybackController {
             }
             pendingPersistence.removeValue(forKey: sequence)
             if periodicSave == sequence { periodicSave = nil }
+        }
+        if let persistenceFailure {
+            self.persistenceFailure = nil
+            throw persistenceFailure
         }
         if let firstFailure { throw firstFailure }
     }

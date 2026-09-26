@@ -355,6 +355,13 @@ final class EpisodeDetailUITests: PodKnotUITestCase {
 
         XCUIDevice.shared.press(.home)
         XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5))
+        let request = try XCTUnwrap(server.waitForAction(timeout: 10))
+        let actions = try XCTUnwrap(try JSONSerialization.jsonObject(with: request.body) as? [[String: Any]])
+        let action = try XCTUnwrap(actions.first)
+        XCTAssertEqual(action["guid"] as? String, "atlas-001")
+        XCTAssertEqual(action["action"] as? String, "play")
+        XCTAssertEqual(action["position"] as? Int, 1_111)
+        XCTAssertEqual(action["total"] as? Int, 1_979)
         launch(scenario: "playerPaused", resetState: false, environment: serverEnvironment)
         let miniPlayer = app.buttons["player.mini"]
         XCTAssertTrue(miniPlayer.waitForExistence(timeout: 5))
@@ -367,13 +374,6 @@ final class EpisodeDetailUITests: PodKnotUITestCase {
         )
         XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 10), .completed)
 
-        let request = try XCTUnwrap(server.waitForAction(timeout: 10))
-        let actions = try XCTUnwrap(try JSONSerialization.jsonObject(with: request.body) as? [[String: Any]])
-        let action = try XCTUnwrap(actions.first)
-        XCTAssertEqual(action["guid"] as? String, "atlas-001")
-        XCTAssertEqual(action["action"] as? String, "play")
-        XCTAssertEqual(action["position"] as? Int, 1_111)
-        XCTAssertEqual(action["total"] as? Int, 1_979)
     }
 
     @MainActor

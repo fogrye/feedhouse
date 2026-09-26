@@ -89,7 +89,16 @@ final class LibraryStoreIntegrationTests: XCTestCase {
         guard case let .followed(feedID) = try await store.follow(feed) else {
             return XCTFail("Expected a new follow")
         }
-        XCTAssertEqual(store.libraryList.recentUnplayedCountByFeed[feedID], 4)
+        XCTAssertNil(store.libraryList.recentUnplayedCountByFeed[feedID])
+        XCTAssertTrue(RecentEpisodeRules.newEpisodes(store.snapshot.episodes, excluding: nil).isEmpty)
+
+        let oldest = EpisodeID(feedID: feedID, guid: "episode-1")
+        try await store.setPlayback(current: oldest, position: 0)
+        XCTAssertNil(store.libraryList.recentUnplayedCountByFeed[feedID])
+        XCTAssertTrue(RecentEpisodeRules.newEpisodes(store.snapshot.episodes, excluding: oldest).isEmpty)
+        try await store.setPlayback(current: oldest, position: 12)
+        XCTAssertEqual(store.libraryList.recentUnplayedCountByFeed[feedID], 3)
+        XCTAssertEqual(RecentEpisodeRules.newEpisodes(store.snapshot.episodes, excluding: oldest).count, 3)
 
         let middle = EpisodeID(feedID: feedID, guid: "episode-2")
         try await store.setPlayback(current: middle, position: 12)

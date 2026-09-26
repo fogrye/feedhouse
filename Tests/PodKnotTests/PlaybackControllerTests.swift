@@ -623,7 +623,11 @@ final class PlaybackControllerTests: XCTestCase {
         clock.now = clock.now.addingTimeInterval(1)
         engine.emitTime(61, identity: identity)
         try await controller.flushPersistence()
-        XCTAssertEqual(fixture.store.snapshot.position, 61)
+        XCTAssertEqual(fixture.store.snapshot.position, 0, "A failed save must not trigger a retry on every tick")
+        clock.now = clock.now.addingTimeInterval(59)
+        engine.emitTime(62, identity: identity)
+        try await controller.flushPersistence()
+        XCTAssertEqual(fixture.store.snapshot.position, 62)
 
         var boundaries = 0
         controller.bindPlaybackBoundary { boundaries += 1 }

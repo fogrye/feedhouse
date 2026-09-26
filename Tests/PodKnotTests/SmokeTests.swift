@@ -6,10 +6,6 @@ import XCTest
 import PodKnotCore
 
 final class SmokeTests: XCTestCase {
-    func testAppAndCoreLink() {
-        _ = FeedID(rawValue: "smoke")
-    }
-
     @MainActor
     func testAVPlayerStartsPlaybackWithoutExplicitSessionActivation() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".caf")
@@ -103,7 +99,6 @@ final class SmokeTests: XCTestCase {
             ChapterSeekBarView.visualChapterStarts(chapters: denseChapters, duration: 3_600),
             [0, 120, 300]
         )
-        XCTAssertEqual(denseChapters.count, 6)
 
         let usableChapters = [
             Chapter(title: "Start", startTime: 0),
@@ -154,7 +149,7 @@ final class SmokeTests: XCTestCase {
 
         defaults.removeObject(forKey: DurationDisplayStyle.storageKey)
         XCTAssertEqual(DurationDisplayStyle.current, .hoursMinutesSeconds)
-        XCTAssertEqual(PlaybackProgressFormat.time(5_999), "99:59")
+        XCTAssertEqual(PlaybackProgressFormat.time(5_999), "1:39:59")
         XCTAssertEqual(PlaybackProgressFormat.time(6_000), "1:40:00")
 
         defaults.set(

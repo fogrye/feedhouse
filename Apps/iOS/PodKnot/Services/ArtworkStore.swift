@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import Observation
 import SwiftUI
 import UIKit
@@ -39,13 +40,23 @@ struct ArtworkSnapshot: @unchecked Sendable {
     static let fallback = ArtworkSnapshot(image: nil, palette: .fallback, isFallback: true)
 }
 
+private final class CachedArtwork {
+    let snapshot: ArtworkSnapshot
+
+    init(_ snapshot: ArtworkSnapshot) {
+        self.snapshot = snapshot
+    }
+}
+
 @MainActor @Observable final class ArtworkStore {
     private let session: URLSession
-    private var cache: [URL: ArtworkSnapshot] = [:]
+    @ObservationIgnored private let cache = NSCache<NSURL, CachedArtwork>()
     private var requests: [URL: Task<ArtworkSnapshot, Never>] = [:]
 
     init(session: URLSession = .shared) {
         self.session = session
+        cache.totalCostLimit = 48 * 1_024 * 1_024
+        cache.countLimit = 80
     }
 
     func artwork(for url: URL?) async -> ArtworkSnapshot {
@@ -53,7 +64,7 @@ struct ArtworkSnapshot: @unchecked Sendable {
             return .fallback
         }
 
-        if let snapshot = cache[key] {
+        if let snapshot = cache.object(forKey: key as NSURL)?.snapshot {
             return snapshot
         }
 
@@ -63,7 +74,9 @@ struct ArtworkSnapshot: @unchecked Sendable {
         requests[key] = request
 
         let snapshot = await request.value
-        cache[key] = snapshot
+        let image = snapshot.image?.cgImage
+        let cost = image.map { $0.bytesPerRow * $0.height } ?? 1
+        cache.setObject(CachedArtwork(snapshot), forKey: key as NSURL, cost: cost)
         requests[key] = nil
         return snapshot
     }
@@ -92,13 +105,17 @@ struct ArtworkSnapshot: @unchecked Sendable {
             let (data, response) = try await session.data(from: url)
             guard let response = response as? HTTPURLResponse,
                   (200 ..< 300).contains(response.statusCode),
-                  let image = UIImage(data: data)?.preparingForDisplay(),
-                  image.size.width > 0,
-                  image.size.height > 0
+                  let source = CGImageSourceCreateWithData(data as CFData, nil),
+                  let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                      kCGImageSourceCreateThumbnailFromImageAlways: true,
+                      kCGImageSourceCreateThumbnailWithTransform: true,
+                      kCGImageSourceThumbnailMaxPixelSize: 512,
+                      kCGImageSourceShouldCacheImmediately: true
+                  ] as CFDictionary)
             else {
                 return .fallback
             }
-
+            let image = UIImage(cgImage: thumbnail)
             return ArtworkSnapshot(image: image, palette: palette(for: image), isFallback: false)
         } catch {
             return .fallback

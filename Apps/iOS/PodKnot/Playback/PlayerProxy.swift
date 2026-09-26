@@ -145,6 +145,12 @@ final class PlayerProxy {
         }
     }
 
+    func acceptClock(_ clock: ClockProjection) {
+        if self.clock != clock {
+            self.clock = clock
+        }
+    }
+
     private func prewarm(_ input: PlayerPreparedInput, generation: UInt64) {
         prewarmTask = Task { @MainActor [weak self, artworkStore] in
             let artwork = await artworkStore.artwork(for: input.artworkURL)

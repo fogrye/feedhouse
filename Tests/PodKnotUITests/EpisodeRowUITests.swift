@@ -35,10 +35,11 @@ final class EpisodeRowUITests: PodKnotUITestCase {
         XCTAssertEqual(longTitleRow.label, longTitle)
         XCTAssertEqual(longTitleRow.frame.height, 88, accuracy: 1)
 
-        for identifier in ["episode.row.catalog.available.no-artwork"] {
-            let row = app.descendants(matching: .any)[identifier]
-            XCTAssertTrue(row.waitForExistence(timeout: 5), "Missing \(identifier) catalog row")
-        }
+        XCTAssertTrue(
+            app.descendants(matching: .any)["episode.row.catalog.available.no-artwork"]
+                .waitForExistence(timeout: 5),
+            "Missing no-artwork catalog row"
+        )
     }
 
     @MainActor
@@ -57,9 +58,7 @@ final class EpisodeRowUITests: PodKnotUITestCase {
         XCTAssertTrue(minimize.waitForExistence(timeout: 5))
         minimize.tap()
         openPodcastRows()
-        let replay = app.buttons["Replay First Coordinates"]
-        XCTAssertTrue(replay.waitForExistence(timeout: 5))
-        XCTAssertEqual(replay.label, "Replay First Coordinates")
+        XCTAssertTrue(app.buttons["Replay First Coordinates"].waitForExistence(timeout: 5))
     }
 
     @MainActor
@@ -85,9 +84,7 @@ final class EpisodeRowUITests: PodKnotUITestCase {
             : episodeInfo.buttons.firstMatch
         back.tap()
         openPodcastRows()
-        let replay = app.buttons["Replay First Coordinates"]
-        XCTAssertTrue(replay.waitForExistence(timeout: 5))
-        XCTAssertEqual(replay.label, "Replay First Coordinates")
+        XCTAssertTrue(app.buttons["Replay First Coordinates"].waitForExistence(timeout: 5))
     }
 
     @MainActor

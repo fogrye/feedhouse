@@ -3,6 +3,7 @@ import XCTest
 final class HomeUITests: PodKnotUITestCase {
     @MainActor
     func testContinueListeningAndNewReleasesReflectSnapshot() {
+        app.launchArguments.append("--podknot-home-releases")
         launch(scenario: "populated")
         tab("Home").tap()
 
@@ -71,32 +72,26 @@ final class HomeUITests: PodKnotUITestCase {
     }
 
     @MainActor
-    func testReleasesScrollHorizontallyInPublicationOrder() {
+    func testNeverListenedPodcastsHaveNoNewReleaseCards() {
         app.launchArguments.append("--podknot-library-date-order")
         launch(scenario: "populated")
         tab("Home").tap()
 
-        XCTAssertTrue(app.staticTexts["New Releases · 3"].waitForExistence(timeout: 5))
-        let carousel = app.scrollViews["home.releases"]
-        XCTAssertTrue(carousel.waitForExistence(timeout: 5))
-        let atlas = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Atlas Signals,")).firstMatch
-        let local = app.buttons.matching(
-            NSPredicate(format: "label BEGINSWITH %@", "Local Only Dispatches,")
-        ).firstMatch
-        XCTAssertTrue(atlas.waitForExistence(timeout: 5))
-        XCTAssertTrue(local.waitForExistence(timeout: 5))
-        XCTAssertLessThan(atlas.frame.minX, local.frame.minX)
-        carousel.swipeLeft()
-        let undated = app.buttons.matching(
-            NSPredicate(format: "label BEGINSWITH %@", "No Cover Stories,")
-        ).firstMatch
-        XCTAssertTrue(undated.waitForExistence(timeout: 5))
-        XCTAssertTrue(undated.isHittable)
+        XCTAssertFalse(app.staticTexts.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "New Releases ·")
+        ).firstMatch.exists)
+        XCTAssertFalse(app.scrollViews["home.releases"].exists)
+        tab("Library").tap()
+        for name in ["Atlas Signals, PodKnot", "Local Only Dispatches, PodKnot", "No Cover Stories, PodKnot"] {
+            let podcast = app.descendants(matching: .any)[name]
+            XCTAssertTrue(podcast.waitForExistence(timeout: 5))
+            XCTAssertEqual(podcast.value as? String ?? "", "")
+        }
     }
 
     @MainActor
     func testSingleNewEpisodeCardOpensDetailWithoutChangingCurrentUntilPlay() {
-        app.launchArguments.append("--podknot-library-date-order")
+        app.launchArguments += ["--podknot-library-date-order", "--podknot-home-releases"]
         launch(scenario: "populated")
         tab("Home").tap()
 
@@ -105,7 +100,7 @@ final class HomeUITests: PodKnotUITestCase {
         let currentLabel = miniPlayer.label
 
         let newEpisode = app.buttons.matching(
-            NSPredicate(format: "label BEGINSWITH %@", "Local Only Dispatches, 1 episode")
+            NSPredicate(format: "label BEGINSWITH %@", "Atlas Signals, 1 episode")
         ).firstMatch
         XCTAssertTrue(newEpisode.waitForExistence(timeout: 5))
         XCTAssertTrue(newEpisode.isHittable)
@@ -148,14 +143,15 @@ final class HomeUITests: PodKnotUITestCase {
 
     @MainActor
     func testHomeEpisodeCountCapsAfterNinetyNineLikeLibraryBadge() {
-        launch(scenario: "populated", environment: ["PODKNOT_BADGE_EPISODES": "100"])
+        app.launchArguments.append("--podknot-home-releases")
+        launch(scenario: "populated", environment: ["PODKNOT_BADGE_EPISODES": "101"])
         tab("Home").tap()
         let card = app.buttons.matching(
             NSPredicate(format: "label BEGINSWITH %@", "Atlas Signals, 99 episodes")
         ).firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: 5))
 
-        launch(scenario: "populated", environment: ["PODKNOT_BADGE_EPISODES": "101"])
+        launch(scenario: "populated", environment: ["PODKNOT_BADGE_EPISODES": "102"])
         tab("Home").tap()
         let cappedCard = app.buttons.matching(
             NSPredicate(format: "label BEGINSWITH %@", "Atlas Signals, 99+ episodes")
@@ -169,6 +165,7 @@ final class HomeUITests: PodKnotUITestCase {
 
     @MainActor
     func testHomeReleaseCanBeQueuedFromContextMenu() {
+        app.launchArguments.append("--podknot-home-releases")
         launch(scenario: "alreadyFollowing")
         tab("Home").tap()
 

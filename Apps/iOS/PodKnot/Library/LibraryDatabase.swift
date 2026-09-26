@@ -1166,7 +1166,7 @@ actor LibraryDatabase {
             guard let duration = record.duration, ProgressRules.hasKnownDuration(duration) else {
                 throw LibraryStoreError.durationUnavailable
             }
-            guard !ProgressRules.isComplete(position: record.progress, duration: duration) else {
+            guard record.progress != duration else {
                 return
             }
             record.progress = duration
@@ -1380,13 +1380,21 @@ actor LibraryDatabase {
             return nil
         }
         let total = record.duration.map(Self.wholeSeconds)
+        let position = Self.wholeSeconds(record.progress)
+        let serverPosition: Int
+        if let total, total > 0,
+           ProgressRules.isComplete(position: record.progress, duration: record.duration) {
+            serverPosition = total
+        } else {
+            serverPosition = position
+        }
         return GPodderEpisodeAction(
             podcast: podcast.requestedURL,
             episode: record.enclosureURL,
             guid: record.guid,
             action: action,
             timestamp: Int(date.timeIntervalSince1970),
-            position: Self.wholeSeconds(record.progress),
+            position: serverPosition,
             started: total.map { _ in 0 },
             total: total,
             device: nil
@@ -1491,6 +1499,9 @@ actor LibraryDatabase {
             } else {
                 recentUnplayedCountByFeed[feedID, default: 0] += 1
             }
+        }
+        for feedID in recentUnplayedCountByFeed.keys where !reachedPlayedEpisode.contains(feedID) {
+            recentUnplayedCountByFeed.removeValue(forKey: feedID)
         }
         let podcasts = snapshot.podcasts.enumerated().sorted { lhs, rhs in
             let leftDate = latest[lhs.element.feedID]?.date ?? .distantPast

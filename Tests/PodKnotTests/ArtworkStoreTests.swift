@@ -55,6 +55,30 @@ final class ArtworkStoreTests: XCTestCase {
         XCTAssertEqual(ArtworkURLProtocol.requestCount, 1)
     }
 
+    @MainActor
+    func testLargeArtworkIsDownsampledBeforeCaching() async throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let data = UIGraphicsImageRenderer(
+            size: CGSize(width: 1_600, height: 1_200),
+            format: format
+        ).pngData { context in
+            UIColor.systemBlue.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 1_600, height: 1_200))
+        }
+        ArtworkURLProtocol.configure(data: data)
+        let store = ArtworkStore(session: makeSession())
+        let url = URL(string: "https://artwork.test/large.png")!
+
+        let snapshot = await store.artwork(for: url)
+        let first = try XCTUnwrap(snapshot.image?.cgImage)
+        XCTAssertEqual(first.width, 512)
+        XCTAssertEqual(first.height, 384)
+        let second = await store.artwork(for: url)
+        XCTAssertFalse(second.isFallback)
+        XCTAssertEqual(ArtworkURLProtocol.requestCount, 1)
+    }
+
     private func makeSession() -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [ArtworkURLProtocol.self]

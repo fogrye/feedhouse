@@ -83,11 +83,12 @@ final class AppShellUITests: PodKnotUITestCase {
 
     @MainActor
     func testLibraryBadgeCountsOnlyEpisodesNewerThanPlayback() {
+        app.launchArguments.append("--podknot-home-releases")
         launch(scenario: "populated")
         tab("Library").tap()
         let podcast = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
         XCTAssertTrue(podcast.waitForExistence(timeout: 5))
-        XCTAssertEqual(podcast.value as? String, "3 new")
+        XCTAssertEqual(podcast.value as? String, "2 new")
         attachScreenshot(named: "Library recent unplayed badge")
 
         launch(scenario: "playerPaused")
@@ -96,13 +97,13 @@ final class AppShellUITests: PodKnotUITestCase {
         XCTAssertTrue(datedPodcast.waitForExistence(timeout: 5))
         XCTAssertTrue((datedPodcast.value as? String ?? "").isEmpty)
 
-        launch(scenario: "populated", environment: ["PODKNOT_BADGE_EPISODES": "99"])
+        launch(scenario: "populated", environment: ["PODKNOT_BADGE_EPISODES": "100"])
         tab("Library").tap()
         let ninetyNine = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
         XCTAssertTrue(ninetyNine.waitForExistence(timeout: 5))
         XCTAssertEqual(ninetyNine.value as? String, "99 new")
 
-        launch(scenario: "populated", environment: ["PODKNOT_BADGE_EPISODES": "100"])
+        launch(scenario: "populated", environment: ["PODKNOT_BADGE_EPISODES": "101"])
         tab("Library").tap()
         let hundred = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
         XCTAssertTrue(hundred.waitForExistence(timeout: 5))
@@ -111,14 +112,14 @@ final class AppShellUITests: PodKnotUITestCase {
 
     @MainActor
     func testLongLibraryTitleFadesBesideNewBadge() {
-        app.launchArguments.append("--podknot-detail-long-titles")
+        app.launchArguments += ["--podknot-detail-long-titles", "--podknot-home-releases"]
         launch(scenario: "populated")
         tab("Library").tap()
 
         let title = "Field Atlas: Stories of Nature, Science, and the Places We Call Home"
         let podcast = app.descendants(matching: .any)["\(title), PodKnot"]
         XCTAssertTrue(podcast.waitForExistence(timeout: 5))
-        XCTAssertEqual(podcast.value as? String, "3 new")
+        XCTAssertEqual(podcast.value as? String, "2 new")
         attachScreenshot(named: "Long library title beside badge")
     }
 
