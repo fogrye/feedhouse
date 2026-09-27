@@ -67,8 +67,8 @@ struct EpisodeRowPresentation {
         let position = player.clock.identity?.episodeID == episode.id
             ? player.clock.position
             : episode.progress
-        if ProgressRules.isComplete(position: episode.progress, duration: episode.duration)
-            || ProgressRules.isComplete(position: position, duration: episode.duration) {
+        if episode.isPlayed
+            || (isCurrent && ProgressRules.isComplete(position: position, duration: episode.duration)) {
             return (.played, dateAndDuration(episode, duration))
         }
         if isCurrent {
@@ -130,7 +130,7 @@ struct EpisodeRowPresentation {
         _ episode: StoredEpisode,
         _ duration: TimeInterval?
     ) -> Resolution {
-        if ProgressRules.isComplete(position: episode.progress, duration: episode.duration) {
+        if episode.isPlayed {
             return (.played, dateAndDuration(episode, duration))
         }
         if episode.progress > 0 {

@@ -50,7 +50,7 @@ final class QueueSequenceTests: XCTestCase {
         case 4: return .remove(item)
         case 5: return .move(generator.draw(7) - 1, generator.draw(7) - 1)
         case 6: return .clear
-        default: return .complete(item, [0, 94, 95, 100][generator.draw(4)])
+        default: return .complete(item)
         }
     }
 
@@ -63,8 +63,7 @@ final class QueueSequenceTests: XCTestCase {
         case let .remove(item): QueueRules.remove(item, from: state)
         case let .move(source, destination): QueueRules.move(from: source, to: destination, in: state)
         case .clear: QueueRules.clear(in: state)
-        case let .complete(item, position):
-            QueueRules.complete(item, position: Double(position), duration: 100, in: state)
+        case let .complete(item): QueueRules.complete(item, in: state)
         }
     }
 }
@@ -86,7 +85,7 @@ private enum Action: CustomStringConvertible {
     case remove(Int)
     case move(Int, Int)
     case clear
-    case complete(Int, Int)
+    case complete(Int)
 
     var description: String {
         switch self {
@@ -97,7 +96,7 @@ private enum Action: CustomStringConvertible {
         case let .remove(item): "remove(\(item))"
         case let .move(source, destination): "move(\(source),\(destination))"
         case .clear: "clear"
-        case let .complete(item, position): "complete(\(item),\(position))"
+        case let .complete(item): "complete(\(item))"
         }
     }
 }
@@ -137,8 +136,8 @@ private struct ReferenceQueue {
             }
         case .clear:
             upcoming.removeAll()
-        case let .complete(item, position):
-            if current == item && position >= 95 {
+        case let .complete(item):
+            if current == item {
                 current = upcoming.isEmpty ? nil : upcoming.removeFirst()
             }
         }

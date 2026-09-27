@@ -1,6 +1,6 @@
 import XCTest
 
-final class SettingsUITests: PodKnotUITestCase {
+final class SettingsUITests: PodKnotUITestCase, @unchecked Sendable {
     @MainActor
     func testExportSubscriptionsOpensFileShareSheet() {
         launch(scenario: "populated")
@@ -61,7 +61,7 @@ final class SettingsUITests: PodKnotUITestCase {
 
         let gPodder = app.buttons["settings.sync.gpodder"]
         XCTAssertTrue(gPodder.exists)
-        XCTAssertTrue(app.staticTexts["Not connected"].exists)
+        XCTAssertTrue(app.staticTexts["Not configured"].exists)
         gPodder.tap()
 
         let serverURL = app.textFields["sync.serverURL"]
@@ -95,126 +95,47 @@ final class SettingsUITests: PodKnotUITestCase {
         XCTAssertTrue(app.staticTexts["podcasts.example.net"].exists)
 
         app.buttons["settings.sync.gpodder"].tap()
-        XCTAssertTrue(app.descendants(matching: .any)["sync.connected"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["sync.configured"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.descendants(matching: .any)["sync.connecting"].exists)
         XCTAssertFalse(app.descendants(matching: .any)["sync.syncing"].exists)
-        XCTAssertFalse(app.descendants(matching: .any)["sync.failed"].exists)
         XCTAssertTrue(app.staticTexts["podcasts.example.net"].exists)
-        XCTAssertTrue(app.staticTexts["Connected as yurii"].exists)
-        XCTAssertTrue(app.staticTexts["Connected"].exists)
+        XCTAssertTrue(app.staticTexts["Configured as yurii"].exists)
         XCTAssertTrue(app.staticTexts.matching(
-            NSPredicate(format: "label BEGINSWITH %@", "Last successful sync:")
+            NSPredicate(format: "label BEGINSWITH %@", "Last successful exchange of both domains:")
         ).firstMatch.exists)
         XCTAssertTrue(app.buttons["sync.now"].exists)
+        XCTAssertTrue(app.buttons["sync.repair"].exists)
+        XCTAssertTrue(app.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS %@", "automatic repairs wait for external power")
+        ).firstMatch.exists)
         XCTAssertTrue(app.buttons["sync.disconnect"].exists)
         XCTAssertTrue(app.staticTexts["Subscriptions"].exists)
-        XCTAssertTrue(app.staticTexts["Playback progress and episode state"].exists)
+        XCTAssertTrue(app.staticTexts["Listening"].exists)
         XCTAssertTrue(app.staticTexts["Downloads remain on this iPhone."].exists)
     }
 
     @MainActor
-    func testStartupSyncDoesNotBlockNavigationWhileServerWaits() throws {
-        let server = try GPodderTestServer()
-        server.pauseNextSubscriptionResponse()
-        defer {
-            server.resumeSubscriptionResponse()
-            server.stop()
-        }
-        launch(
-            scenario: "populated",
-            environment: ["PODKNOT_GPO_SERVER_URL": server.url.absoluteString]
-        )
-        let request = try XCTUnwrap(server.waitForRequest(timeout: 10))
-        XCTAssertEqual(request.path, "/index.php/apps/gpoddersync/subscriptions")
-
-        tab("Settings").tap()
-
-        XCTAssertTrue(app.descendants(matching: .any)["settings.root"].waitForExistence(timeout: 2))
-    }
-
-    @MainActor
-    func testSettingsRecoversFromRestoredSubscriptionFailureWithoutAlert() throws {
+    func testConfiguredAccountIsVisibleWhenServerFailsWithoutStartupProbe() throws {
         let server = try GPodderTestServer(persistentSubscriptionFailure: 500)
-        defer {
-            server.resumeSubscriptionResponse()
-            server.stop()
-        }
+        defer { server.stop() }
+        app.launchArguments.append("--podknot-gpodder-connected")
         launch(
             scenario: "populated",
             environment: ["PODKNOT_GPO_SERVER_URL": server.url.absoluteString]
         )
-
-        let failedProbe = try XCTUnwrap(server.waitForRequest(timeout: 10))
-        XCTAssertEqual(failedProbe.method, "GET")
-        XCTAssertEqual(failedProbe.path, "/index.php/apps/gpoddersync/subscriptions")
-        XCTAssertEqual(failedProbe.query, "since=0")
-        XCTAssertEqual(failedProbe.headers["authorization"], server.basicAuthorization)
-
         openSettings()
         let gPodder = app.buttons["settings.sync.gpodder"]
         XCTAssertTrue(gPodder.waitForExistence(timeout: 5))
         gPodder.tap()
+        XCTAssertTrue(app.buttons["sync.repair"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["sync.configured"].exists)
+        XCTAssertFalse(app.alerts["gPodder Sync"].exists)
+        XCTAssertTrue(server.orderedRequests.isEmpty, "Restoring a configured account must not probe the server")
 
-        assertRestoredFailurePersistsAfterReopening(gPodder)
-
-        let syncNow = app.buttons["sync.now"]
-        XCTAssertTrue(syncNow.waitForExistence(timeout: 5))
-        server.pauseNextSubscriptionResponse()
-        let failedRequests = server.orderedRequests
-        XCTAssertTrue(failedRequests.contains {
-            $0.method == "GET" &&
-                $0.path == failedProbe.path &&
-                $0.query == failedProbe.query &&
-                $0.headers["authorization"] == server.basicAuthorization
-        })
-        server.clearPersistentSubscriptionFailure()
-        syncNow.tap()
-        XCTAssertTrue(app.descendants(matching: .any)["sync.syncing"].waitForExistence(timeout: 5))
-        server.resumeSubscriptionResponse()
-
-        XCTAssertTrue(app.descendants(matching: .any)["sync.connected"].waitForExistence(timeout: 10))
-        let retryRequests = server.orderedRequests.dropFirst(failedRequests.count)
-        let retrySubscriptionIndex = try XCTUnwrap(retryRequests.firstIndex {
-            $0.method == "GET" &&
-                $0.path == failedProbe.path &&
-                $0.query == failedProbe.query &&
-                $0.headers["authorization"] == server.basicAuthorization
-        })
-        let episodePullIndex = try XCTUnwrap(retryRequests.firstIndex {
-            $0.method == "GET" &&
-                $0.path == "/index.php/apps/gpoddersync/episode_action" &&
-                $0.query == "since=0" &&
-                $0.headers["authorization"] == server.basicAuthorization
-        })
-        XCTAssertLessThan(retrySubscriptionIndex, episodePullIndex)
-        XCTAssertTrue(server.orderedRequests.allSatisfy { $0.headers["authorization"] == server.basicAuthorization })
-        attachScreenshot(named: "gPodder sync recovered")
-    }
-
-    @MainActor
-    private func assertRestoredFailurePersistsAfterReopening(_ gPodder: XCUIElement) {
-        XCTAssertTrue(app.descendants(matching: .any)["sync.failed"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.alerts["gPodder Sync"].waitForExistence(timeout: 1))
-        XCTAssertFalse(app.descendants(matching: .any)["sync.connected"].exists)
-
-        let gPodderServer = app.navigationBars["gPodder Server"]
-        let back = gPodderServer.buttons["BackButton"].exists
-            ? gPodderServer.buttons["BackButton"]
-            : gPodderServer.buttons.firstMatch
-        back.tap()
-        XCTAssertTrue(app.descendants(matching: .any)["settings.root"].waitForExistence(timeout: 5))
-        gPodder.tap()
-        XCTAssertTrue(app.descendants(matching: .any)["sync.failed"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.alerts["gPodder Sync"].waitForExistence(timeout: 1))
-        attachScreenshot(named: "gPodder sync failed inline")
-    }
-
-    @MainActor
-    private func attachScreenshot(named name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        app.buttons["sync.repair"].tap()
+        XCTAssertNotNil(server.waitForRequest(timeout: 10))
+        XCTAssertTrue(app.buttons["sync.disconnect"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["sync.configured.offline"].waitForExistence(timeout: 10))
     }
 
     @MainActor

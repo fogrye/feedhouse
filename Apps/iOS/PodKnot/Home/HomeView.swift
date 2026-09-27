@@ -24,8 +24,8 @@ struct HomeView: View {
     private var continueListening: [StoredEpisode] {
         followedEpisodes
             .filter {
-                ($0.id == libraryStore.snapshot.current || $0.progress > 0)
-                    && !ProgressRules.isComplete(position: $0.progress, duration: $0.duration)
+                ($0.id == libraryStore.snapshot.current || $0.isListened)
+                    && !$0.isPlayed
             }
             .sorted {
                 ($0.lastListenedAt ?? .distantPast, $0.publicationDate ?? .distantPast, $0.id.guid)

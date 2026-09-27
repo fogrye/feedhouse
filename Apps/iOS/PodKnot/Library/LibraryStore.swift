@@ -10,6 +10,8 @@ final class LibraryStore {
     private(set) var snapshot: LibrarySnapshot
     private(set) var libraryList: LibraryListProjection
     @ObservationIgnored var onSyncNeeded: (@MainActor (GPodderSyncDomain, GPodderSyncUrgency) -> Void)?
+    @ObservationIgnored var onListeningStateChanged: (@MainActor (EpisodeListeningChange) -> Void)?
+    @ObservationIgnored var onNotificationsSuppressed: (@MainActor (FeedID) -> Void)?
 
     private init(database: LibraryDatabase, snapshot: LibrarySnapshot, libraryList: LibraryListProjection) {
         self.database = database
@@ -44,6 +46,7 @@ final class LibraryStore {
             if let snapshot = result.snapshot { self.snapshot = snapshot }
             if let libraryList = result.libraryList { self.libraryList = libraryList }
             for request in result.syncRequests { onSyncNeeded?(request.domain, request.urgency) }
+            for change in result.listeningChanges { onListeningStateChanged?(change) }
             return result.value
         }
         submissionTail = Task { _ = await task.result }
@@ -84,201 +87,123 @@ final class LibraryStore {
         try await submit { try $0.syncAccount() }.value
     }
 
-    @discardableResult
-    func configureSyncAccount(
-        serverURL: URL,
-        username: String,
-        deviceID: String,
-        generation: UUID = UUID()
-    ) async throws -> SyncAccountSnapshot {
-        try await submit {
-            try $0.configureSyncAccount(
-                serverURL: serverURL, username: username, deviceID: deviceID, generation: generation
-            )
-        }.value
-    }
-
     func removeSyncAccount() async throws {
         try await submit { try $0.removeSyncAccount() }.value
     }
 
-    func podcastActionCursors() async throws -> [PodcastActionCursorSnapshot] {
-        try await submit { try $0.podcastActionCursors() }.value
+    func syncDomainStatuses() async throws -> [SyncDomainStatus] {
+        try await submit { try $0.syncDomainStatuses() }.value
     }
 
-    func syncMarkers() async throws -> [GPodderSyncMarkerSnapshot] {
-        try await submit { try $0.syncMarkers() }.value
+    func syncBatches(expectedGeneration: UUID) async throws -> [SyncCapturedBatch] {
+        try await submit { try $0.syncBatches(expectedGeneration: expectedGeneration) }.value
     }
 
-    func acknowledgeSyncMarkers(
-        _ sent: [GPodderSyncMarkerSnapshot],
-        expectedGeneration: UUID,
-        validating validate: @escaping @MainActor () throws -> Void
-    ) async throws {
-        try await submit(validating: validate) {
-            try $0.acknowledgeSyncMarkers(sent, expectedGeneration: expectedGeneration)
+    func captureSyncBatch(
+        domain: GPodderSyncDomain, limit: Int, expectedGeneration: UUID
+    ) async throws -> SyncCapturedBatch? {
+        try await submit {
+            try $0.captureSyncBatch(domain: domain, limit: limit, expectedGeneration: expectedGeneration)
         }.value
+    }
+
+    func reconcileSyncBatch(batchID: UUID, expectedGeneration: UUID) async throws -> SyncCapturedBatch? {
+        try await submit { try $0.reconcileSyncBatch(batchID: batchID, expectedGeneration: expectedGeneration) }.value
+    }
+
+    func markSyncBatchUncertain(batchID: UUID, expectedGeneration: UUID) async throws {
+        try await submit { try $0.markSyncBatchUncertain(
+            batchID: batchID, expectedGeneration: expectedGeneration
+        ) }.value
+    }
+
+    func releaseSyncBatch(batchID: UUID, expectedGeneration: UUID) async throws {
+        try await submit { try $0.releaseSyncBatch(
+            batchID: batchID, expectedGeneration: expectedGeneration
+        ) }.value
+    }
+
+    func acknowledgeSyncBatch(
+        batchID: UUID, rewrites: [String: String], expectedGeneration: UUID
+    ) async throws {
+        try await submit { try $0.acknowledgeSyncBatch(
+            batchID: batchID, rewrites: rewrites, expectedGeneration: expectedGeneration
+        ) }.value
     }
 
     func follow(_ podcast: Podcast) async throws -> FollowOutcome {
         try await submit { try $0.follow(podcast) }.value
     }
 
-    func applyRemoteFollow(_ podcast: Podcast) async throws -> FollowOutcome {
-        try await submit { try $0.applyRemoteFollow(podcast) }.value
-    }
-
-    func refreshFollowedPodcasts(fetch: (URL) async throws -> Podcast?) async {
-        for storedPodcast in snapshot.podcasts {
-            guard !Task.isCancelled else { return }
-            do {
-                if let podcast = try await fetch(storedPodcast.requestedURL) {
-                    let feedID = storedPodcast.feedID
-                    try await submit {
-                        try $0.applyRemoteFollowIfSubscribed(podcast, feedID: feedID)
-                    }.value
-                }
-            } catch is CancellationError {
-                return
-            } catch {
-                continue
-            }
-        }
-    }
 
     func unfollow(feedID: FeedID) async throws {
         try await submit { try $0.unfollow(feedID: feedID) }.value
+        onNotificationsSuppressed?(feedID)
     }
 
     func commitRemoteSubscriptions(
-        additions: [URL],
-        removals: [URL],
-        cursor: Int,
-        pulledAt: Date,
-        replaceAll: Bool = false,
-        preservingUnchangedMarkers: Bool = false,
-        explicitlyChangedURLs: [String] = [],
-        removing settledMarkers: [GPodderSyncMarkerSnapshot] = [],
-        expectedGeneration: UUID,
-        validating validate: @escaping @MainActor () throws -> Void
+        additions: [URL], removals: [URL], cursor: Int?,
+        pulledAt: Date, isFullPull: Bool = false, expectedGeneration: UUID
     ) async throws -> [FeedID] {
-        try await submit(validating: validate) {
-            try $0.commitRemoteSubscriptions(
-                additions: additions, removals: removals, cursor: cursor, pulledAt: pulledAt,
-                replaceAll: replaceAll, preservingUnchangedMarkers: preservingUnchangedMarkers,
-                explicitlyChangedURLs: explicitlyChangedURLs, removing: settledMarkers,
-                expectedGeneration: expectedGeneration
-            )
-        }.value
-    }
-
-    func hydrationCandidates(now: Date, feedIDs: Set<FeedID>? = nil) async throws -> [PodcastHydrationSnapshot] {
-        try await submit { try $0.hydrationCandidates(now: now, feedIDs: feedIDs) }.value
-    }
-
-    func commitHydratedPodcast(
-        _ podcast: Podcast,
-        feedID: FeedID,
-        metadata: FeedResponseMetadata,
-        expectedGeneration: UUID? = nil,
-        validating validate: (@MainActor () throws -> Void)? = nil
-    ) async throws {
-        try await submit(validating: validate) {
-            try $0.commitHydratedPodcast(
-                podcast, feedID: feedID, metadata: metadata, expectedGeneration: expectedGeneration
-            )
-        }.value
-    }
-
-    func commitFeedNotModified(
-        feedID: FeedID,
-        metadata: FeedResponseMetadata,
-        expectedGeneration: UUID? = nil,
-        validating validate: (@MainActor () throws -> Void)? = nil
-    ) async throws {
-        try await submit(validating: validate) {
-            try $0.commitFeedNotModified(
-                feedID: feedID, metadata: metadata, expectedGeneration: expectedGeneration
-            )
-        }.value
-    }
-
-    func commitFeedRetryAfter(
-        feedID: FeedID,
-        retryAfter: Date,
-        expectedGeneration: UUID? = nil,
-        validating validate: (@MainActor () throws -> Void)? = nil
-    ) async throws {
-        try await submit(validating: validate) {
-            try $0.commitFeedRetryAfter(
-                feedID: feedID, retryAfter: retryAfter, expectedGeneration: expectedGeneration
-            )
-        }.value
+        try await submit { try $0.commitRemoteSubscriptions(
+            additions: additions, removals: removals, cursor: cursor,
+            pulledAt: pulledAt, isFullPull: isFullPull, expectedGeneration: expectedGeneration
+        ) }.value
     }
 
     func commitRemoteEpisodeActions(
-        _ actions: [GPodderEpisodeAction],
-        cursor: Int,
-        pulledAt: Date,
-        isFullPull: Bool,
-        activeEpisodeID: EpisodeID?,
-        removing settledMarkers: [GPodderSyncMarkerSnapshot] = [],
-        backfillFeedIDs: Set<FeedID> = [],
-        expectedGeneration: UUID,
-        validating validate: @escaping @MainActor () throws -> Void
+        _ actions: [GPodderEpisodeAction], cursor: Int?,
+        responseServerTime: Date? = nil, pulledAt: Date, isFullPull: Bool,
+        activeEpisodeID: EpisodeID?, expectedGeneration: UUID
     ) async throws {
-        try await submit(validating: validate) {
-            try $0.commitRemoteEpisodeActions(
-                actions, cursor: cursor, pulledAt: pulledAt, isFullPull: isFullPull,
-                activeEpisodeID: activeEpisodeID, removing: settledMarkers,
-                backfillFeedIDs: backfillFeedIDs, expectedGeneration: expectedGeneration
-            )
-        }.value
-    }
-
-    func commitRemotePodcastActions(
-        _ actions: [GPodderEpisodeAction],
-        feedID: FeedID,
-        cursor: Int,
-        pulledAt: Date,
-        activeEpisodeID: EpisodeID?,
-        expectedGeneration: UUID,
-        validating validate: @escaping @MainActor () throws -> Void
-    ) async throws {
-        try await submit(validating: validate) {
-            try $0.commitRemotePodcastActions(
-                actions, feedID: feedID, cursor: cursor, pulledAt: pulledAt,
-                activeEpisodeID: activeEpisodeID, expectedGeneration: expectedGeneration
-            )
-        }.value
-    }
-
-    func markSyncSuccessful(
-        at date: Date = .now,
-        expectedGeneration: UUID,
-        validating validate: @escaping @MainActor () throws -> Void
-    ) async throws {
-        try await submit(validating: validate) {
-            try $0.markSyncSuccessful(at: date, expectedGeneration: expectedGeneration)
-        }.value
+        try await submit { try $0.commitRemoteEpisodeActions(
+            actions, cursor: cursor, responseServerTime: responseServerTime, pulledAt: pulledAt,
+            isFullPull: isFullPull, activeEpisodeID: activeEpisodeID, expectedGeneration: expectedGeneration
+        ) }.value
     }
 
     func commitSyncBaseline(
-        configuration: GPodderConfiguration,
-        generation: UUID,
-        subscriptions: GPodderSubscriptionPullResult,
-        actions: GPodderEpisodeActionPullResult,
-        strategy: GPodderConnectionStrategy,
-        activeEpisodeID: EpisodeID?,
-        at date: Date,
-        validating validate: @escaping @MainActor () throws -> Void
+        configuration: GPodderConfiguration, generation: UUID,
+        credentialKey: String, serverKindRaw: String, actionCursorSupported: Bool?,
+        subscriptions: GPodderSubscriptionPullResult, actions: GPodderEpisodeActionPullResult,
+        activeEpisodeID: EpisodeID?, at date: Date
     ) async throws -> SyncAccountSnapshot {
-        try await submit(validating: validate) {
-            try $0.commitSyncBaseline(
-                configuration: configuration, generation: generation, subscriptions: subscriptions,
-                actions: actions, strategy: strategy, activeEpisodeID: activeEpisodeID, at: date
-            )
-        }.value
+        try await submit { try $0.commitSyncBaseline(
+            configuration: configuration, generation: generation, credentialKey: credentialKey,
+            serverKindRaw: serverKindRaw, actionCursorSupported: actionCursorSupported,
+            subscriptions: subscriptions, actions: actions, activeEpisodeID: activeEpisodeID, at: date
+        ) }.value
+    }
+
+    func setCredentialKey(_ pointer: String, expectedGeneration: UUID) async throws {
+        try await submit { try $0.setCredentialKey(pointer, expectedGeneration: expectedGeneration) }.value
+    }
+
+    func updateSyncAccountCapabilities(
+        serverKindRaw: String, actionCursorSupported: Bool?, expectedGeneration: UUID
+    ) async throws {
+        try await submit { try $0.updateSyncAccountCapabilities(
+            serverKindRaw: serverKindRaw, actionCursorSupported: actionCursorSupported,
+            expectedGeneration: expectedGeneration
+        ) }.value
+    }
+
+    func recordSyncDomainResult(
+        domain: GPodderSyncDomain, at date: Date, errorCode: String?,
+        errorMessage: String?, retryAt: Date?, expectedGeneration: UUID
+    ) async throws {
+        try await submit { try $0.recordSyncDomainResult(
+            domain: domain, at: date, errorCode: errorCode, errorMessage: errorMessage,
+            retryAt: retryAt, expectedGeneration: expectedGeneration
+        ) }.value
+    }
+
+    func advanceExchangeDomain(expectedGeneration: UUID) async throws {
+        try await submit { try $0.advanceExchangeDomain(expectedGeneration: expectedGeneration) }.value
+    }
+
+    func finishFullRepair(at date: Date, expectedGeneration: UUID) async throws {
+        try await submit { try $0.finishFullRepair(at: date, expectedGeneration: expectedGeneration) }.value
     }
 
     func importLegacySyncState(from stateStore: GPodderStateStore) async throws {
@@ -291,25 +216,28 @@ final class LibraryStore {
         try await submit { try $0.setQueue(episodeIDs) }.value
     }
 
-    func setPlayback(current episodeID: EpisodeID?, position: TimeInterval) async throws {
-        try await submit { try $0.setPlayback(current: episodeID, position: position) }.value
+    @discardableResult
+    func enqueuePlaybackMetadata(_ metadata: PlaybackSessionMetadata) -> Task<Void, Error> {
+        submit { try $0.savePlaybackMetadata(metadata) }
+    }
+
+    func selectPlaybackEpisode(_ episodeID: EpisodeID?) async throws -> PlaybackSelection? {
+        try await submit { try $0.selectPlaybackEpisode(episodeID) }.value
     }
 
     @discardableResult
-    func enqueuePlaybackState(
-        current episodeID: EpisodeID?,
-        position: TimeInterval,
-        queue episodeIDs: [EpisodeID],
-        rate: Double,
-        sleepDeadline: Date?,
-        sleepEndEpisode: EpisodeID?
+    func enqueuePlaybackCheckpoint(
+        _ checkpoint: PlaybackCheckpoint, metadata: PlaybackSessionMetadata
     ) -> Task<Void, Error> {
-        submit {
-            try $0.setPlaybackState(
-                current: episodeID, position: position, queue: episodeIDs, rate: rate,
-                sleepDeadline: sleepDeadline, sleepEndEpisode: sleepEndEpisode
-            )
-        }
+        submit { try $0.savePlaybackCheckpoint(checkpoint, metadata: metadata) }
+    }
+
+    func beginListeningPass(_ episodeID: EpisodeID, at date: Date) async throws -> ListeningState {
+        try await submit { try $0.beginListeningPass(episodeID, at: date) }.value
+    }
+
+    func recordMediaDuration(_ duration: TimeInterval, for episodeID: EpisodeID) async throws {
+        try await submit { try $0.recordMediaDuration(duration, for: episodeID) }.value
     }
 
     func recordDownload(episodeID: EpisodeID, relativePath: String, byteCount: Int64) async throws {
@@ -328,5 +256,50 @@ final class LibraryStore {
 
     func setPlayed(_ episodeID: EpisodeID, isPlayed: Bool) async throws {
         try await submit { try $0.setPlayed(episodeID, isPlayed: isPlayed) }.value
+    }
+    func feedRefreshCandidates(
+        now: Date, feedIDs: Set<FeedID>? = nil, force: Bool = false
+    ) async throws -> [FeedRefreshCandidate] {
+        try await submit { try $0.feedRefreshCandidates(
+            now: now, feedIDs: feedIDs, force: force
+        ) }.value
+    }
+
+    func nextFeedRefreshDate(now: Date) async throws -> Date? {
+        try await submit { try $0.nextFeedRefreshDate(now: now) }.value
+    }
+
+    func beginFeedAttempt(feedID: FeedID, at date: Date) async throws -> Bool {
+        try await submit { try $0.beginFeedAttempt(feedID: feedID, at: date) }.value
+    }
+
+    func commitFeedRefresh(
+        feedID: FeedID, outcome: FeedRefreshCommitOutcome,
+        at date: Date, alertsAuthorized: Bool
+    ) async throws {
+        try await submit { try $0.commitFeedRefresh(
+            feedID: feedID, outcome: outcome, at: date, alertsAuthorized: alertsAuthorized
+        ) }.value
+    }
+
+    func setNotificationsEnabled(_ enabled: Bool, for feedID: FeedID) async throws {
+        try await submit { try $0.setNotificationsEnabled(enabled, for: feedID) }.value
+        if !enabled { onNotificationsSuppressed?(feedID) }
+    }
+
+    func notificationIdentifiers(for feedID: FeedID) async throws -> [String] {
+        try await submit { try $0.notificationIdentifiers(for: feedID) }.value
+    }
+
+    func pendingNotificationCandidates() async throws -> [EpisodeNotificationCandidate] {
+        try await submit { try $0.pendingNotificationCandidates() }.value
+    }
+
+    func notificationEligibility(id: EpisodeID) async throws -> Bool {
+        try await submit { try $0.notificationEligibility(id: id) }.value
+    }
+
+    func markNotificationSubmitted(id: EpisodeID) async throws -> Bool {
+        try await submit { try $0.markNotificationSubmitted(id: id) }.value
     }
 }

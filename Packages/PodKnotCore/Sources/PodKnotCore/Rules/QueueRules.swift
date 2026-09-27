@@ -79,11 +79,9 @@ public enum QueueRules {
 
     public static func complete<Item: Hashable & Sendable>(
         _ item: Item,
-        position: TimeInterval,
-        duration: TimeInterval?,
         in state: QueueState<Item>
     ) -> QueueState<Item> {
-        guard state.current == item, ProgressRules.isComplete(position: position, duration: duration) else {
+        guard state.current == item else {
             return state
         }
         guard let next = state.upcoming.first else {

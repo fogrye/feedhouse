@@ -91,13 +91,17 @@ private func decodeLegacyRecords<Record: Decodable>(
 
 enum GPodderStateStoreError: Error, Equatable {
     case keychain(OSStatus)
-    case credentialRollbackFailed
+    case invalidCredentialIdentity
+    case missingCredential
+    case conflictingCredential
+    case malformedCredential
 }
 
 protocol GPodderSecretStoring: Sendable {
     func value(for key: String) throws -> String?
     func set(_ value: String, for key: String) throws
     func removeValue(for key: String) throws
+    func keys(withPrefix prefix: String) throws -> [String]
 }
 
 final class GPodderKeychain: GPodderSecretStoring, @unchecked Sendable {
@@ -118,7 +122,10 @@ final class GPodderKeychain: GPodderSecretStoring, @unchecked Sendable {
         guard status == errSecSuccess, let data = result as? Data else {
             throw GPodderStateStoreError.keychain(status)
         }
-        return String(data: data, encoding: .utf8)
+        guard let value = String(data: data, encoding: .utf8) else {
+            throw GPodderStateStoreError.malformedCredential
+        }
+        return value
     }
 
     func set(_ value: String, for key: String) throws {
@@ -148,6 +155,23 @@ final class GPodderKeychain: GPodderSecretStoring, @unchecked Sendable {
         }
     }
 
+    func keys(withPrefix prefix: String) throws -> [String] {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll
+        ]
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status != errSecItemNotFound else { return [] }
+        guard status == errSecSuccess, let items = result as? [[String: Any]] else {
+            throw GPodderStateStoreError.keychain(status)
+        }
+        return items.compactMap { $0[kSecAttrAccount as String] as? String }
+            .filter { $0.hasPrefix(prefix) }
+    }
+
     private func itemQuery(for key: String) -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
@@ -175,7 +199,7 @@ actor GPodderStateStore {
     private let secrets: any GPodderSecretStoring
     private let directory: URL
     private let decoder: JSONDecoder
-    private var credentialRevision = UUID()
+    private static let credentialPrefix = "account."
 
 
     init(
@@ -205,6 +229,7 @@ actor GPodderStateStore {
         defaults.set(deviceID, forKey: Key.deviceID)
         return deviceID
     }
+    /// Legacy global values are read only while importing an existing account.
     func credentials() throws -> GPodderCredentials {
         GPodderCredentials(
             password: try secrets.value(for: Key.password),
@@ -212,46 +237,145 @@ actor GPodderStateStore {
         )
     }
 
-    @discardableResult
-    func saveCredentials(password: String?, appToken: String?) throws -> UUID {
-        let previousPassword = try secrets.value(for: Key.password)
-        let previousAppToken = try secrets.value(for: Key.appToken)
-        do {
-            try setSecret(password, for: Key.password)
-            try setSecret(appToken, for: Key.appToken)
-        } catch {
-            let caughtError = error
-            var rollbackFailed = false
-            do {
-                try setSecret(previousPassword, for: Key.password)
-            } catch {
-                rollbackFailed = true
-            }
-            do {
-                try setSecret(previousAppToken, for: Key.appToken)
-            } catch {
-                rollbackFailed = true
-            }
-            if rollbackFailed {
-                credentialRevision = UUID()
-                throw GPodderStateStoreError.credentialRollbackFailed
-            }
-            throw caughtError
+    func stageCredential(
+        generation: UUID,
+        configuration: GPodderConfiguration,
+        secret: String
+    ) throws -> String {
+        guard let serverURL = Self.normalizedCredentialURL(configuration.serverURL),
+              serverURL == configuration.serverURL,
+              !configuration.username.isEmpty,
+              !secret.isEmpty else {
+            throw GPodderStateStoreError.invalidCredentialIdentity
         }
-        credentialRevision = UUID()
-        return credentialRevision
+        let key = Self.credentialKey(for: generation)
+        let envelope = CredentialEnvelope(
+            generation: generation,
+            serverURL: serverURL.absoluteString,
+            username: configuration.username,
+            secret: secret
+        )
+        if let existing = try secrets.value(for: key) {
+            guard try decodeCredential(existing) == envelope else {
+                throw GPodderStateStoreError.conflictingCredential
+            }
+            return key
+        }
+        let data = try JSONEncoder().encode(envelope)
+        guard let encoded = String(data: data, encoding: .utf8) else {
+            throw GPodderStateStoreError.malformedCredential
+        }
+        try secrets.set(encoded, for: key)
+        return key
     }
 
-    func restoreCredentials(_ credentials: GPodderCredentials, ifRevision revision: UUID) throws {
-        guard credentialRevision == revision else { return }
-        try saveCredentials(password: credentials.password, appToken: credentials.appToken)
-    }
-    func hasCredentialRevision(_ revision: UUID) -> Bool {
-        credentialRevision == revision
+    func credential(for account: SyncAccountSnapshot) throws -> String? {
+        guard let key = account.credentialKey else { return nil }
+        guard key == Self.credentialKey(for: account.generation),
+              let serverURL = Self.normalizedCredentialURL(account.serverURL),
+              serverURL == account.serverURL else {
+            throw GPodderStateStoreError.invalidCredentialIdentity
+        }
+        guard let raw = try secrets.value(for: key) else {
+            throw GPodderStateStoreError.missingCredential
+        }
+        let envelope = try decodeCredential(raw)
+        guard envelope.generation == account.generation,
+              envelope.serverURL == serverURL.absoluteString,
+              envelope.username == account.username else {
+            throw GPodderStateStoreError.invalidCredentialIdentity
+        }
+        return envelope.secret
     }
 
-    func removeCredentials() throws {
-        try saveCredentials(password: nil, appToken: nil)
+    func removeCredential(for key: String) throws {
+        guard key.hasPrefix(Self.credentialPrefix), key.hasSuffix(".secret") else {
+            throw GPodderStateStoreError.invalidCredentialIdentity
+        }
+        try secrets.removeValue(for: key)
+    }
+
+    /// Call only after the committed account has been read and no candidate is being staged.
+    func cleanupCredentials(keeping key: String?) throws {
+        for orphan in try secrets.keys(withPrefix: Self.credentialPrefix) where orphan != key {
+            try secrets.removeValue(for: orphan)
+        }
+    }
+
+    /// Copies the selected legacy secret; the caller must durably commit the returned pointer.
+    /// Repeated calls after a crash reuse an identical staged record.
+    func migrateLegacyCredential(for account: SyncAccountSnapshot) throws -> String? {
+        if let key = account.credentialKey {
+            _ = try credential(for: account)
+            return key
+        }
+        let key = Self.credentialKey(for: account.generation)
+        if let raw = try secrets.value(for: key) {
+            let envelope = try decodeCredential(raw)
+            guard envelope.generation == account.generation,
+                  envelope.serverURL == account.serverURL.absoluteString,
+                  envelope.username == account.username else {
+                throw GPodderStateStoreError.invalidCredentialIdentity
+            }
+            return key
+        }
+        let legacy = try credentials()
+        guard let secret = legacy.appToken ?? legacy.password, !secret.isEmpty else { return nil }
+        return try stageCredential(
+            generation: account.generation,
+            configuration: GPodderConfiguration(
+                serverURL: account.serverURL,
+                username: account.username,
+                deviceID: account.deviceID
+            ),
+            secret: secret
+        )
+    }
+
+    /// After pointer commit only: failure leaves global values for retry, never overwrites the scoped record.
+    func finishCredentialMigration(for account: SyncAccountSnapshot) throws {
+        guard account.credentialKey != nil, try credential(for: account) != nil else {
+            throw GPodderStateStoreError.missingCredential
+        }
+        try secrets.removeValue(for: Key.password)
+        try secrets.removeValue(for: Key.appToken)
+    }
+
+    private struct CredentialEnvelope: Codable, Equatable {
+        let generation: UUID
+        let serverURL: String
+        let username: String
+        let secret: String
+    }
+
+    private static func credentialKey(for generation: UUID) -> String {
+        "\(credentialPrefix)\(generation.uuidString.lowercased()).secret"
+    }
+
+    private static func normalizedCredentialURL(_ url: URL) -> URL? {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.user == nil, components.password == nil,
+              let normalized = FeedURLNormalizer.normalize(url) else { return nil }
+        if normalized.scheme == "https" { return normalized }
+#if DEBUG
+        guard let host = normalized.host?.lowercased(), normalized.scheme == "http" else { return nil }
+        if host == "localhost" || host == "::1" { return normalized }
+        let octets = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard octets.count == 4,
+              octets.allSatisfy({ Int($0).map { (0...255).contains($0) } ?? false }),
+              Int(octets[0]) == 127 else { return nil }
+        return normalized
+#else
+        return nil
+#endif
+    }
+
+    private func decodeCredential(_ raw: String) throws -> CredentialEnvelope {
+        guard let envelope = try? JSONDecoder().decode(CredentialEnvelope.self, from: Data(raw.utf8)),
+              !envelope.secret.isEmpty else {
+            throw GPodderStateStoreError.malformedCredential
+        }
+        return envelope
     }
 
     func legacyImportSnapshot() throws -> GPodderLegacyImportSnapshot? {
@@ -284,9 +408,7 @@ actor GPodderStateStore {
             replayActions: state.remoteInbox?.episodeActions != nil,
             lastSuccessfulSync: state.lastSuccessfulSync,
             subscriptionURLs: subscriptionURLs,
-            episodeActions: GPodderReconciler.latestServerActions(
-                state.pendingEpisodeActions.map(\.action) + stagedActions
-            )
+            episodeActions: state.pendingEpisodeActions.map(\.action) + stagedActions
         )
     }
 
@@ -343,12 +465,5 @@ actor GPodderStateStore {
         }
     }
 
-    private func setSecret(_ value: String?, for key: String) throws {
-        if let value {
-            try secrets.set(value, for: key)
-        } else {
-            try secrets.removeValue(for: key)
-        }
-    }
 }
 // swiftlint:enable file_length

@@ -24,6 +24,15 @@ enum PlaybackDockTab: Hashable, CaseIterable {
         case .settings: "gearshape.fill"
         }
     }
+
+    var accessibilityIdentifier: String {
+        switch self {
+        case .home: "dock.tab.home"
+        case .library: "dock.tab.library"
+        case .upNext: "dock.tab.upNext"
+        case .settings: "dock.tab.settings"
+        }
+    }
 }
 
 enum PlaybackDockScrollDirection: Sendable, Equatable {
@@ -296,6 +305,7 @@ struct PlaybackDock: View {
             }
         )
         .buttonStyle(.plain)
+        .accessibilityIdentifier(tab.accessibilityIdentifier)
         .accessibilityLabel(tab.label)
         .accessibilityValue(selection == tab ? "Selected" : "")
         .accessibilityAddTraits(selection == tab ? .isSelected : [])

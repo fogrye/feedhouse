@@ -1,6 +1,6 @@
 import XCTest
 
-final class QueueUITests: PodKnotUITestCase {
+final class QueueUITests: PodKnotUITestCase, @unchecked Sendable {
     @MainActor
     func testPlayerQueueExpandsInlineAndClosesWithoutDismissingPlayer() {
         launch(scenario: "populated")

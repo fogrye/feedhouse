@@ -15,6 +15,7 @@ struct AppShell: View {
     @Environment(PlayerProxy.self) private var player
     @Environment(ArtworkStore.self) private var artworkStore
     @Environment(LibraryStore.self) private var libraryStore
+    @Environment(EpisodeNotificationService.self) private var notifications
     @AppStorage(AppTheme.storageKey) private var themeRawValue = AppTheme.petrol.rawValue
 
     @State private var selection = PlaybackDockTab.home
@@ -28,15 +29,16 @@ struct AppShell: View {
     @State private var playerPresentation = PlayerMorphPresentationState()
     @State private var isPlaybackDockCompact = false
     var body: some View {
-        let dockHeight = PlaybackDock.contentHeight(
-            isCompact: isPlaybackDockCompact,
+        // Keep the scroll viewport stable while the overlaid dock animates between sizes.
+        let reservedDockHeight = PlaybackDock.contentHeight(
+            isCompact: false,
             hasPlayer: player.prepared != nil
         )
 
         ZStack {
             selectedTabContent
-                .contentMargins(.bottom, dockHeight, for: .scrollContent)
-                .contentMargins(.bottom, dockHeight, for: .scrollIndicators)
+                .contentMargins(.bottom, reservedDockHeight, for: .scrollContent)
+                .contentMargins(.bottom, reservedDockHeight, for: .scrollIndicators)
         }
         .overlay(alignment: .bottom) {
             PlaybackDock(
@@ -76,6 +78,12 @@ struct AppShell: View {
             }
         }
         .tint(theme.primary)
+        .onChange(of: notifications.pendingNavigation) { _, route in
+            if let route { openNotification(route) }
+        }
+        .task {
+            if let route = notifications.pendingNavigation { openNotification(route) }
+        }
     }
 
     private var theme: AppTheme {
@@ -185,5 +193,19 @@ struct AppShell: View {
         playerPresentation.dismiss()
         selection = .home
         homePath.append(PlayerPodcastRoute(feedID: feedID))
+    }
+
+    private func openNotification(_ route: EpisodeNotificationRoute) {
+        notifications.pendingNavigation = nil
+        playerPresentation.dismiss()
+        selection = .home
+        if let episodeID = route.episodeID,
+           libraryStore.snapshot.episodes.contains(where: { $0.id == episodeID }) {
+            homePath.append(PlayerEpisodeRoute(episodeID: episodeID, initiallyShowsNotes: false))
+        } else if libraryStore.snapshot.podcasts.contains(where: { $0.feedID == route.feedID }) {
+            homePath.append(PlayerPodcastRoute(feedID: route.feedID))
+        } else {
+            homePath.append(PlayerPodcastRoute(feedID: route.feedID))
+        }
     }
 }

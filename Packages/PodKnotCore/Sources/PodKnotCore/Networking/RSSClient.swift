@@ -23,24 +23,26 @@ public struct RSSClient: Sendable {
     public func fetch(
         url rawURL: String,
         validators: FeedRequestValidators = FeedRequestValidators(),
-        now: Date = Date()
+        now: Date = Date(),
+        cachePolicy: URLRequest.CachePolicy = .useProtocolCachePolicy
     ) async throws -> FeedFetchOutcome {
         guard let requestedURL = FeedURLNormalizer.normalize(rawURL) else {
             return .failure(.invalidInput)
         }
-        return try await fetch(url: requestedURL, validators: validators, now: now)
+        return try await fetch(url: requestedURL, validators: validators, now: now, cachePolicy: cachePolicy)
     }
 
     public func fetch(
         url requestedURL: URL,
         validators: FeedRequestValidators = FeedRequestValidators(),
-        now: Date = Date()
+        now: Date = Date(),
+        cachePolicy: URLRequest.CachePolicy = .useProtocolCachePolicy
     ) async throws -> FeedFetchOutcome {
         guard let requestedURL = FeedURLNormalizer.normalize(requestedURL) else {
             return .failure(.invalidInput)
         }
 
-        var request = URLRequest(url: requestedURL)
+        var request = URLRequest(url: requestedURL, cachePolicy: cachePolicy)
         if let etag = validators.etag {
             request.setValue(etag, forHTTPHeaderField: "If-None-Match")
         }

@@ -1,6 +1,6 @@
 import XCTest
 
-final class HomeUITests: PodKnotUITestCase {
+final class HomeUITests: PodKnotUITestCase, @unchecked Sendable {
     @MainActor
     func testContinueListeningAndNewReleasesReflectSnapshot() {
         app.launchArguments.append("--podknot-home-releases")

@@ -52,10 +52,11 @@ targets:
         LSApplicationCategoryType: $(INFOPLIST_KEY_LSApplicationCategoryType)
         BGTaskSchedulerPermittedIdentifiers:
           - xyz.kuvshynov.PodKnot.next.sync
+          - xyz.kuvshynov.PodKnot.next.sync-repair
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
         UILaunchScreen: {}
-        UIBackgroundModes: [audio, fetch]
+        UIBackgroundModes: [audio, fetch, processing]
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
     dependencies:

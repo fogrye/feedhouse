@@ -1,6 +1,6 @@
 import XCTest
 
-final class StudioUITests: PodKnotUITestCase {
+final class StudioUITests: PodKnotUITestCase, @unchecked Sendable {
     @MainActor
     func testStudioGridOpensFromPodcastMenuAndPreviewsAnotherShow() {
         app.launchArguments.append("--podknot-studio-matches")

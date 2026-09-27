@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import PodKnotCore
 import SwiftData
@@ -5,6 +6,11 @@ import SwiftData
 // swiftlint:disable file_length
 // swiftlint:disable:next type_body_length
 actor LibraryDatabase {
+    private typealias StoredPodcastRecord = SchemaV6.StoredPodcastRecord
+    private typealias StoredEpisodeRecord = SchemaV6.StoredEpisodeRecord
+    private typealias StoredPlaybackRecord = SchemaV6.StoredPlaybackRecord
+    private typealias StoredSyncMarkerRecord = SchemaV6.StoredSyncMarkerRecord
+    private typealias StoredSyncAccountRecord = SchemaV6.StoredSyncAccountRecord
     private var saveHook: (@Sendable () throws -> Void)?
     private var container: ModelContainer?
     private var openedContext: ModelContext?
@@ -16,6 +22,7 @@ actor LibraryDatabase {
     private var publishedSnapshot: LibrarySnapshot?
     private var publishedLibraryList: LibraryListProjection?
     private var syncRequests: [LibrarySyncRequest] = []
+    private var listeningChanges: [EpisodeListeningChange] = []
 
     func open(
         storeURL: URL? = nil,
@@ -23,7 +30,7 @@ actor LibraryDatabase {
         saveHook: (@Sendable () throws -> Void)? = nil
     ) throws -> LibraryDatabaseResult<Void> {
         precondition(openedContext == nil, "LibraryDatabase can only be opened once")
-        let schema = Schema(versionedSchema: SchemaV5.self)
+        let schema = Schema(versionedSchema: SchemaV6.self)
         let configuration: ModelConfiguration
         if inMemory {
             configuration = ModelConfiguration(
@@ -54,6 +61,118 @@ actor LibraryDatabase {
         )
         let context = ModelContext(container)
         context.autosaveEnabled = false
+        do {
+            let episodes = try context.fetch(FetchDescriptor<StoredEpisodeRecord>())
+            let markers = try context.fetch(FetchDescriptor<StoredSyncMarkerRecord>())
+            let markerTimes = Dictionary(
+                markers.filter { $0.domainRaw == GPodderSyncDomain.playback.rawValue }
+                    .map { ($0.entityID, $0.modifiedAt) },
+                uniquingKeysWith: max
+            )
+            var changed = false
+            for episode in episodes where episode.listenPassID == nil {
+                episode.listenPassID = UUID().uuidString
+                episode.furthestProgress = max(0, episode.progress)
+                episode.playedState = ProgressRules.isComplete(
+                    position: episode.progress, duration: episode.duration
+                )
+                episode.listeningUpdatedAt = episode.lastListenedAt ?? markerTimes[episode.stableID]
+                if episode.playedState == true {
+                    episode.completedAt = episode.listeningUpdatedAt
+                }
+                changed = true
+            }
+            let podcasts = try context.fetch(FetchDescriptor<StoredPodcastRecord>())
+            let accounts = try context.fetch(FetchDescriptor<StoredSyncAccountRecord>())
+            for account in accounts where account.serverKindRaw == nil && !account.needsFullRepair {
+                account.needsFullRepair = true
+                changed = true
+            }
+            for podcast in podcasts where !podcast.isSubscribed && podcast.localSubscriptionRevision == 0 {
+                podcast.localSubscriptionRevision = 1
+                podcast.localSubscriptionChangedAt = markers.first {
+                    $0.entityID == podcast.feedID
+                        && $0.domainRaw == GPodderSyncDomain.subscriptions.rawValue
+                }?.modifiedAt
+                changed = true
+            }
+            let episodeByKey = Dictionary(uniqueKeysWithValues: episodes.map { ($0.stableID, $0) })
+            let podcastByKey = Dictionary(uniqueKeysWithValues: podcasts.map { ($0.feedID, $0) })
+            let deviceByGeneration = Dictionary(uniqueKeysWithValues: accounts.map { ($0.generation, $0.deviceID) })
+            let existingAliases = try context.fetch(FetchDescriptor<SchemaV6.StoredURLAliasRecord>())
+            var aliasIdentifiers = Set(existingAliases.map(\.stableID))
+            func insertAlias(kind: String, url: String, feedID: String?, target: String) {
+                guard let normalized = FeedURLNormalizer.normalize(url)?.absoluteString else { return }
+                let identifier = [kind, feedID ?? "", normalized].joined(separator: "|")
+                guard aliasIdentifiers.insert(identifier).inserted else { return }
+                let alias = SchemaV6.StoredURLAliasRecord()
+                alias.stableID = identifier
+                alias.kindRaw = kind
+                alias.normalizedURL = normalized
+                alias.feedID = feedID
+                alias.targetID = target
+                context.insert(alias)
+                changed = true
+            }
+            for podcast in podcasts {
+                insertAlias(kind: "feed", url: podcast.requestedURL, feedID: nil, target: podcast.feedID)
+                insertAlias(kind: "feed", url: podcast.effectiveURL, feedID: nil, target: podcast.feedID)
+            }
+            for episode in episodes {
+                insertAlias(
+                    kind: "episode", url: episode.enclosureURL,
+                    feedID: episode.feedID, target: episode.stableID
+                )
+            }
+            for marker in markers where marker.payloadData == nil {
+                let event: SyncOutboxEvent
+                if marker.domainRaw == GPodderSyncDomain.subscriptions.rawValue,
+                   let podcast = podcastByKey[marker.entityID] {
+                    event = SyncOutboxEvent(
+                        version: 1, subscribedURL: podcast.requestedURL,
+                        isSubscribed: podcast.isSubscribed, action: nil
+                    )
+                } else if marker.domainRaw == GPodderSyncDomain.playback.rawValue,
+                          let episode = episodeByKey[marker.entityID],
+                          let podcast = podcastByKey[episode.feedID] {
+                    let total = episode.duration.flatMap { $0.isFinite && $0 > 0 ? Int($0) : nil }
+                    let position = episode.progress.isFinite && episode.progress >= 0
+                        ? Int(min(episode.progress, Double(Int.max))) : 0
+                    event = SyncOutboxEvent(
+                        version: 1, subscribedURL: nil, isSubscribed: nil,
+                        action: GPodderEpisodeAction(
+                            podcast: podcast.requestedURL, episode: episode.enclosureURL,
+                            guid: episode.guid, action: "play",
+                            timestamp: Int(marker.modifiedAt.timeIntervalSince1970),
+                            position: total.map { episode.playedState == true ? $0 : position } ?? position,
+                            started: total.map { _ in 0 }, total: total,
+                            device: deviceByGeneration[marker.generation]
+                        )
+                    )
+                } else {
+                    throw LibraryStoreError.saveFailed
+                }
+                guard let generation = UUID(uuidString: marker.generation) else {
+                    throw LibraryStoreError.saveFailed
+                }
+                let replacement = StoredSyncMarkerRecord(
+                    markerKey: UUID().uuidString, generation: generation,
+                    domainRaw: marker.domainRaw, entityID: marker.entityID,
+                    modifiedAt: marker.modifiedAt
+                )
+                replacement.payloadData = try JSONEncoder().encode(event)
+                replacement.kindRaw = event.action == nil ? "subscription" : "checkpoint"
+                replacement.passID = episodeByKey[marker.entityID]?.listenPassID
+                replacement.localRevision = 1
+                context.insert(replacement)
+                context.delete(marker)
+                changed = true
+            }
+            if changed { try saveHook?(); try context.save() }
+        } catch {
+            context.rollback()
+            throw error
+        }
         let initialSnapshot = try Self.makeSnapshot(context)
         let initialList = Self.makeLibraryList(initialSnapshot)
         self.container = container
@@ -65,7 +184,8 @@ actor LibraryDatabase {
             value: (),
             snapshot: initialSnapshot,
             libraryList: initialList,
-            syncRequests: []
+            syncRequests: [],
+            listeningChanges: []
         )
     }
 
@@ -77,23 +197,27 @@ actor LibraryDatabase {
         publishedSnapshot = nil
         publishedLibraryList = nil
         syncRequests.removeAll(keepingCapacity: true)
+        listeningChanges.removeAll(keepingCapacity: true)
         do {
             let value = try operation(self)
             let result = LibraryDatabaseResult(
                 value: value,
                 snapshot: publishedSnapshot,
                 libraryList: publishedLibraryList,
-                syncRequests: syncRequests
+                syncRequests: syncRequests,
+                listeningChanges: listeningChanges
             )
             publishedSnapshot = nil
             publishedLibraryList = nil
             syncRequests.removeAll(keepingCapacity: true)
+            listeningChanges.removeAll(keepingCapacity: true)
             return result
         } catch {
             context.rollback()
             publishedSnapshot = nil
             publishedLibraryList = nil
             syncRequests.removeAll(keepingCapacity: true)
+            listeningChanges.removeAll(keepingCapacity: true)
             throw error
         }
     }
@@ -127,28 +251,6 @@ actor LibraryDatabase {
         try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first.flatMap(Self.syncAccountSnapshot)
     }
 
-    @discardableResult
-    func configureSyncAccount(
-        serverURL: URL,
-        username: String,
-        deviceID: String,
-        generation: UUID = UUID()
-    ) throws -> SyncAccountSnapshot {
-        for account in try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()) {
-            context.delete(account)
-        }
-        try deleteAccountScopedSyncRows()
-        let account = StoredSyncAccountRecord(
-            generation: generation,
-            serverURL: serverURL.absoluteString,
-            username: username,
-            deviceID: deviceID
-        )
-        context.insert(account)
-        try saveAndPublish(publishSnapshot: false)
-        return Self.syncAccountSnapshot(account)!
-    }
-
     func removeSyncAccount() throws {
         for account in try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()) {
             context.delete(account)
@@ -157,66 +259,6 @@ actor LibraryDatabase {
         try saveAndPublish(publishSnapshot: false)
     }
 
-    func podcastActionCursors() throws -> [PodcastActionCursorSnapshot] {
-        try context.fetch(FetchDescriptor<StoredPodcastActionCursorRecord>())
-            .sorted { ($0.generation, $0.feedID) < ($1.generation, $1.feedID) }
-            .compactMap {
-                guard let generation = UUID(uuidString: $0.generation) else { return nil }
-                return PodcastActionCursorSnapshot(
-                    generation: generation,
-                    feedID: FeedID(rawValue: $0.feedID),
-                    cursor: $0.cursor,
-                    lastPulledAt: $0.lastPulledAt
-                )
-            }
-    }
-
-    func syncMarkers() throws -> [GPodderSyncMarkerSnapshot] {
-        guard let account = try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first,
-              let generation = UUID(uuidString: account.generation)
-        else {
-            return []
-        }
-        let markers = try context.fetch(FetchDescriptor<StoredSyncMarkerRecord>())
-            .filter { $0.generation == account.generation }
-            .sorted { ($0.domainRaw, $0.entityID) < ($1.domainRaw, $1.entityID) }
-        guard !markers.isEmpty else { return [] }
-        let podcasts = markers.contains { $0.domainRaw == GPodderSyncDomain.subscriptions.rawValue }
-            ? Dictionary(uniqueKeysWithValues: try context
-                .fetch(FetchDescriptor<StoredPodcastRecord>())
-                .map { ($0.feedID, $0) })
-            : [:]
-        let episodes = markers.contains { $0.domainRaw == GPodderSyncDomain.playback.rawValue }
-            ? Dictionary(uniqueKeysWithValues: try context
-                .fetch(FetchDescriptor<StoredEpisodeRecord>())
-                .map { ($0.stableID, $0) })
-            : [:]
-        return markers
-            .compactMap { marker in
-                guard let domain = GPodderSyncDomain(rawValue: marker.domainRaw) else { return nil }
-                let payload: GPodderSyncPayload
-                switch domain {
-                case .subscriptions:
-                    guard let podcast = podcasts[marker.entityID],
-                          let url = URL(string: podcast.requestedURL)
-                    else { return nil }
-                    payload = .subscription(url: url, isSubscribed: podcast.isSubscribed)
-                case .playback:
-                    guard let episode = episodes[marker.entityID],
-                          let action = episodeMutation(for: episode, action: "play", at: marker.modifiedAt)
-                    else { return nil }
-                    payload = .playback(action)
-                }
-                return GPodderSyncMarkerSnapshot(
-                    markerKey: marker.markerIdentifier,
-                    generation: generation,
-                    domain: domain,
-                    entityID: marker.entityID,
-                    modifiedAt: marker.modifiedAt,
-                    payload: payload
-                )
-            }
-    }
 
     private func requireGeneration(_ expectedGeneration: UUID) throws {
         guard let account = try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first else {
@@ -225,27 +267,6 @@ actor LibraryDatabase {
         guard account.generation == expectedGeneration.uuidString else {
             throw CancellationError()
         }
-    }
-
-    func acknowledgeSyncMarkers(_ sent: [GPodderSyncMarkerSnapshot], expectedGeneration: UUID) throws {
-        try requireGeneration(expectedGeneration)
-        try removeMatchingMarkers(sent)
-        try saveAndPublish(publishSnapshot: false)
-    }
-
-    func follow(_ podcast: Podcast) throws -> FollowOutcome {
-        try follow(podcast, recordingSyncMarker: true)
-    }
-
-    func applyRemoteFollow(_ podcast: Podcast) throws -> FollowOutcome {
-        try follow(podcast, recordingSyncMarker: false)
-    }
-    func applyRemoteFollowIfSubscribed(_ podcast: Podcast, feedID: FeedID) throws {
-        let feedKey = feedID.rawValue
-        guard let record = try context.fetch(FetchDescriptor<StoredPodcastRecord>(
-            predicate: #Predicate { $0.feedID == feedKey }
-        )).first, record.isSubscribed else { return }
-        _ = try applyRemoteFollow(podcast)
     }
 
 
@@ -257,6 +278,7 @@ actor LibraryDatabase {
         }
 
         record.isSubscribed = false
+        try suppressNotifications(feedID: record.feedID)
         let syncNeeded = try upsertSyncMarker(domain: .subscriptions, entityID: record.feedID)
         try saveAndPublish(publishLibraryList: true)
         if syncNeeded {
@@ -265,362 +287,160 @@ actor LibraryDatabase {
     }
 
     func commitRemoteSubscriptions(
-        additions: [URL],
-        removals: [URL],
-        cursor: Int,
-        pulledAt: Date,
-        replaceAll: Bool = false,
-        preservingUnchangedMarkers: Bool = false,
-        explicitlyChangedURLs: [String] = [],
-        removing settledMarkers: [GPodderSyncMarkerSnapshot] = [],
-        expectedGeneration: UUID
+        additions: [URL], removals: [URL], cursor: Int?,
+        pulledAt: Date, isFullPull: Bool = false, expectedGeneration: UUID
     ) throws -> [FeedID] {
-        guard let account = try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first,
-              let generation = UUID(uuidString: account.generation)
-        else {
-            throw LibraryStoreError.syncAccountUnavailable
+        try requireGeneration(expectedGeneration)
+        let account = try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first!
+        let additions = Set(additions.compactMap(FeedURLNormalizer.normalize).map(\.absoluteString))
+        let removals = Set(removals.compactMap(FeedURLNormalizer.normalize).map(\.absoluteString))
+        let records = try context.fetch(FetchDescriptor<StoredPodcastRecord>())
+        var subscribed = [FeedID]()
+        for address in additions {
+            guard let url = URL(string: address) else { continue }
+            let record = try podcastRecord(matching: url) ?? makePodcastStub(url: url)
+            try reconcileSubscription(record, incoming: true, generation: expectedGeneration)
+            if record.isSubscribed { subscribed.append(FeedID(rawValue: record.feedID)) }
         }
-        guard generation == expectedGeneration else { throw CancellationError() }
-        do {
-            let normalizedAdditions = Set(additions.compactMap(FeedURLNormalizer.normalize).map(\.absoluteString))
-            let normalizedRemovals = Set(removals.compactMap(FeedURLNormalizer.normalize).map(\.absoluteString))
-            let explicitChanges = Set(
-                explicitlyChangedURLs.compactMap(FeedURLNormalizer.normalize).map(\.absoluteString)
-            )
-            let markerIDsToPreserve = preservingUnchangedMarkers
-                ? Set(try syncMarkers()
-                    .filter { $0.generation == generation && $0.domain == .subscriptions }
-                    .map(\.entityID))
-                : []
-            func preservesLocalIntent(for podcast: StoredPodcastRecord) -> Bool {
-                markerIDsToPreserve.contains(podcast.feedID)
-                    && !explicitChanges.contains(podcast.requestedURL)
-                    && !explicitChanges.contains(podcast.effectiveURL)
-                    && !normalizedRemovals.contains(podcast.requestedURL)
-                    && !normalizedRemovals.contains(podcast.effectiveURL)
-            }
-            let podcasts = replaceAll ? try context.fetch(FetchDescriptor<StoredPodcastRecord>()) : []
-            if replaceAll {
-                for podcast in podcasts where !preservesLocalIntent(for: podcast) {
-                    podcast.isSubscribed = normalizedAdditions.contains(podcast.requestedURL)
-                        || normalizedAdditions.contains(podcast.effectiveURL)
-                    try removeMarker(domain: .subscriptions, entityID: podcast.feedID)
-                }
-            }
-            var hydration = [FeedID]()
-            for rawURL in normalizedAdditions {
-                guard let url = URL(string: rawURL) else { continue }
-                let record = try podcastRecord(matching: url) ?? makePodcastStub(url: url)
-                if !preservesLocalIntent(for: record) {
-                    record.isSubscribed = true
-                    try removeMarker(domain: .subscriptions, entityID: record.feedID)
-                }
-                ensurePodcastCursor(generation: generation, feedID: record.feedID)
-                if record.isSubscribed,
-                   record.cacheExpiration.map({ $0 <= pulledAt }) ?? true,
-                   record.retryAfter.map({ $0 <= pulledAt }) ?? true {
-                    hydration.append(FeedID(rawValue: record.feedID))
-                }
-            }
-            for rawURL in normalizedRemovals {
-                guard let url = URL(string: rawURL),
-                      let record = try podcastRecord(matching: url)
-                else { continue }
-                record.isSubscribed = false
-                try removeMarker(domain: .subscriptions, entityID: record.feedID)
-            }
-            account.subscriptionCursor = max(account.subscriptionCursor, cursor)
-            account.subscriptionLastPulledAt = pulledAt
-            try removeMatchingMarkers(settledMarkers)
-            try saveAndPublish(publishSnapshot: replaceAll
-                || !normalizedAdditions.isEmpty || !normalizedRemovals.isEmpty,
-                publishLibraryList: true)
-            return hydration
-        } catch {
-            rollbackChanges()
-            throw error
+        for address in removals {
+            guard let url = URL(string: address), let record = try podcastRecord(matching: url) else { continue }
+            try reconcileSubscription(record, incoming: false, generation: expectedGeneration)
         }
+        if isFullPull {
+            for record in records where !additions.contains(record.requestedURL)
+                && !additions.contains(record.effectiveURL) {
+                try reconcileSubscription(record, incoming: false, generation: expectedGeneration)
+            }
+        }
+        if let cursor {
+            if isFullPull {
+                account.subscriptionCursor = cursor
+            } else if cursor < account.subscriptionCursor {
+                account.needsFullRepair = true
+            } else {
+                account.subscriptionCursor = cursor
+            }
+        } else {
+            account.needsFullRepair = true
+        }
+        account.subscriptionLastPulledAt = pulledAt
+        try saveAndPublish(publishLibraryList: true)
+        return subscribed
     }
 
-    func hydrationCandidates(now: Date, feedIDs: Set<FeedID>? = nil) throws -> [PodcastHydrationSnapshot] {
-        try context.fetch(FetchDescriptor<StoredPodcastRecord>())
-            .filter { record in
-                record.isSubscribed
-                    && (feedIDs == nil || feedIDs!.contains(FeedID(rawValue: record.feedID)))
-                    && (record.cacheExpiration.map { $0 <= now } ?? true)
-                    && (record.retryAfter.map { $0 <= now } ?? true)
+    private func reconcileSubscription(
+        _ record: StoredPodcastRecord, incoming: Bool, generation: UUID
+    ) throws {
+        let row = try context.fetch(FetchDescriptor<SchemaV6.StoredSyncSubscriptionRecord>())
+            .first { $0.generation == generation.uuidString && $0.feedID == record.feedID }
+        let previous = row?.serverSubscribed
+        let pending = try context.fetch(FetchDescriptor<StoredSyncMarkerRecord>())
+            .filter { $0.generation == generation.uuidString
+                && $0.domainRaw == GPodderSyncDomain.subscriptions.rawValue
+                && $0.entityID == record.feedID }
+        if pending.isEmpty {
+            if previous != incoming && !(previous == nil && !record.isSubscribed) {
+                record.isSubscribed = incoming
+                if incoming { record.notificationBaselineReady = false }
+                else { try suppressNotifications(feedID: record.feedID) }
             }
-            .compactMap { record in
-                guard let url = URL(string: record.requestedURL) else { return nil }
-                return PodcastHydrationSnapshot(
-                    feedID: FeedID(rawValue: record.feedID),
-                    url: url,
-                    validators: FeedRequestValidators(etag: record.etag, lastModified: record.lastModified)
-                )
-            }
+        } else if record.isSubscribed == incoming {
+            for event in pending where event.batchID == nil { context.delete(event) }
+        }
+        try setServerSubscription(record.feedID, membership: incoming, generation: generation)
     }
 
-    func commitHydratedPodcast(
-        _ podcast: Podcast,
-        feedID: FeedID,
-        metadata: FeedResponseMetadata,
-        expectedGeneration: UUID? = nil
-    ) throws {
-        if let expectedGeneration { try requireGeneration(expectedGeneration) }
-        let feedKey = feedID.rawValue
-        guard let record = try context.fetch(FetchDescriptor<StoredPodcastRecord>(
-            predicate: #Predicate { $0.feedID == feedKey }
-        )).first,
-              let requestedURL = FeedURLNormalizer.normalize(podcast.requestedURL),
-              let effectiveURL = FeedURLNormalizer.normalize(podcast.effectiveURL)
-        else {
-            throw LibraryStoreError.invalidFeedURL
-        }
-        record.requestedURL = requestedURL.absoluteString
-        record.effectiveURL = effectiveURL.absoluteString
-        record.title = podcast.title
-        record.author = podcast.author
-        record.podcastDescription = podcast.description
-        record.artworkURL = podcast.artworkURL?.absoluteString
-        record.websiteURL = podcast.websiteURL?.absoluteString
-        record.categoriesData = try JSONEncoder().encode(podcast.categories)
-        record.copyright = podcast.copyright
-        updateFeedMetadata(record, metadata: metadata)
-        let updatedRecords = try upsert(podcast.episodes, feedID: record.feedID)
-        guard let podcastIndex = snapshot.podcasts.firstIndex(where: { $0.feedID == feedID }) else {
-            try saveAndPublish(publishLibraryList: true)
-            return
-        }
-        var podcasts = snapshot.podcasts
-        podcasts[podcastIndex] = Self.storedPodcast(record)
-        var episodes = snapshot.episodes.filter { $0.id.feedID != feedID }
-        let insertionIndex = episodes.firstIndex { $0.id.feedID.rawValue > feedID.rawValue } ?? episodes.count
-        episodes.insert(contentsOf: Self.storedEpisodes(from: updatedRecords), at: insertionIndex)
-        try saveAndPublish(updatedSnapshot: LibrarySnapshot(
-            podcasts: podcasts,
-            episodes: episodes,
-            current: snapshot.current,
-            position: snapshot.position,
-            queue: snapshot.queue,
-            downloads: snapshot.downloads,
-            rate: snapshot.rate,
-            sleepDeadline: snapshot.sleepDeadline,
-            sleepEndEpisode: snapshot.sleepEndEpisode
-        ), publishLibraryList: true)
-    }
-
-    func commitFeedNotModified(
-        feedID: FeedID,
-        metadata: FeedResponseMetadata,
-        expectedGeneration: UUID? = nil
-    ) throws {
-        if let expectedGeneration { try requireGeneration(expectedGeneration) }
-        guard let record = try context.fetch(FetchDescriptor<StoredPodcastRecord>())
-            .first(where: { $0.feedID == feedID.rawValue })
-        else { return }
-        updateFeedMetadata(record, metadata: metadata)
-        try saveAndPublish(publishSnapshot: false)
-    }
-    func commitFeedRetryAfter(
-        feedID: FeedID,
-        retryAfter: Date,
-        expectedGeneration: UUID? = nil
-    ) throws {
-        if let expectedGeneration { try requireGeneration(expectedGeneration) }
-        guard let record = try context.fetch(FetchDescriptor<StoredPodcastRecord>())
-            .first(where: { $0.feedID == feedID.rawValue })
-        else { return }
-        record.retryAfter = retryAfter
-        try saveAndPublish(publishSnapshot: false)
-    }
 
     func commitRemoteEpisodeActions(
-        _ actions: [GPodderEpisodeAction],
-        cursor: Int,
-        pulledAt: Date,
-        isFullPull: Bool,
-        activeEpisodeID: EpisodeID?,
-        removing settledMarkers: [GPodderSyncMarkerSnapshot] = [],
-        backfillFeedIDs: Set<FeedID> = [],
-        expectedGeneration: UUID
+        _ actions: [GPodderEpisodeAction], cursor: Int?,
+        responseServerTime: Date? = nil, pulledAt: Date, isFullPull: Bool,
+        activeEpisodeID: EpisodeID?, expectedGeneration: UUID
     ) throws {
-        guard let account = try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first,
-              let generation = UUID(uuidString: account.generation)
-        else {
-            throw LibraryStoreError.syncAccountUnavailable
-        }
-        guard generation == expectedGeneration else { throw CancellationError() }
-        do {
-            let changes = try applyRemoteEpisodeActionsWithoutSaving(
-                GPodderReconciler.latestServerActions(actions),
-                activeEpisodeID: activeEpisodeID
-            )
-            account.actionCursor = max(account.actionCursor, cursor)
-            account.actionLastPulledAt = pulledAt
-            if isFullPull {
-                account.lastFullActionPull = pulledAt
-            }
-            if isFullPull {
-                for feedID in backfillFeedIDs {
-                    let podcastCursor = ensurePodcastCursor(generation: generation, feedID: feedID.rawValue)
-                    podcastCursor.cursor = max(podcastCursor.cursor, cursor)
-                    podcastCursor.lastPulledAt = pulledAt
-                }
-            }
-            try removeMatchingMarkers(settledMarkers)
-            try saveAndPublish(
-                publishSnapshot: !changes.episodes.isEmpty || changes.position != nil,
-                updatedSnapshot: remoteActionSnapshot(for: changes),
-                publishLibraryList: !changes.episodes.isEmpty
-            )
-        } catch {
-            rollbackChanges()
-            throw error
-        }
-    }
-
-    func commitRemotePodcastActions(
-        _ actions: [GPodderEpisodeAction],
-        feedID: FeedID,
-        cursor: Int,
-        pulledAt: Date,
-        activeEpisodeID: EpisodeID?,
-        expectedGeneration: UUID
-    ) throws {
-        guard let account = try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first,
-              let generation = UUID(uuidString: account.generation)
-        else {
-            throw LibraryStoreError.syncAccountUnavailable
-        }
-        guard generation == expectedGeneration else { throw CancellationError() }
-        do {
-            let changes = try applyRemoteEpisodeActionsWithoutSaving(
-                GPodderReconciler.latestServerActions(actions),
-                activeEpisodeID: activeEpisodeID
-            )
-            let record = ensurePodcastCursor(generation: generation, feedID: feedID.rawValue)
-            record.cursor = max(record.cursor, cursor)
-            record.lastPulledAt = pulledAt
-            try saveAndPublish(
-                publishSnapshot: !changes.episodes.isEmpty || changes.position != nil,
-                updatedSnapshot: remoteActionSnapshot(for: changes),
-                publishLibraryList: !changes.episodes.isEmpty
-            )
-        } catch {
-            rollbackChanges()
-            throw error
-        }
-    }
-
-    func markSyncSuccessful(at date: Date = .now, expectedGeneration: UUID) throws {
         try requireGeneration(expectedGeneration)
-        guard let account = try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first else {
-            throw LibraryStoreError.syncAccountUnavailable
+        let account = try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first!
+        _ = try applyRemoteActions(actions, generation: expectedGeneration,
+                                   serverTime: responseServerTime, activeEpisodeID: activeEpisodeID)
+        if let cursor {
+            if isFullPull {
+                account.actionCursor = cursor
+            } else if cursor < account.actionCursor {
+                account.needsFullRepair = true
+            } else {
+                account.actionCursor = cursor
+            }
+        } else {
+            account.needsFullRepair = true
         }
-        account.lastSuccessfulSync = date
-        try saveAndPublish(publishSnapshot: false)
+        account.actionLastPulledAt = pulledAt
+        try saveAndPublish(publishLibraryList: true)
     }
+
 
     func commitSyncBaseline(
-        configuration: GPodderConfiguration,
-        generation: UUID,
+        configuration: GPodderConfiguration, generation: UUID, credentialKey: String,
+        serverKindRaw: String, actionCursorSupported: Bool?,
         subscriptions: GPodderSubscriptionPullResult,
         actions: GPodderEpisodeActionPullResult,
-        strategy: GPodderConnectionStrategy,
-        activeEpisodeID: EpisodeID?,
-        at date: Date
+        activeEpisodeID: EpisodeID?, at date: Date
     ) throws -> SyncAccountSnapshot {
-        do {
-            let serverURLs = Set(subscriptions.add.compactMap(FeedURLNormalizer.normalize).map(\.absoluteString))
-            let podcasts = try context.fetch(FetchDescriptor<StoredPodcastRecord>())
-            let serverActions = GPodderReconciler.latestServerActions(actions.actions)
-            let actionLookup = try remoteEpisodeActionLookup()
-            let serverEpisodeKeys = Set(serverActions.compactMap { action -> String? in
-                guard let url = FeedURLNormalizer.normalize(action.podcast),
-                      let podcast = actionLookup.podcastsByURL[url.absoluteString]
-                else { return nil }
-                return remoteEpisodeRecord(for: action, podcast: podcast, lookup: actionLookup)?.stableID
-            })
-
-            for account in try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()) {
-                context.delete(account)
-            }
-            try deleteAccountScopedSyncRows()
-            let account = StoredSyncAccountRecord(
-                generation: generation,
-                serverURL: configuration.serverURL.absoluteString,
-                username: configuration.username,
-                deviceID: configuration.deviceID,
-                subscriptionCursor: subscriptions.timestamp,
-                actionCursor: actions.serverTimestamp ?? 0,
-                subscriptionLastPulledAt: date,
-                actionLastPulledAt: date,
-                lastFullActionPull: date,
-                lastSuccessfulSync: date
-            )
-            context.insert(account)
-
-            for podcast in podcasts {
-                let isOnServer = serverURLs.contains(podcast.requestedURL)
-                    || serverURLs.contains(podcast.effectiveURL)
-                switch strategy {
-                case .useServer:
-                    podcast.isSubscribed = isOnServer
-                case .merge:
-                    if podcast.isSubscribed && !isOnServer {
-                        try upsertSyncMarker(
-                            domain: .subscriptions,
-                            entityID: podcast.feedID,
-                            modifiedAt: date,
-                            advancing: false
-                        )
-                    }
-                    podcast.isSubscribed = podcast.isSubscribed || isOnServer
-                }
-            }
-            for rawURL in serverURLs {
-                guard let url = URL(string: rawURL) else { continue }
-                let podcast = try podcastRecord(matching: url) ?? makePodcastStub(url: url)
+        let serverURLs = Set(subscriptions.add.compactMap(FeedURLNormalizer.normalize).map(\.absoluteString))
+        let podcasts = try context.fetch(FetchDescriptor<StoredPodcastRecord>())
+        for old in try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()) { context.delete(old) }
+        try deleteAccountScopedSyncRows()
+        let account = StoredSyncAccountRecord(
+            generation: generation, serverURL: configuration.serverURL.absoluteString,
+            username: configuration.username, deviceID: configuration.deviceID,
+            subscriptionCursor: subscriptions.timestamp, actionCursor: actions.serverTimestamp ?? 0,
+            subscriptionLastPulledAt: date, actionLastPulledAt: date,
+            lastFullActionPull: date
+        )
+        account.credentialKey = credentialKey
+        account.serverKindRaw = serverKindRaw
+        account.actionCursorSupported = actionCursorSupported
+        account.baselineComplete = true
+        account.needsFullRepair = actions.serverTimestamp == nil
+        context.insert(account)
+        for podcast in podcasts {
+            let onServer = serverURLs.contains(podcast.requestedURL)
+                || serverURLs.contains(podcast.effectiveURL)
+            if !podcast.isSubscribed && podcast.localSubscriptionRevision == 0 && onServer {
                 podcast.isSubscribed = true
-                ensurePodcastCursor(generation: generation, feedID: podcast.feedID)
+                podcast.notificationBaselineReady = false
             }
-
-            if strategy == .useServer {
-                let playback = try context.fetch(FetchDescriptor<StoredPlaybackRecord>()).first
-                for episode in try context.fetch(FetchDescriptor<StoredEpisodeRecord>())
-                where !serverEpisodeKeys.contains(episode.stableID) {
-                    if Self.episodeID(episode) == activeEpisodeID {
-                        try upsertSyncMarker(
-                            domain: .playback,
-                            entityID: episode.stableID,
-                            modifiedAt: date,
-                            advancing: false
-                        )
-                    } else {
-                        episode.progress = 0
-                        if playback?.currentEpisodeKey == episode.stableID {
-                            playback?.position = 0
-                        }
-                    }
-                }
-            } else {
-                for episode in try context.fetch(FetchDescriptor<StoredEpisodeRecord>())
-                where episode.progress > 0 && !serverEpisodeKeys.contains(episode.stableID) {
-                    try upsertSyncMarker(
-                        domain: .playback,
-                        entityID: episode.stableID,
-                        modifiedAt: date,
-                        advancing: false
-                    )
-                }
+            if podcast.isSubscribed != onServer {
+                _ = try upsertSyncMarker(domain: .subscriptions, entityID: podcast.feedID,
+                                         modifiedAt: podcast.localSubscriptionChangedAt ?? date)
             }
-            _ = try applyRemoteEpisodeActionsWithoutSaving(serverActions, activeEpisodeID: activeEpisodeID)
-            try saveAndPublish(publishLibraryList: true)
-            return Self.syncAccountSnapshot(account)!
-        } catch {
-            rollbackChanges()
-            throw error
+            try setServerSubscription(podcast.feedID, membership: onServer, generation: generation)
         }
+        for raw in serverURLs {
+            guard let url = URL(string: raw) else { continue }
+            let record = try podcastRecord(matching: url) ?? makePodcastStub(url: url)
+            if !podcasts.contains(where: { $0.feedID == record.feedID }) {
+                record.isSubscribed = true
+                try setServerSubscription(record.feedID, membership: true, generation: generation)
+            }
+        }
+        _ = try applyRemoteActions(
+            actions.actions, generation: generation, serverTime: actions.responseServerTime,
+            activeEpisodeID: activeEpisodeID
+        )
+        for episode in try context.fetch(FetchDescriptor<StoredEpisodeRecord>())
+        where episode.furthestProgress > 0 || episode.playedState == true
+            || episode.lastLocalExplicitAt != nil {
+            let kind: String
+            if episode.lastLocalExplicitAt != nil && episode.playedState != true
+                && episode.furthestProgress == 0 {
+                kind = "reset"
+            } else {
+                kind = episode.playedState == true ? "completion" : "checkpoint"
+            }
+            try enqueueListeningIntent(
+                episode, kind: kind, at: episode.listeningUpdatedAt ?? date
+            )
+        }
+        try saveAndPublish(publishLibraryList: true)
+        return Self.syncAccountSnapshot(account)!
     }
 
     func importLegacySyncState(_ legacy: GPodderLegacyImportSnapshot) throws {
@@ -640,6 +460,7 @@ actor LibraryDatabase {
             )
             if existing == nil {
                 context.insert(account)
+                account.needsFullRepair = true
             }
             account.subscriptionCursor = legacy.replaySubscriptions
                 ? 0
@@ -679,7 +500,8 @@ actor LibraryDatabase {
                 try upsertSyncMarker(
                     domain: .playback,
                     entityID: episode.stableID,
-                    modifiedAt: Date(timeIntervalSince1970: TimeInterval(action.timestamp)),
+                    modifiedAt: action.timestamp.map { Date(timeIntervalSince1970: TimeInterval($0)) }
+                        ?? .distantPast,
                     advancing: false
                 )
             }
@@ -690,77 +512,6 @@ actor LibraryDatabase {
         }
     }
 
-    private func applyRemoteEpisodeActionsWithoutSaving(
-        _ actions: [GPodderEpisodeAction],
-        activeEpisodeID: EpisodeID?
-    ) throws -> (episodes: [StoredEpisodeRecord], position: TimeInterval?) {
-        guard !actions.isEmpty else { return ([], nil) }
-        let lookup = try remoteEpisodeActionLookup()
-        var actionsByRecord: [String: GPodderEpisodeAction] = [:]
-        for action in actions {
-            guard let podcastURL = FeedURLNormalizer.normalize(action.podcast),
-                  let podcast = lookup.podcastsByURL[podcastURL.absoluteString],
-                  let record = remoteEpisodeRecord(for: action, podcast: podcast, lookup: lookup)
-            else {
-                continue
-            }
-            if let existing = actionsByRecord[record.stableID],
-               !Self.remoteActionPrecedes(action, existing) {
-                continue
-            }
-            actionsByRecord[record.stableID] = action
-        }
-
-        let playback = try context.fetch(FetchDescriptor<StoredPlaybackRecord>()).first
-        var changedEpisodes: [StoredEpisodeRecord] = []
-        var positionChanged = false
-        for (stableID, action) in actionsByRecord {
-            guard let record = lookup.recordsByID[stableID] else { continue }
-            if Self.episodeID(record) == activeEpisodeID {
-                try upsertSyncMarker(
-                    domain: .playback,
-                    entityID: record.stableID,
-                    advancing: false
-                )
-                continue
-            }
-            let change = applyRemoteAction(action, record: record, playback: playback)
-            if change.episodeChanged {
-                changedEpisodes.append(record)
-            }
-            positionChanged = positionChanged || change.positionChanged
-            try removeMarker(domain: .playback, entityID: record.stableID)
-        }
-        return (changedEpisodes, positionChanged ? playback?.position : nil)
-    }
-
-    private func remoteActionSnapshot(
-        for changes: (episodes: [StoredEpisodeRecord], position: TimeInterval?)
-    ) -> LibrarySnapshot? {
-        guard !changes.episodes.isEmpty || changes.position != nil else { return nil }
-        var indicesByID: [EpisodeID: Int] = [:]
-        for (index, episode) in snapshot.episodes.enumerated() where indicesByID[episode.id] == nil {
-            indicesByID[episode.id] = index
-        }
-        guard changes.episodes.allSatisfy({ indicesByID[Self.episodeID($0)] != nil }) else {
-            return nil // The database has an episode absent from the snapshot; rebuild before saving.
-        }
-        var episodes = snapshot.episodes
-        for episode in Self.storedEpisodes(from: changes.episodes) {
-            episodes[indicesByID[episode.id]!] = episode
-        }
-        return LibrarySnapshot(
-            podcasts: snapshot.podcasts,
-            episodes: episodes,
-            current: snapshot.current,
-            position: changes.position ?? snapshot.position,
-            queue: snapshot.queue,
-            downloads: snapshot.downloads,
-            rate: snapshot.rate,
-            sleepDeadline: snapshot.sleepDeadline,
-            sleepEndEpisode: snapshot.sleepEndEpisode
-        )
-    }
 
     private struct RemoteEpisodeActionLookup {
         let podcastsByURL: [String: StoredPodcastRecord]
@@ -794,39 +545,6 @@ actor LibraryDatabase {
         )
     }
 
-    private func applyRemoteAction(
-        _ action: GPodderEpisodeAction,
-        record: StoredEpisodeRecord,
-        playback: StoredPlaybackRecord?
-    ) -> (episodeChanged: Bool, positionChanged: Bool) {
-        var episodeChanged = false
-        if action.action == "play",
-           let total = action.total,
-           total > 0 {
-            let duration = TimeInterval(total)
-            let position = TimeInterval(action.position ?? total)
-            if ProgressRules.isComplete(position: position, duration: duration),
-               !ProgressRules.hasKnownDuration(record.duration) {
-                record.duration = duration
-                episodeChanged = true
-            }
-        }
-        guard let progress = remoteEpisodeProgress(for: action, record: record) else {
-            return (episodeChanged, false)
-        }
-
-        if record.progress != progress {
-            record.progress = progress
-            episodeChanged = true
-        }
-        if let playback,
-           playback.currentEpisodeKey == record.stableID,
-           playback.position != progress {
-            playback.position = progress
-            return (episodeChanged, true)
-        }
-        return (episodeChanged, false)
-    }
 
     private func remoteEpisodeRecord(
         for action: GPodderEpisodeAction,
@@ -840,77 +558,16 @@ actor LibraryDatabase {
             }
         }
 
-        guard let enclosureURL = URL(string: action.episode) else { return nil }
-        return lookup.recordsByFeedAndEnclosure[podcast.feedID]?[enclosureURL.absoluteString]
+        guard let enclosureURL = FeedURLNormalizer.normalize(action.episode) else { return nil }
+        if let direct = lookup.recordsByFeedAndEnclosure[podcast.feedID]?[enclosureURL.absoluteString] {
+            return direct
+        }
+        let identifier = ["episode", podcast.feedID, enclosureURL.absoluteString].joined(separator: "|")
+        let alias = try? context.fetch(FetchDescriptor<SchemaV6.StoredURLAliasRecord>())
+            .first { $0.stableID == identifier }
+        return alias.flatMap { lookup.recordsByID[$0.targetID] }
     }
 
-    private static func remoteActionPrecedes(
-        _ lhs: GPodderEpisodeAction,
-        _ rhs: GPodderEpisodeAction
-    ) -> Bool {
-        if lhs.timestamp != rhs.timestamp {
-            return lhs.timestamp > rhs.timestamp
-        }
-        let lhsIsComplete = remoteActionIsComplete(lhs)
-        if lhsIsComplete != remoteActionIsComplete(rhs) {
-            return lhsIsComplete
-        }
-        let lhsPosition = lhs.position ?? 0
-        let rhsPosition = rhs.position ?? 0
-        if lhsPosition != rhsPosition {
-            return lhsPosition > rhsPosition
-        }
-        return remoteActionIdentifier(lhs) < remoteActionIdentifier(rhs)
-    }
-
-    private static func remoteActionIsComplete(_ action: GPodderEpisodeAction) -> Bool {
-        guard action.action == "play",
-              let total = action.total,
-              total > 0
-        else {
-            return false
-        }
-        return ProgressRules.isComplete(
-            position: TimeInterval(action.position ?? 0),
-            duration: TimeInterval(total)
-        )
-    }
-
-    private static func remoteActionIdentifier(_ action: GPodderEpisodeAction) -> String {
-        [
-            action.podcast,
-            action.guid ?? "",
-            action.episode,
-            action.action,
-            String(action.position ?? 0),
-            String(action.started ?? 0),
-            String(action.total ?? 0),
-            action.device ?? ""
-        ].joined(separator: "\u{1F}")
-    }
-
-    private func remoteEpisodeProgress(
-        for action: GPodderEpisodeAction,
-        record: StoredEpisodeRecord
-    ) -> TimeInterval? {
-        switch action.action.lowercased() {
-        case "new":
-            return 0
-        case "play":
-            let position = action.position.map(TimeInterval.init)
-                ?? action.total.map(TimeInterval.init)
-                ?? record.duration
-                ?? 0
-            if let remoteDuration = action.total.map(TimeInterval.init),
-               ProgressRules.isComplete(position: position, duration: remoteDuration),
-               let localDuration = record.duration {
-                return localDuration
-            }
-            return ProgressRules.clampedPosition(position, duration: record.duration)
-        default:
-            return nil
-        }
-    }
 
     private struct FollowRecordResult {
         let record: StoredPodcastRecord
@@ -934,6 +591,8 @@ actor LibraryDatabase {
                 )
             }
             existing.isSubscribed = true
+            existing.notificationBaselineReady = false
+            existing.nextFeedAttemptAt = nil
             return FollowRecordResult(
                 record: existing,
                 outcome: .followed(FeedID(rawValue: existing.feedID))
@@ -958,7 +617,7 @@ actor LibraryDatabase {
         )
     }
 
-    private func follow(_ podcast: Podcast, recordingSyncMarker: Bool) throws -> FollowOutcome {
+    func follow(_ podcast: Podcast) throws -> FollowOutcome {
         guard let requestedURL = FeedURLNormalizer.normalize(podcast.requestedURL),
               let effectiveURL = FeedURLNormalizer.normalize(podcast.effectiveURL)
         else {
@@ -966,12 +625,16 @@ actor LibraryDatabase {
         }
 
         let aliases = Set([requestedURL.absoluteString, effectiveURL.absoluteString])
+        let known = try context.fetch(FetchDescriptor<SchemaV6.StoredURLAliasRecord>())
+            .filter { $0.kindRaw == "feed" && aliases.contains($0.normalizedURL) }
+        let aliasTargets = Set(known.map(\.targetID))
         let podcasts = try context.fetch(FetchDescriptor<StoredPodcastRecord>())
         let follow = followRecord(
             for: podcast,
             requestedURL: requestedURL,
             effectiveURL: effectiveURL,
-            matching: aliases,
+            matching: aliases.union(podcasts.filter { aliasTargets.contains($0.feedID) }
+                .map(\.requestedURL)),
             in: podcasts
         )
         let record = follow.record
@@ -982,9 +645,11 @@ actor LibraryDatabase {
         record.websiteURL = podcast.websiteURL?.absoluteString
         record.categoriesData = try JSONEncoder().encode(podcast.categories)
         record.copyright = podcast.copyright
+        try insertAlias(kind: "feed", url: requestedURL, feedID: nil, target: record.feedID)
+        try insertAlias(kind: "feed", url: effectiveURL, feedID: nil, target: record.feedID)
         try upsert(podcast.episodes, feedID: record.feedID)
         let syncNeeded: Bool
-        if recordingSyncMarker, case .followed = follow.outcome {
+        if case .followed = follow.outcome {
             syncNeeded = try upsertSyncMarker(domain: .subscriptions, entityID: record.feedID)
         } else {
             syncNeeded = false
@@ -997,137 +662,170 @@ actor LibraryDatabase {
     }
 
     func setQueue(_ episodeIDs: [EpisodeID]) throws {
-        try setPlaybackState(
-            current: snapshot.current,
-            position: snapshot.position,
-            queue: episodeIDs,
-            rate: snapshot.rate,
-            sleepDeadline: snapshot.sleepDeadline,
-            sleepEndEpisode: snapshot.sleepEndEpisode
+        try savePlaybackMetadata(PlaybackSessionMetadata(
+            queue: episodeIDs, rate: snapshot.rate,
+            sleepDeadline: snapshot.sleepDeadline, sleepEndEpisode: snapshot.sleepEndEpisode
+        ))
+    }
+
+    func savePlaybackMetadata(_ metadata: PlaybackSessionMetadata) throws {
+        let queue = QueueState(current: snapshot.current, upcoming: metadata.queue).upcoming
+        let records = try context.fetch(FetchDescriptor<StoredEpisodeRecord>())
+        let ids = Set(records.map(\.stableID))
+        for id in queue where !ids.contains(Self.episodeIDString(id)) {
+            throw LibraryStoreError.unknownEpisode(id)
+        }
+        if let end = metadata.sleepEndEpisode, !ids.contains(Self.episodeIDString(end)) {
+            throw LibraryStoreError.unknownEpisode(end)
+        }
+        let positions = Dictionary(uniqueKeysWithValues: queue.enumerated().map {
+            (Self.episodeIDString($0.element), $0.offset)
+        })
+        for record in records {
+            record.queuePosition = positions[record.stableID]
+        }
+        let playback = try playbackRecord()
+        playback.rate = metadata.rate.isFinite && metadata.rate > 0 ? metadata.rate : 1
+        playback.sleepDeadline = metadata.sleepDeadline
+        playback.sleepEndEpisodeKey = metadata.sleepEndEpisode.map(Self.episodeIDString)
+        try saveAndPublish(publishSnapshot: true)
+    }
+
+    private func playbackRecord() throws -> StoredPlaybackRecord {
+        if let record = try context.fetch(FetchDescriptor<StoredPlaybackRecord>()).first {
+            return record
+        }
+        let record = StoredPlaybackRecord()
+        context.insert(record)
+        return record
+    }
+
+    func selectPlaybackEpisode(_ episodeID: EpisodeID?) throws -> PlaybackSelection? {
+        let key = episodeID.map(Self.episodeIDString)
+        let record = try context.fetch(FetchDescriptor<StoredEpisodeRecord>())
+            .first { $0.stableID == key }
+        if let episodeID, record == nil { throw LibraryStoreError.unknownEpisode(episodeID) }
+        let playback = try playbackRecord()
+        if playback.currentEpisodeKey != key {
+            playback.currentEpisodeKey = key
+            playback.sessionRevision += 1
+            playback.didReachEnd = false
+        }
+        playback.position = record?.progress ?? 0
+        try saveAndPublish()
+        guard let episodeID, let record,
+              let passID = UUID(uuidString: record.listenPassID ?? "") else { return nil }
+        return PlaybackSelection(
+            token: PlaybackSessionToken(
+                episodeID: episodeID, sessionRevision: playback.sessionRevision,
+                controlRevision: record.controlRevision, passID: passID
+            ),
+            position: record.progress, didReachEnd: playback.didReachEnd
         )
     }
 
-    func setPlayback(current episodeID: EpisodeID?, position: TimeInterval) throws {
-        try setPlaybackState(
-            current: episodeID,
-            position: position,
-            queue: snapshot.queue,
-            rate: snapshot.rate,
-            sleepDeadline: snapshot.sleepDeadline,
-            sleepEndEpisode: snapshot.sleepEndEpisode
-        )
+    func savePlaybackCheckpoint(_ checkpoint: PlaybackCheckpoint, metadata: PlaybackSessionMetadata) throws {
+        let playback = try playbackRecord()
+        let key = Self.episodeIDString(checkpoint.token.episodeID)
+        let record = try context.fetch(FetchDescriptor<StoredEpisodeRecord>())
+            .first { $0.stableID == key }
+        let valid = playback.currentEpisodeKey == key
+            && playback.sessionRevision == checkpoint.token.sessionRevision
+            && record?.controlRevision == checkpoint.token.controlRevision
+            && record?.listenPassID == checkpoint.token.passID.uuidString
+        if valid, let record {
+            let duration = checkpoint.mediaDuration.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+            if let duration { record.observedDuration = duration }
+            let old = Self.listeningState(record)
+            let actual = ProgressRules.clampedPosition(checkpoint.position, duration: duration ?? record.observedDuration)
+            let wireDate = Self.nextLocalWireDate(for: record, at: checkpoint.occurredAt)
+            let state: ListeningState
+            if checkpoint.reason == .seek {
+                state = ListeningRules.seek(old, position: actual, duration: duration ?? record.observedDuration, at: wireDate)
+                playback.didReachEnd = false
+            } else {
+                state = ListeningRules.checkpoint(
+                    old, position: actual, duration: duration ?? record.observedDuration,
+                    at: wireDate, ended: checkpoint.reason == .ended
+                )
+                if checkpoint.reason == .ended { playback.didReachEnd = true }
+            }
+            Self.updateListening(record, state: state)
+            playback.position = actual
+            if checkpoint.reason == .ended && duration == nil && actual > 0 {
+                record.observedDuration = actual
+            }
+            if old != state {
+                record.lastListenedAt = checkpoint.occurredAt
+                record.lastLocalWireTimestamp = Int(wireDate.timeIntervalSince1970)
+                try enqueueListeningIntent(record, kind: checkpoint.reason == .ended ? "completion" : "checkpoint", at: wireDate)
+                listeningChanges.append(EpisodeListeningChange(
+                    episodeID: checkpoint.token.episodeID, origin: .checkpoint,
+                    oldControlRevision: record.controlRevision, newControlRevision: record.controlRevision,
+                    oldState: old, newState: state
+                ))
+                syncRequests.append(LibrarySyncRequest(
+                    domain: .playback, urgency: checkpoint.reason == .periodic ? .deferred : .immediate
+                ))
+            }
+        }
+        let queue = QueueState(current: snapshot.current, upcoming: metadata.queue).upcoming
+        let ids = Set(try context.fetch(FetchDescriptor<StoredEpisodeRecord>()).map(\.stableID))
+        for item in queue where !ids.contains(Self.episodeIDString(item)) {
+            throw LibraryStoreError.unknownEpisode(item)
+        }
+        let positions = Dictionary(uniqueKeysWithValues: queue.enumerated().map {
+            (Self.episodeIDString($0.element), $0.offset)
+        })
+        for item in try context.fetch(FetchDescriptor<StoredEpisodeRecord>()) {
+            item.queuePosition = positions[item.stableID]
+        }
+        playback.rate = metadata.rate.isFinite && metadata.rate > 0 ? metadata.rate : 1
+        playback.sleepDeadline = metadata.sleepDeadline
+        playback.sleepEndEpisodeKey = metadata.sleepEndEpisode.map(Self.episodeIDString)
+        if valid && [.pause, .background, .switchEpisode, .ended].contains(checkpoint.reason),
+           let account = try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first,
+           let generation = UUID(uuidString: account.generation) {
+            _ = try applyRemoteActions([], generation: generation, serverTime: nil, activeEpisodeID: nil)
+        }
+        try saveAndPublish(publishLibraryList: valid)
     }
 
-    // swiftlint:disable:next function_parameter_count cyclomatic_complexity function_body_length
-    func setPlaybackState(
-        current episodeID: EpisodeID?,
-        position: TimeInterval,
-        queue episodeIDs: [EpisodeID],
-        rate: Double,
-        sleepDeadline: Date?,
-        sleepEndEpisode: EpisodeID?
-    ) throws {
-        let queue = QueueState(current: episodeID, upcoming: episodeIDs).upcoming
-        let queueChanged = queue != snapshot.queue
-        let records = queueChanged ? try context.fetch(FetchDescriptor<StoredEpisodeRecord>()) : []
-        let recordsByID = Dictionary(uniqueKeysWithValues: records.map { ($0.stableID, $0) })
-        let currentKey = episodeID.map(Self.episodeIDString)
-        let currentRecord: StoredEpisodeRecord?
-        if let currentKey {
-            currentRecord = queueChanged
-                ? recordsByID[currentKey]
-                : try context.fetch(FetchDescriptor<StoredEpisodeRecord>(
-                    predicate: #Predicate { $0.stableID == currentKey }
-                )).first
-        } else {
-            currentRecord = nil
+    func beginListeningPass(_ episodeID: EpisodeID, at date: Date) throws -> ListeningState {
+        let key = Self.episodeIDString(episodeID)
+        guard let record = try context.fetch(FetchDescriptor<StoredEpisodeRecord>())
+            .first(where: { $0.stableID == key }) else { throw LibraryStoreError.unknownEpisode(episodeID) }
+        let old = Self.listeningState(record)
+        let state = ListeningRules.beginPass(old, passID: UUID(), at: Self.nextLocalWireDate(for: record, at: date))
+        Self.updateListening(record, state: state)
+        record.lastLocalWireTimestamp = Int(state.updatedAt!.timeIntervalSince1970)
+        record.controlRevision += 1
+        try enqueueListeningIntent(record, kind: "reset", at: state.updatedAt ?? date)
+        let playback = try playbackRecord()
+        if playback.currentEpisodeKey == key {
+            playback.sessionRevision += 1
+            playback.position = 0
+            playback.didReachEnd = false
         }
-        if let episodeID, currentRecord == nil {
-            throw LibraryStoreError.unknownEpisode(episodeID)
-        }
-        if let sleepEndEpisode,
-           queueChanged
-                ? recordsByID[Self.episodeIDString(sleepEndEpisode)] == nil
-                : !snapshot.episodes.contains(where: { $0.id == sleepEndEpisode }) {
-            throw LibraryStoreError.unknownEpisode(sleepEndEpisode)
-        }
+        try saveAndPublish(publishLibraryList: true)
+        listeningChanges.append(EpisodeListeningChange(
+            episodeID: episodeID, origin: .localExplicit,
+            oldControlRevision: record.controlRevision - 1, newControlRevision: record.controlRevision,
+            oldState: old, newState: state
+        ))
+        syncRequests.append(LibrarySyncRequest(domain: .playback, urgency: .immediate))
+        return state
+    }
 
-        if queueChanged {
-            for episodeID in queue where recordsByID[Self.episodeIDString(episodeID)] == nil {
-                throw LibraryStoreError.unknownEpisode(episodeID)
-            }
-            let positions = Dictionary(uniqueKeysWithValues: queue.enumerated().map {
-                (Self.episodeIDString($0.element), $0.offset)
-            })
-            for record in records {
-                let position = positions[record.stableID]
-                if record.queuePosition != position {
-                    record.queuePosition = position
-                }
-            }
-        }
-
-        let playbacks = try context.fetch(FetchDescriptor<StoredPlaybackRecord>())
-        let playback = playbacks.first ?? StoredPlaybackRecord()
-        if playbacks.isEmpty {
-            context.insert(playback)
-        }
-        let normalized = currentRecord.map {
-            ProgressRules.clampedPosition(position, duration: $0.duration)
-        } ?? ProgressRules.clampedPosition(position, duration: nil)
-        playback.currentEpisodeKey = currentKey
-        playback.position = normalized
-        playback.rate = rate.isFinite && rate > 0 ? rate : 1
-        playback.sleepDeadline = sleepDeadline
-        playback.sleepEndEpisodeKey = sleepEndEpisode.map(Self.episodeIDString)
-        let playbackChanged = currentRecord != nil
-            && (episodeID != snapshot.current || normalized != snapshot.position)
-        let crossedUnplayedBoundary = currentRecord.map { ($0.progress == 0) != (normalized == 0) } ?? false
-        if playbackChanged {
-            currentRecord?.lastListenedAt = Date()
-        }
-        if currentRecord?.progress != normalized {
-            currentRecord?.progress = normalized
-        }
-        let recordsSyncMutation = playbackChanged
-        let syncNeeded: Bool
-        if recordsSyncMutation, let currentRecord {
-            syncNeeded = try upsertSyncMarker(domain: .playback, entityID: currentRecord.stableID)
-        } else {
-            syncNeeded = false
-        }
-        var episodes = snapshot.episodes
-        if let currentRecord, let index = episodes.firstIndex(where: { $0.id == episodeID }) {
-            let published = episodes[index]
-            let changedMinute = Int(published.progress / 60) != Int(normalized / 60)
-            let changedCompletion = ProgressRules.isComplete(
-                position: published.progress,
-                duration: published.duration
-            ) != ProgressRules.isComplete(position: normalized, duration: currentRecord.duration)
-            let shouldRefreshEpisode = episodeID != snapshot.current
-                || crossedUnplayedBoundary
-                || changedMinute
-                || changedCompletion
-            if shouldRefreshEpisode,
-               published.progress != normalized
-                || published.lastListenedAt != currentRecord.lastListenedAt {
-                episodes[index] = Self.storedEpisodes(from: [currentRecord])[0]
-            }
-        }
-        try saveAndPublish(updatedSnapshot: LibrarySnapshot(
-            podcasts: snapshot.podcasts,
-            episodes: episodes,
-            current: episodeID,
-            position: normalized,
-            queue: queue,
-            downloads: snapshot.downloads,
-            rate: playback.rate,
-            sleepDeadline: sleepDeadline,
-            sleepEndEpisode: sleepEndEpisode
-        ), publishLibraryList: crossedUnplayedBoundary)
-        if syncNeeded {
-            syncRequests.append(LibrarySyncRequest(domain: .playback, urgency: .deferred))
-        }
+    func recordMediaDuration(_ duration: TimeInterval, for episodeID: EpisodeID) throws {
+        guard duration.isFinite && duration > 0 else { return }
+        let key = Self.episodeIDString(episodeID)
+        guard let record = try context.fetch(FetchDescriptor<StoredEpisodeRecord>())
+            .first(where: { $0.stableID == key }) else { throw LibraryStoreError.unknownEpisode(episodeID) }
+        record.observedDuration = duration
+        record.progress = min(record.progress, duration)
+        try promoteCompletionIntent(for: record)
+        try saveAndPublish()
     }
 
     func recordDownload(episodeID: EpisodeID, relativePath: String, byteCount: Int64) throws {
@@ -1173,29 +871,28 @@ actor LibraryDatabase {
             throw LibraryStoreError.unknownEpisode(episodeID)
         }
 
-        let wasUnplayed = record.progress == 0
-        if isPlayed {
-            guard let duration = record.duration, ProgressRules.hasKnownDuration(duration) else {
-                throw LibraryStoreError.durationUnavailable
-            }
-            guard record.progress != duration else {
-                return
-            }
-            record.progress = duration
-        } else {
-            guard record.progress != 0 else {
-                return
-            }
-            record.progress = 0
-        }
-        let syncNeeded = try upsertSyncMarker(domain: .playback, entityID: record.stableID)
-        try saveAndPublish(
-            updatedSnapshot: snapshotReplacingEpisode(record),
-            publishLibraryList: wasUnplayed != (record.progress == 0)
+        let old = Self.listeningState(record)
+        let now = Date()
+        let state = ListeningRules.setPlayed(
+            old, isPlayed: isPlayed, at: Self.nextLocalWireDate(for: record, at: now)
         )
-        if syncNeeded {
-            syncRequests.append(LibrarySyncRequest(domain: .playback, urgency: .immediate))
+        Self.updateListening(record, state: state)
+        record.lastLocalWireTimestamp = Int(state.updatedAt!.timeIntervalSince1970)
+        record.controlRevision += 1
+        let playback = try playbackRecord()
+        if playback.currentEpisodeKey == episodeKey && !isPlayed {
+            playback.sessionRevision += 1
+            playback.position = 0
+            playback.didReachEnd = false
         }
+        try enqueueListeningIntent(record, kind: isPlayed ? "completion" : "reset", at: state.updatedAt ?? now)
+        try saveAndPublish(publishLibraryList: true)
+        listeningChanges.append(EpisodeListeningChange(
+            episodeID: episodeID, origin: .localExplicit,
+            oldControlRevision: record.controlRevision - 1, newControlRevision: record.controlRevision,
+            oldState: old, newState: state
+        ))
+        syncRequests.append(LibrarySyncRequest(domain: .playback, urgency: .immediate))
     }
 
     @discardableResult
@@ -1204,6 +901,9 @@ actor LibraryDatabase {
             predicate: #Predicate { $0.feedID == feedID }
         ))
         let existing = Dictionary(uniqueKeysWithValues: records.map { ($0.stableID, $0) })
+        let enclosureAliases = Set(try context.fetch(FetchDescriptor<SchemaV6.StoredURLAliasRecord>())
+            .filter { $0.kindRaw == "episode" && $0.feedID == feedID }
+            .map { $0.targetID + "|" + $0.normalizedURL })
         let chapterEncoder = JSONEncoder()
 
         for (sourceOrder, episode) in episodes.enumerated() {
@@ -1213,6 +913,7 @@ actor LibraryDatabase {
             if existing[stableID] == nil {
                 context.insert(record)
                 records.append(record)
+                record.listenPassID = UUID().uuidString
             }
 
             record.stableID = stableID
@@ -1221,23 +922,48 @@ actor LibraryDatabase {
             record.title = episode.title
             record.author = episode.author
             record.episodeDescription = episode.description
-            record.enclosureURL = episode.enclosureURL.absoluteString
+            let suppliedEnclosure = episode.enclosureURL.absoluteString
+            if existing[stableID] == nil || record.enclosureURL == suppliedEnclosure
+                || !enclosureAliases.contains(stableID + "|" + suppliedEnclosure) {
+                record.enclosureURL = suppliedEnclosure
+            }
             record.publicationDate = episode.publicationDate
             if ProgressRules.hasKnownDuration(episode.duration) || !ProgressRules.hasKnownDuration(record.duration) {
                 record.duration = episode.duration
             }
+            try promoteCompletionIntent(for: record)
             record.artworkURL = episode.artworkURL?.absoluteString
             record.sourceOrder = sourceOrder
             record.chaptersData = try chapterEncoder.encode(episode.chapters)
+            try insertAlias(
+                kind: "episode", url: episode.enclosureURL,
+                feedID: feedID, target: stableID
+            )
         }
         return records
     }
-
     private func podcastRecord(matching podcastURL: URL) throws -> StoredPodcastRecord? {
         let address = podcastURL.absoluteString
-        return try context.fetch(FetchDescriptor<StoredPodcastRecord>(
-            predicate: #Predicate { $0.requestedURL == address || $0.effectiveURL == address }
-        )).first
+        let podcasts = try context.fetch(FetchDescriptor<StoredPodcastRecord>())
+        if let record = podcasts.first(where: { $0.requestedURL == address || $0.effectiveURL == address }) {
+            return record
+        }
+        let alias = try context.fetch(FetchDescriptor<SchemaV6.StoredURLAliasRecord>())
+            .first { $0.kindRaw == "feed" && $0.normalizedURL == address }
+        return podcasts.first { $0.feedID == alias?.targetID }
+    }
+    private func insertAlias(kind: String, url: URL, feedID: String?, target: String) throws {
+        guard let normalized = FeedURLNormalizer.normalize(url)?.absoluteString else { return }
+        let identifier = [kind, feedID ?? "", normalized].joined(separator: "|")
+        let aliases = try context.fetch(FetchDescriptor<SchemaV6.StoredURLAliasRecord>())
+        if aliases.contains(where: { $0.stableID == identifier }) { return }
+        let alias = SchemaV6.StoredURLAliasRecord()
+        alias.stableID = identifier
+        alias.kindRaw = kind
+        alias.normalizedURL = normalized
+        alias.feedID = feedID
+        alias.targetID = target
+        context.insert(alias)
     }
 
     private func makePodcastStub(url: URL) throws -> StoredPodcastRecord {
@@ -1257,40 +983,6 @@ actor LibraryDatabase {
         return record
     }
 
-    @discardableResult
-    private func ensurePodcastCursor(
-        generation: UUID,
-        feedID: String
-    ) -> StoredPodcastActionCursorRecord {
-        let key = Self.podcastCursorKey(generation: generation, feedID: feedID)
-        if let record = try? context.fetch(FetchDescriptor<StoredPodcastActionCursorRecord>())
-            .first(where: { $0.cursorIdentifier == key }) {
-            return record
-        }
-        let record = StoredPodcastActionCursorRecord(
-            cursorKey: key,
-            generation: generation,
-            feedID: feedID,
-            cursor: 0,
-            lastPulledAt: nil
-        )
-        context.insert(record)
-        return record
-    }
-
-    private func removeMarker(domain: GPodderSyncDomain, entityID: String) throws {
-        let key = "\(domain.rawValue)\u{1F}\(entityID)"
-        for marker in try context.fetch(FetchDescriptor<StoredSyncMarkerRecord>())
-        where marker.markerIdentifier == key {
-            context.delete(marker)
-        }
-    }
-
-    private func hasMarker(domain: GPodderSyncDomain, entityID: String) -> Bool {
-        let key = "\(domain.rawValue)\u{1F}\(entityID)"
-        return (try? context.fetch(FetchDescriptor<StoredSyncMarkerRecord>())
-            .contains { $0.markerIdentifier == key }) ?? false
-    }
 
     private func updateFeedMetadata(
         _ record: StoredPodcastRecord,
@@ -1316,102 +1008,173 @@ actor LibraryDatabase {
             subscriptionLastPulledAt: record.subscriptionLastPulledAt,
             actionLastPulledAt: record.actionLastPulledAt,
             lastFullActionPull: record.lastFullActionPull,
-            lastSuccessfulSync: record.lastSuccessfulSync
+            lastSuccessfulSync: record.lastSuccessfulSync,
+            credentialKey: record.credentialKey,
+            serverKindRaw: record.serverKindRaw,
+            actionCursorSupported: record.actionCursorSupported,
+            baselineComplete: record.baselineComplete,
+            needsFullRepair: record.needsFullRepair,
+            nextExchangeDomainRaw: record.nextExchangeDomainRaw
         )
+    }
+
+    private static func nextLocalWireDate(
+        for episode: StoredEpisodeRecord, at date: Date
+    ) -> Date {
+        let seconds = max(Int(date.timeIntervalSince1970), episode.lastLocalWireTimestamp + 1)
+        return Date(timeIntervalSince1970: TimeInterval(seconds))
+    }
+
+    private func enqueueListeningIntent(
+        _ episode: StoredEpisodeRecord, kind: String, at date: Date
+    ) throws {
+        guard let account = try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first,
+              let generation = UUID(uuidString: account.generation),
+              let podcast = try context.fetch(FetchDescriptor<StoredPodcastRecord>())
+                .first(where: { $0.feedID == episode.feedID }) else { return }
+        let wireTime = max(Int(date.timeIntervalSince1970), episode.lastLocalWireTimestamp)
+        episode.lastLocalWireTimestamp = wireTime
+        episode.listeningUpdatedAt = Date(timeIntervalSince1970: TimeInterval(wireTime))
+        if kind != "checkpoint" { episode.lastLocalExplicitAt = episode.listeningUpdatedAt }
+        episode.localRevision += 1
+        let duration = episode.observedDuration ?? episode.duration
+        let total = duration.flatMap { $0.isFinite && $0 > 0 ? Self.wholeSeconds($0) : nil }
+        let position: Int?
+        if kind == "reset" {
+            position = 0
+        } else if episode.playedState == true {
+            position = total
+        } else {
+            position = Self.wholeSeconds(episode.furthestProgress)
+        }
+        let action = GPodderEpisodeAction(
+            podcast: podcast.effectiveURL, episode: episode.enclosureURL, guid: episode.guid,
+            action: "play", timestamp: wireTime,
+            position: position, started: total.map { _ in 0 }, total: total,
+            device: account.deviceID
+        )
+        let payload = try JSONEncoder().encode(SyncOutboxEvent(
+            version: 1, subscribedURL: nil, isSubscribed: nil, action: action
+        ))
+        let markers = try context.fetch(FetchDescriptor<StoredSyncMarkerRecord>())
+        if kind == "checkpoint" {
+            for prior in markers where prior.generation == account.generation
+                && prior.domainRaw == GPodderSyncDomain.playback.rawValue
+                && prior.entityID == episode.stableID && prior.batchID == nil
+                && prior.kindRaw == "checkpoint" && prior.passID == episode.listenPassID {
+                context.delete(prior)
+            }
+        }
+        let marker = StoredSyncMarkerRecord(
+            markerKey: UUID().uuidString, generation: generation,
+            domainRaw: GPodderSyncDomain.playback.rawValue,
+            entityID: episode.stableID, modifiedAt: date
+        )
+        marker.kindRaw = kind
+        marker.passID = episode.listenPassID
+        marker.localRevision = episode.localRevision
+        marker.payloadData = payload
+        if kind == "completion" && total == nil { marker.blockedReason = "durationUnavailable" }
+        context.insert(marker)
+    }
+
+    private func promoteCompletionIntent(for episode: StoredEpisodeRecord) throws {
+        guard episode.playedState == true,
+              let duration = episode.observedDuration ?? episode.duration,
+              duration.isFinite && duration > 0 else { return }
+        let markers = try context.fetch(FetchDescriptor<StoredSyncMarkerRecord>())
+            .filter { $0.entityID == episode.stableID && $0.passID == episode.listenPassID
+                && $0.kindRaw == "completion" && $0.blockedReason == "durationUnavailable"
+                && $0.batchID == nil }
+        guard let account = try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first,
+              let generation = UUID(uuidString: account.generation) else { return }
+        for marker in markers {
+            guard let data = marker.payloadData,
+                  let old = try JSONDecoder().decode(SyncOutboxEvent.self, from: data).action
+            else { throw LibraryStoreError.saveFailed }
+            let total = Self.wholeSeconds(duration)
+            let complete = GPodderEpisodeAction(
+                podcast: old.podcast, episode: old.episode, guid: old.guid,
+                action: "play", timestamp: old.timestamp, position: total, started: 0, total: total,
+                device: old.device
+            )
+            episode.localRevision += 1
+            let replacement = StoredSyncMarkerRecord(
+                markerKey: UUID().uuidString, generation: generation,
+                domainRaw: GPodderSyncDomain.playback.rawValue,
+                entityID: episode.stableID, modifiedAt: marker.modifiedAt
+            )
+            replacement.kindRaw = "completion"
+            replacement.passID = marker.passID
+            replacement.localRevision = episode.localRevision
+            replacement.payloadData = try JSONEncoder().encode(SyncOutboxEvent(
+                version: 1, subscribedURL: nil, isSubscribed: nil, action: complete
+            ))
+            context.insert(replacement)
+            context.delete(marker)
+        }
     }
 
     @discardableResult
     private func upsertSyncMarker(
-        domain: GPodderSyncDomain,
-        entityID: String,
-        modifiedAt: Date = .now,
-        advancing: Bool = true
+        domain: GPodderSyncDomain, entityID: String,
+        modifiedAt: Date = .now, advancing: Bool = true
     ) throws -> Bool {
-        guard let account = try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first else {
-            return false
+        if domain == .subscriptions {
+            guard let podcast = try context.fetch(FetchDescriptor<StoredPodcastRecord>())
+                .first(where: { $0.feedID == entityID }) else { return false }
+            if advancing {
+                podcast.localSubscriptionRevision += 1
+                podcast.localSubscriptionChangedAt = modifiedAt
+            }
         }
-        let markerKey = "\(domain.rawValue)\u{1F}\(entityID)"
-        let records = try context.fetch(FetchDescriptor<StoredSyncMarkerRecord>())
-        if let record = records.first(where: { $0.markerIdentifier == markerKey }) {
-            record.generation = account.generation
-            record.domainRaw = domain.rawValue
-            record.entityID = entityID
-            record.modifiedAt = advancing
-                ? max(modifiedAt, record.modifiedAt.addingTimeInterval(0.001))
-                : max(modifiedAt, record.modifiedAt)
-        } else {
-            guard let generation = UUID(uuidString: account.generation) else { return false }
-            context.insert(StoredSyncMarkerRecord(
-                markerKey: markerKey,
-                generation: generation,
-                domainRaw: domain.rawValue,
-                entityID: entityID,
-                modifiedAt: modifiedAt
-            ))
+        guard let account = try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first,
+              let generation = UUID(uuidString: account.generation) else { return false }
+        if domain == .playback {
+            guard let episode = try context.fetch(FetchDescriptor<StoredEpisodeRecord>())
+                .first(where: { $0.stableID == entityID }) else { return false }
+            try enqueueListeningIntent(episode, kind: "checkpoint", at: modifiedAt)
+            return true
         }
+        guard let podcast = try context.fetch(FetchDescriptor<StoredPodcastRecord>())
+            .first(where: { $0.feedID == entityID }) else { return false }
+        for marker in try context.fetch(FetchDescriptor<StoredSyncMarkerRecord>())
+        where marker.generation == account.generation && marker.domainRaw == domain.rawValue
+            && marker.entityID == entityID && marker.batchID == nil {
+            context.delete(marker)
+        }
+        let marker = StoredSyncMarkerRecord(
+            markerKey: UUID().uuidString, generation: generation,
+            domainRaw: domain.rawValue, entityID: entityID, modifiedAt: modifiedAt
+        )
+        marker.kindRaw = "subscription"
+        marker.localRevision = podcast.localSubscriptionRevision
+        marker.payloadData = try JSONEncoder().encode(SyncOutboxEvent(
+            version: 1, subscribedURL: podcast.effectiveURL,
+            isSubscribed: podcast.isSubscribed, action: nil
+        ))
+        context.insert(marker)
         return true
     }
 
-    private func removeMatchingMarkers(_ sent: [GPodderSyncMarkerSnapshot]) throws {
-        guard !sent.isEmpty else { return }
-        let sentByIdentifier = Dictionary(uniqueKeysWithValues: sent.map { ($0.markerKey, $0) })
-        for marker in try context.fetch(FetchDescriptor<StoredSyncMarkerRecord>()) {
-            guard let snapshot = sentByIdentifier[marker.markerIdentifier],
-                  marker.generation == snapshot.generation.uuidString,
-                  marker.modifiedAt == snapshot.modifiedAt
-            else { continue }
-            context.delete(marker)
-        }
-    }
 
     private func deleteAccountScopedSyncRows() throws {
-        for marker in try context.fetch(FetchDescriptor<StoredSyncMarkerRecord>()) {
-            context.delete(marker)
+        for row in try context.fetch(FetchDescriptor<StoredSyncMarkerRecord>()) { context.delete(row) }
+        for row in try context.fetch(FetchDescriptor<SchemaV6.StoredSyncBatchRecord>()) { context.delete(row) }
+        for row in try context.fetch(FetchDescriptor<SchemaV6.StoredRemoteActionRecord>()) { context.delete(row) }
+        for row in try context.fetch(FetchDescriptor<SchemaV6.StoredRemoteActionHeadRecord>()) {
+            context.delete(row)
         }
-        for cursor in try context.fetch(FetchDescriptor<StoredPodcastActionCursorRecord>()) {
-            context.delete(cursor)
+        for row in try context.fetch(FetchDescriptor<SchemaV6.StoredSyncSubscriptionRecord>()) {
+            context.delete(row)
         }
+        for row in try context.fetch(FetchDescriptor<SchemaV6.StoredSyncDomainRecord>()) { context.delete(row) }
     }
 
     private func rollbackChanges() {
         context.rollback()
     }
 
-    private static func podcastCursorKey(generation: UUID, feedID: String) -> String {
-        "\(generation.uuidString)\u{1F}\(feedID)"
-    }
-
-    private func episodeMutation(
-        for record: StoredEpisodeRecord,
-        action: String,
-        at date: Date
-    ) -> GPodderEpisodeAction? {
-        guard let podcast = try? context.fetch(FetchDescriptor<StoredPodcastRecord>()).first(where: {
-            $0.feedID == record.feedID
-        }) else {
-            return nil
-        }
-        let total = record.duration.map(Self.wholeSeconds)
-        let position = Self.wholeSeconds(record.progress)
-        let serverPosition: Int
-        if let total, total > 0,
-           ProgressRules.isComplete(position: record.progress, duration: record.duration) {
-            serverPosition = total
-        } else {
-            serverPosition = position
-        }
-        return GPodderEpisodeAction(
-            podcast: podcast.requestedURL,
-            episode: record.enclosureURL,
-            guid: record.guid,
-            action: action,
-            timestamp: Int(date.timeIntervalSince1970),
-            position: serverPosition,
-            started: total.map { _ in 0 },
-            total: total,
-            device: nil
-        )
-    }
 
     private static func wholeSeconds(_ value: TimeInterval) -> Int {
         guard value.isFinite, value > 0 else { return 0 }
@@ -1436,7 +1199,9 @@ actor LibraryDatabase {
             downloads: downloads ?? snapshot.downloads,
             rate: snapshot.rate,
             sleepDeadline: snapshot.sleepDeadline,
-            sleepEndEpisode: snapshot.sleepEndEpisode
+            sleepEndEpisode: snapshot.sleepEndEpisode,
+            sessionRevision: snapshot.sessionRevision,
+            didReachEnd: snapshot.didReachEnd
         )
     }
     private func saveAndPublish(
@@ -1490,7 +1255,10 @@ actor LibraryDatabase {
             categories: record.categoriesData.flatMap {
                 try? JSONDecoder().decode([PodcastCategory].self, from: $0)
             } ?? [],
-            copyright: record.copyright
+            copyright: record.copyright,
+            notificationsEnabled: record.notificationsEnabled,
+            lastFeedCheckedAt: record.lastFeedCheckedAt,
+            nextFeedAttemptAt: record.nextFeedAttemptAt
         )
     }
 
@@ -1554,7 +1322,9 @@ actor LibraryDatabase {
             downloads: downloads,
             rate: playback.map { $0.rate.isFinite && $0.rate > 0 ? $0.rate : 1 } ?? 1,
             sleepDeadline: playback?.sleepDeadline,
-            sleepEndEpisode: playback?.sleepEndEpisodeKey.flatMap { episodeIDs[$0] }
+            sleepEndEpisode: playback?.sleepEndEpisodeKey.flatMap { episodeIDs[$0] },
+            sessionRevision: playback?.sessionRevision ?? 0,
+            didReachEnd: playback?.didReachEnd ?? false
         )
     }
 
@@ -1581,14 +1351,636 @@ actor LibraryDatabase {
                     description: record.episodeDescription,
                     enclosureURL: URL(string: record.enclosureURL)!,
                     publicationDate: record.publicationDate,
-                    duration: record.duration,
+                    duration: record.observedDuration ?? record.duration,
                     artworkURL: record.artworkURL.flatMap(URL.init(string:)),
                     progress: record.progress,
+                    listening: listeningState(record),
+                    controlRevision: record.controlRevision,
                     lastListenedAt: record.lastListenedAt,
                     download: download,
                     chaptersData: record.chaptersData
                 )
             }
+    }
+    private static func listeningState(_ record: StoredEpisodeRecord) -> ListeningState {
+        ListeningState(
+            passID: UUID(uuidString: record.listenPassID ?? "") ?? UUID(),
+            passStartedAt: record.listenPassStartedAt,
+            position: record.progress,
+            furthestPosition: record.furthestProgress,
+            isPlayed: record.playedState ?? false,
+            completedAt: record.completedAt,
+            updatedAt: record.listeningUpdatedAt,
+            lastLocalSeekAt: record.lastLocalSeekAt,
+            lastLocalExplicitAt: record.lastLocalExplicitAt
+        )
+    }
+
+    private static func updateListening(_ record: StoredEpisodeRecord, state: ListeningState) {
+        record.listenPassID = state.passID.uuidString
+        record.listenPassStartedAt = state.passStartedAt
+        record.progress = state.position
+        record.furthestProgress = state.furthestPosition
+        record.playedState = state.isPlayed
+        record.completedAt = state.completedAt
+        record.listeningUpdatedAt = state.updatedAt
+        record.lastLocalSeekAt = state.lastLocalSeekAt
+        record.lastLocalExplicitAt = state.lastLocalExplicitAt
+    }
+    func setCredentialKey(_ pointer: String, expectedGeneration: UUID) throws {
+        try requireGeneration(expectedGeneration)
+        let account = try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first!
+        account.credentialKey = pointer
+        try saveAndPublish(publishSnapshot: false)
+    }
+
+    func updateSyncAccountCapabilities(
+        serverKindRaw: String, actionCursorSupported: Bool?, expectedGeneration: UUID
+    ) throws {
+        try requireGeneration(expectedGeneration)
+        let account = try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first!
+        account.serverKindRaw = serverKindRaw
+        account.actionCursorSupported = actionCursorSupported
+        try saveAndPublish(publishSnapshot: false)
+    }
+    func advanceExchangeDomain(expectedGeneration: UUID) throws {
+        try requireGeneration(expectedGeneration)
+        let account = try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first!
+        account.nextExchangeDomainRaw = account.nextExchangeDomainRaw == "subscriptions"
+            ? "playback" : "subscriptions"
+        try saveAndPublish(publishSnapshot: false)
+    }
+    func finishFullRepair(at date: Date, expectedGeneration: UUID) throws {
+        try requireGeneration(expectedGeneration)
+        let account = try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first!
+        account.needsFullRepair = false
+        account.lastFullActionPull = date
+        try saveAndPublish(publishSnapshot: false)
+    }
+    private func setServerSubscription(_ feedID: String, membership: Bool, generation: UUID) throws {
+        let identifier = generation.uuidString + "|" + feedID
+        let rows = try context.fetch(FetchDescriptor<SchemaV6.StoredSyncSubscriptionRecord>())
+        let row = rows.first { $0.feedID == feedID && $0.generation == generation.uuidString }
+            ?? SchemaV6.StoredSyncSubscriptionRecord()
+        if row.generation.isEmpty {
+            row[keyPath: \.key] = identifier
+            row.feedID = feedID
+            row.generation = generation.uuidString
+            context.insert(row)
+        }
+        row.serverSubscribed = membership
+    }
+    func syncDomainStatuses() throws -> [SyncDomainStatus] {
+        let generation = try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first?.generation
+        let domains = try context.fetch(FetchDescriptor<SchemaV6.StoredSyncDomainRecord>())
+        let markers = try context.fetch(FetchDescriptor<StoredSyncMarkerRecord>())
+        return [GPodderSyncDomain.subscriptions, .playback].map { domain in
+            let row = domains.first { $0.generation == generation && $0.domainRaw == domain.rawValue }
+            let rows = markers.filter { $0.generation == generation && $0.domainRaw == domain.rawValue }
+            return SyncDomainStatus(
+                domain: domain, lastSuccessfulAt: row?.lastSuccessfulAt,
+                failureCount: row?.failureCount ?? 0, retryAt: row?.retryAt,
+                errorCode: row?.errorCode, errorMessage: row?.errorMessage,
+                pendingCount: rows.count, blockedCount: rows.filter { $0.blockedReason != nil }.count
+            )
+        }
+    }
+    func recordSyncDomainResult(
+        domain: GPodderSyncDomain, at date: Date, errorCode: String?,
+        errorMessage: String?, retryAt: Date?, expectedGeneration: UUID
+    ) throws {
+        try requireGeneration(expectedGeneration)
+        let identifier = expectedGeneration.uuidString + "|" + domain.rawValue
+        let rows = try context.fetch(FetchDescriptor<SchemaV6.StoredSyncDomainRecord>())
+        let row = rows.first { $0.generation == expectedGeneration.uuidString
+            && $0.domainRaw == domain.rawValue } ?? SchemaV6.StoredSyncDomainRecord()
+        if row.generation.isEmpty {
+            row[keyPath: \.key] = identifier
+            row.generation = expectedGeneration.uuidString
+            row.domainRaw = domain.rawValue
+            context.insert(row)
+        }
+        if errorCode == nil {
+            row.lastSuccessfulAt = date
+            row.failureCount = 0
+        } else {
+            row.failureCount += 1
+        }
+        row.errorCode = errorCode
+        row.errorMessage = errorMessage
+        row.retryAt = retryAt
+        let account = try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first!
+        let dates = [GPodderSyncDomain.subscriptions, .playback].compactMap { current in
+            if current == domain { return row.lastSuccessfulAt }
+            return rows.first { $0.domainRaw == current.rawValue
+                && $0.generation == account.generation }?.lastSuccessfulAt
+        }
+        account.lastSuccessfulSync = dates.count == 2 ? dates.min() : nil
+        try saveAndPublish(publishSnapshot: false)
+    }
+    func syncBatches(expectedGeneration: UUID) throws -> [SyncCapturedBatch] {
+        try requireGeneration(expectedGeneration)
+        return try context.fetch(FetchDescriptor<SchemaV6.StoredSyncBatchRecord>())
+            .filter { $0.generation == expectedGeneration.uuidString }
+            .sorted { $0.capturedAt < $1.capturedAt }
+            .compactMap(Self.batchSnapshot)
+    }
+
+    private static func batchSnapshot(_ row: SchemaV6.StoredSyncBatchRecord) -> SyncCapturedBatch? {
+        guard let id = UUID(uuidString: row[keyPath: \.key]),
+              let domain = GPodderSyncDomain(rawValue: row.domainRaw),
+              let state = SyncBatchState(rawValue: row.stateRaw) else { return nil }
+        return SyncCapturedBatch(id: id, domain: domain, body: row.body, state: state)
+    }
+
+    private struct CapturedEventID: Codable {
+        let id: String
+        let revision: Int64
+    }
+    func captureSyncBatch(
+        domain: GPodderSyncDomain, limit: Int, expectedGeneration: UUID
+    ) throws -> SyncCapturedBatch? {
+        try requireGeneration(expectedGeneration)
+        let rows = try context.fetch(FetchDescriptor<StoredSyncMarkerRecord>())
+            .filter { $0.generation == expectedGeneration.uuidString && $0.domainRaw == domain.rawValue }
+            .sorted { ($0.entityID, $0.modifiedAt, $0.markerIdentifier)
+                < ($1.entityID, $1.modifiedAt, $1.markerIdentifier) }
+        let claimed = Set(rows.filter { $0.batchID != nil }.map(\.entityID))
+        let deferred = Set<String>(try context.fetch(FetchDescriptor<SchemaV6.StoredRemoteActionRecord>())
+            .filter { $0.generation == expectedGeneration.uuidString
+                && $0.waitingReason == "activePlaybackBoundary" }
+            .compactMap { action in
+                try? JSONDecoder().decode(GPodderEpisodeAction.self, from: action.encodedAction)
+            }
+            .compactMap { action -> String? in
+                guard let url = URL(string: action.podcast),
+                      let podcast = try? podcastRecord(matching: url) else { return nil }
+                return action.guid.map {
+                    Self.episodeIDString(EpisodeID(feedID: FeedID(rawValue: podcast.feedID), guid: $0))
+                }
+            })
+        let selected = Array(rows.filter { $0.batchID == nil && !claimed.contains($0.entityID)
+            && !deferred.contains($0.entityID) && !$0.evidenceUploaded
+            && ($0.blockedReason == nil || $0.blockedReason == "durationUnavailable") }
+            .prefix(max(0, min(100, limit))))
+        guard !selected.isEmpty else { return nil }
+        let events = try selected.map { row -> SyncOutboxEvent in
+            guard let data = row.payloadData else { throw LibraryStoreError.saveFailed }
+            return try JSONDecoder().decode(SyncOutboxEvent.self, from: data)
+        }
+        let body: Data
+        switch domain {
+        case .subscriptions:
+            let additions = events.compactMap { $0.isSubscribed == true ? $0.subscribedURL : nil }
+            let removals = events.compactMap { $0.isSubscribed == false ? $0.subscribedURL : nil }
+            body = try JSONSerialization.data(withJSONObject: ["add": additions, "remove": removals],
+                                              options: [.sortedKeys])
+        case .playback:
+            let kind = try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first?.serverKindRaw
+            let actions = events.compactMap { $0.action }.map { action in
+                if kind == GPodderServerKind.nextcloud.rawValue && action.action == "new" {
+                    return GPodderEpisodeAction(
+                        podcast: action.podcast, episode: action.episode, guid: action.guid,
+                        action: "play", timestamp: action.timestamp, position: 0,
+                        started: action.total.map { _ in 0 }, total: action.total, device: action.device
+                    )
+                }
+                return action
+            }
+            guard actions.count == selected.count else { throw LibraryStoreError.saveFailed }
+            body = try JSONEncoder().encode(actions)
+        }
+        let id = UUID()
+        let batch = SchemaV6.StoredSyncBatchRecord()
+        batch[keyPath: \.key] = id.uuidString
+        batch.generation = expectedGeneration.uuidString
+        batch.domainRaw = domain.rawValue
+        batch.capturedAt = .now
+        batch.body = body
+        batch.eventIDsAndRevisions = try JSONEncoder().encode(
+            selected.map { CapturedEventID(id: $0.markerIdentifier, revision: $0.localRevision) }
+        )
+        context.insert(batch)
+        for row in selected { row.batchID = id.uuidString }
+        try saveAndPublish(publishSnapshot: false)
+        return Self.batchSnapshot(batch)
+    }
+    func markSyncBatchUncertain(batchID: UUID, expectedGeneration: UUID) throws {
+        try requireGeneration(expectedGeneration)
+        guard let batch = try syncBatchRecord(batchID) else { return }
+        batch.stateRaw = SyncBatchState.uncertain.rawValue
+        try saveAndPublish(publishSnapshot: false)
+    }
+
+    func releaseSyncBatch(batchID: UUID, expectedGeneration: UUID) throws {
+        try requireGeneration(expectedGeneration)
+        guard let batch = try syncBatchRecord(batchID) else { return }
+        for row in try context.fetch(FetchDescriptor<StoredSyncMarkerRecord>())
+        where row.batchID == batchID.uuidString && row.generation == expectedGeneration.uuidString {
+            row.batchID = nil
+        }
+        context.delete(batch)
+        try saveAndPublish(publishSnapshot: false)
+    }
+
+    private func syncBatchRecord(_ id: UUID) throws -> SchemaV6.StoredSyncBatchRecord? {
+        try context.fetch(FetchDescriptor<SchemaV6.StoredSyncBatchRecord>())
+            .first { $0[keyPath: \.key] == id.uuidString }
+    }
+
+    func reconcileSyncBatch(batchID: UUID, expectedGeneration: UUID) throws -> SyncCapturedBatch? {
+        try requireGeneration(expectedGeneration)
+        guard let batch = try syncBatchRecord(batchID) else { return nil }
+        let claimed = try context.fetch(FetchDescriptor<StoredSyncMarkerRecord>())
+            .filter { $0.batchID == batchID.uuidString }
+        let rows = try JSONDecoder().decode([CapturedEventID].self, from: batch.eventIDsAndRevisions)
+        guard claimed.count == rows.count && claimed.allSatisfy({ row in
+            rows.contains { $0.id == row.markerIdentifier && $0.revision == row.localRevision }
+        }) else {
+            for row in claimed { row.batchID = nil }
+            context.delete(batch)
+            try saveAndPublish(publishSnapshot: false)
+            return nil
+        }
+        let episodes = try context.fetch(FetchDescriptor<StoredEpisodeRecord>())
+        let deferredEntities = Set<String>(try context.fetch(FetchDescriptor<SchemaV6.StoredRemoteActionRecord>())
+            .filter { $0.generation == expectedGeneration.uuidString
+                && $0.waitingReason == "activePlaybackBoundary" }
+            .compactMap { action in
+                try? JSONDecoder().decode(GPodderEpisodeAction.self, from: action.encodedAction)
+            }
+            .compactMap { action -> String? in
+                guard let url = URL(string: action.podcast),
+                      let podcast = try? podcastRecord(matching: url),
+                      let guid = action.guid else { return nil }
+                return Self.episodeIDString(EpisodeID(feedID: FeedID(rawValue: podcast.feedID), guid: guid))
+            })
+        if claimed.contains(where: { deferredEntities.contains($0.entityID) }) { return nil }
+        let heads = try context.fetch(FetchDescriptor<SchemaV6.StoredRemoteActionHeadRecord>())
+        var mustRecapture = false
+        var retired = Set<String>()
+        for row in claimed {
+            guard row.domainRaw == GPodderSyncDomain.playback.rawValue,
+                  let episode = episodes.first(where: { $0.stableID == row.entityID }),
+                  let data = row.payloadData,
+                  let action = try JSONDecoder().decode(SyncOutboxEvent.self, from: data).action
+            else { continue }
+            let head = heads.first { $0.generation == expectedGeneration.uuidString
+                && $0.episodeID == row.entityID }
+            if row.passID != episode.listenPassID
+                || row.kindRaw == "checkpoint" && (head?.eventTime ?? .distantPast) > row.modifiedAt
+                    && episode.furthestProgress > TimeInterval(action.position ?? 0) {
+                retired.insert(row.markerIdentifier)
+                context.delete(row)
+                mustRecapture = true
+            }
+        }
+        if mustRecapture {
+            for row in claimed where !retired.contains(row.markerIdentifier) { row.batchID = nil }
+            context.delete(batch)
+            try saveAndPublish(publishSnapshot: false)
+            return nil
+        }
+        return Self.batchSnapshot(batch)
+    }
+
+    func acknowledgeSyncBatch(
+        batchID: UUID, rewrites: [String: String], expectedGeneration: UUID
+    ) throws {
+        try requireGeneration(expectedGeneration)
+        guard let batch = try syncBatchRecord(batchID) else { throw LibraryStoreError.saveFailed }
+        let claimed = try context.fetch(FetchDescriptor<StoredSyncMarkerRecord>())
+            .filter { $0.batchID == batchID.uuidString && $0.generation == expectedGeneration.uuidString }
+        let captured = try JSONDecoder().decode([CapturedEventID].self, from: batch.eventIDsAndRevisions)
+        guard captured.count == claimed.count && claimed.allSatisfy({ row in
+            captured.contains { $0.id == row.markerIdentifier && $0.revision == row.localRevision }
+        }) else { throw LibraryStoreError.saveFailed }
+        for row in claimed {
+            guard let data = row.payloadData else { throw LibraryStoreError.saveFailed }
+            let event = try JSONDecoder().decode(SyncOutboxEvent.self, from: data)
+            let originalURL = event.subscribedURL ?? event.action?.episode
+            if let originalURL, let rewritten = rewrites[originalURL] {
+                guard let normalized = FeedURLNormalizer.normalize(URL(string: rewritten) ?? URL(fileURLWithPath: "/"))
+                else {
+                    row.batchID = nil
+                    row.blockedReason = "rejectedURL"
+                    continue
+                }
+                let kind = event.subscribedURL == nil ? "episode" : "feed"
+                let feedID = kind == "episode"
+                    ? try context.fetch(FetchDescriptor<StoredEpisodeRecord>())
+                        .first { $0.stableID == row.entityID }?.feedID : nil
+                let identifier = [kind, feedID ?? "", normalized.absoluteString].joined(separator: "|")
+                let aliases = try context.fetch(FetchDescriptor<SchemaV6.StoredURLAliasRecord>())
+                if aliases.contains(where: { $0.stableID == identifier && $0.targetID != row.entityID }) {
+                    row.batchID = nil
+                    row.blockedReason = "identityConflict"
+                    continue
+                }
+                if !aliases.contains(where: { $0.stableID == identifier }) {
+                    let alias = SchemaV6.StoredURLAliasRecord()
+                    alias.stableID = identifier
+                    alias.kindRaw = kind
+                    alias.normalizedURL = normalized.absoluteString
+                    alias.feedID = feedID
+                    alias.targetID = row.entityID
+                    context.insert(alias)
+                }
+                if kind == "feed" {
+                    if let podcast = try context.fetch(FetchDescriptor<StoredPodcastRecord>())
+                        .first(where: { $0.feedID == row.entityID }) {
+                        podcast.effectiveURL = normalized.absoluteString
+                    }
+                } else if let episode = try context.fetch(FetchDescriptor<StoredEpisodeRecord>())
+                    .first(where: { $0.stableID == row.entityID }) {
+                    episode.enclosureURL = normalized.absoluteString
+                }
+            }
+            if row.blockedReason == "durationUnavailable" {
+                row.evidenceUploaded = true
+                row.batchID = nil
+            } else if row.batchID != nil {
+                if let subscribed = event.isSubscribed {
+                    try setServerSubscription(row.entityID, membership: subscribed, generation: expectedGeneration)
+                }
+                context.delete(row)
+            }
+        }
+        context.delete(batch)
+        try saveAndPublish(publishSnapshot: false)
+    }
+    private func applyRemoteActions(
+        _ actions: [GPodderEpisodeAction], generation: UUID,
+        serverTime: Date?, activeEpisodeID: EpisodeID?
+    ) throws -> Bool {
+        let lookup = try remoteEpisodeActionLookup()
+        let inbox = try context.fetch(FetchDescriptor<SchemaV6.StoredRemoteActionRecord>())
+        var changed = false
+        for action in actions where action.action == "new" || action.action == "play" {
+            let identity = [
+                action.podcast, action.episode, action.guid ?? "<absent>",
+                action.device ?? "<absent>", action.action,
+                action.timestamp.map(String.init) ?? "<absent>",
+                action.position.map(String.init) ?? "<absent>",
+                action.started.map(String.init) ?? "<absent>",
+                action.total.map(String.init) ?? "<absent>"
+            ].joined(separator: "\u{1F}")
+            let fingerprint = SHA256.hash(data: Data(identity.utf8))
+                .map { String(format: "%02x", $0) }.joined()
+            let identifier = generation.uuidString + "|" + fingerprint
+            if inbox.contains(where: { $0[keyPath: \.key] == identifier }) { continue }
+            let row = SchemaV6.StoredRemoteActionRecord()
+            row[keyPath: \.key] = identifier
+            row.generation = generation.uuidString
+            row.podcastURL = FeedURLNormalizer.normalize(action.podcast)?.absoluteString ?? action.podcast
+            row.enclosureURL = FeedURLNormalizer.normalize(action.episode)?.absoluteString ?? action.episode
+            row.guid = action.guid
+            row.device = action.device
+            row.eventTime = action.timestamp.map { Date(timeIntervalSince1970: TimeInterval($0)) }
+            row.responseServerTime = serverTime
+            row.encodedAction = try JSONEncoder().encode(action)
+            row.waitingReason = "unknownEpisode"
+            context.insert(row)
+        }
+        let rows = try context.fetch(FetchDescriptor<SchemaV6.StoredRemoteActionRecord>())
+            .filter { $0.generation == generation.uuidString }
+            .sorted { ($0.eventTime ?? .distantPast, $0[keyPath: \.key])
+                < ($1.eventTime ?? .distantPast, $1[keyPath: \.key]) }
+        var headRows = try context.fetch(FetchDescriptor<SchemaV6.StoredRemoteActionHeadRecord>())
+        for row in rows {
+            let action = try JSONDecoder().decode(GPodderEpisodeAction.self, from: row.encodedAction)
+            guard let url = URL(string: row.podcastURL),
+                  let podcast = try podcastRecord(matching: url),
+                  let episode = remoteEpisodeRecord(for: action, podcast: podcast, lookup: lookup)
+            else { continue }
+            let episodeID = Self.episodeID(episode)
+            let event = ListeningEvent(
+                fingerprint: String(row[keyPath: \.key].split(separator: "|").last ?? ""),
+                timestamp: row.eventTime, responseServerTime: row.responseServerTime,
+                device: action.device,
+                action: action.action == "new" ? .new : .play,
+                position: action.position.map(TimeInterval.init),
+                started: action.started.map(TimeInterval.init),
+                total: action.total.map(TimeInterval.init)
+            )
+            let headID = generation.uuidString + "|" + episode.stableID
+            let headRow = headRows.first { $0[keyPath: \.key] == headID }
+            let head = headRow.map { row in
+                RemoteListeningHead(
+                    timestamp: row.eventTime, fingerprint: row.fingerprint,
+                    action: (try? JSONDecoder().decode(GPodderEpisodeAction.self, from: row.encodedAction))
+                        .map { $0.action == "new" ? .new : .play } ?? .other
+                )
+            }
+            let old = Self.listeningState(episode)
+            let reduced = ListeningRules.remote(old, event: event, head: head)
+            if reduced.didStartPass && activeEpisodeID == episodeID {
+                row.waitingReason = "activePlaybackBoundary"
+                continue
+            }
+            if reduced.didApply {
+                Self.updateListening(episode, state: reduced.state)
+                if reduced.didStartPass {
+                    episode.controlRevision += 1
+                    let playback = try playbackRecord()
+                    if playback.currentEpisodeKey == episode.stableID {
+                        playback.sessionRevision += 1
+                        playback.position = reduced.state.position
+                        playback.didReachEnd = false
+                    }
+                }
+                if episode.observedDuration == nil && episode.duration == nil,
+                   let total = event.total { episode.duration = total }
+                listeningChanges.append(EpisodeListeningChange(
+                    episodeID: episodeID, origin: .remote,
+                    oldControlRevision: episode.controlRevision - (reduced.didStartPass ? 1 : 0),
+                    newControlRevision: episode.controlRevision, oldState: old, newState: reduced.state
+                ))
+                changed = true
+            }
+            if let nextHead = reduced.head, nextHead != head {
+                let record = headRow ?? SchemaV6.StoredRemoteActionHeadRecord()
+                if headRow == nil {
+                    record[keyPath: \.key] = headID
+                    record.generation = generation.uuidString
+                    record.episodeID = episode.stableID
+                    context.insert(record)
+                    headRows.append(record)
+                }
+                record.eventTime = nextHead.timestamp
+                record.fingerprint = nextHead.fingerprint
+                record.encodedAction = row.encodedAction
+            }
+            context.delete(row)
+        }
+        return changed
+    }
+    func feedRefreshCandidates(
+        now: Date, feedIDs: Set<FeedID>? = nil, force: Bool = false
+    ) throws -> [FeedRefreshCandidate] {
+        try context.fetch(FetchDescriptor<StoredPodcastRecord>())
+            .filter { record in
+                record.isSubscribed
+                    && (feedIDs == nil || feedIDs!.contains(FeedID(rawValue: record.feedID)))
+                    && (record.retryAfter == nil || record.retryAfter! <= now)
+                    && (force || record.nextFeedAttemptAt == nil || record.nextFeedAttemptAt! <= now)
+            }
+            .sorted {
+                ($0.lastFeedCheckedAt ?? .distantPast, $0.feedID)
+                    < ($1.lastFeedCheckedAt ?? .distantPast, $1.feedID)
+            }
+            .compactMap { record in
+                guard let url = URL(string: record.effectiveURL) else { return nil }
+                return FeedRefreshCandidate(
+                    feedID: FeedID(rawValue: record.feedID), url: url,
+                    validators: FeedRequestValidators(etag: record.etag, lastModified: record.lastModified)
+                )
+            }
+    }
+
+    func nextFeedRefreshDate(now: Date) throws -> Date? {
+        try context.fetch(FetchDescriptor<StoredPodcastRecord>())
+            .filter(\.isSubscribed)
+            .map { max($0.nextFeedAttemptAt ?? now, $0.retryAfter ?? .distantPast) }
+            .min()
+    }
+
+    func beginFeedAttempt(feedID: FeedID, at date: Date) throws -> Bool {
+        guard let record = try context.fetch(FetchDescriptor<StoredPodcastRecord>())
+            .first(where: { $0.feedID == feedID.rawValue }),
+              record.isSubscribed && (record.retryAfter == nil || record.retryAfter! <= date)
+        else { return false }
+        record.lastFeedAttemptAt = date
+        try saveAndPublish(publishSnapshot: false)
+        return true
+    }
+
+    func setNotificationsEnabled(_ enabled: Bool, for feedID: FeedID) throws {
+        guard let podcast = try context.fetch(FetchDescriptor<StoredPodcastRecord>())
+            .first(where: { $0.feedID == feedID.rawValue }) else { return }
+        podcast.notificationsEnabled = enabled
+        if enabled { podcast.notificationBaselineReady = false; podcast.nextFeedAttemptAt = nil }
+        else { try suppressNotifications(feedID: podcast.feedID) }
+        try saveAndPublish()
+    }
+
+    private func suppressNotifications(feedID: String) throws {
+        for row in try context.fetch(FetchDescriptor<SchemaV6.StoredEpisodeNotificationRecord>())
+        where row.feedID == feedID && row.deliveryStateRaw == "pending" {
+            row.deliveryStateRaw = "suppressed"
+        }
+    }
+    func commitFeedRefresh(
+        feedID: FeedID, outcome: FeedRefreshCommitOutcome,
+        at date: Date, alertsAuthorized: Bool
+    ) throws {
+        guard let record = try context.fetch(FetchDescriptor<StoredPodcastRecord>())
+            .first(where: { $0.feedID == feedID.rawValue }), record.isSubscribed
+        else { return }
+        switch outcome {
+        case .failed(let retryAfter):
+            record.feedFailureCount += 1
+            let seconds = min(3600.0, 60.0 * pow(2.0, Double(min(record.feedFailureCount - 1, 6))))
+            record.nextFeedAttemptAt = max(date.addingTimeInterval(seconds), retryAfter ?? .distantPast)
+            record.retryAfter = retryAfter
+        case .notModified(let metadata):
+            let hadValidators = record.etag != nil || record.lastModified != nil
+            updateFeedMetadata(record, metadata: metadata)
+            if hadValidators {
+                record.lastFeedCheckedAt = date
+                record.feedFailureCount = 0
+                record.nextFeedAttemptAt = date.addingTimeInterval(3600)
+                record.notificationBaselineReady = true
+            } else {
+                record.etag = nil
+                record.lastModified = nil
+                record.nextFeedAttemptAt = date.addingTimeInterval(60)
+            }
+        case .modified(let podcast, let metadata):
+            let oldRows = try context.fetch(FetchDescriptor<StoredEpisodeRecord>())
+                .filter { $0.feedID == record.feedID }
+            let previousIDs = Set(oldRows.map(\.stableID))
+            let newestPublished = oldRows.compactMap(\.publicationDate).max()
+            let baselineReady = record.notificationBaselineReady
+            record.title = podcast.title
+            record.author = podcast.author
+            record.podcastDescription = podcast.description
+            record.artworkURL = podcast.artworkURL?.absoluteString
+            record.websiteURL = podcast.websiteURL?.absoluteString
+            record.categoriesData = try JSONEncoder().encode(podcast.categories)
+            record.copyright = podcast.copyright
+            if let url = FeedURLNormalizer.normalize(podcast.effectiveURL) {
+                let aliasID = ["feed", "", url.absoluteString].joined(separator: "|")
+                let aliased = try context.fetch(FetchDescriptor<SchemaV6.StoredURLAliasRecord>(
+                    predicate: #Predicate { $0.stableID == aliasID }
+                )).first?.targetID == record.feedID
+                if !aliased || record.effectiveURL == url.absoluteString {
+                    record.effectiveURL = url.absoluteString
+                }
+                try insertAlias(kind: "feed", url: url, feedID: nil, target: record.feedID)
+            }
+            updateFeedMetadata(record, metadata: metadata)
+            let rows = try upsert(podcast.episodes, feedID: record.feedID)
+            if let account = try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first,
+               let generation = UUID(uuidString: account.generation) {
+                _ = try applyRemoteActions([], generation: generation, serverTime: nil, activeEpisodeID: nil)
+            }
+            for episode in rows where !previousIDs.contains(episode.stableID) {
+                guard baselineReady && record.notificationsEnabled && alertsAuthorized
+                    && episode.furthestProgress == 0 && episode.playedState != true
+                    && (episode.publicationDate == nil || newestPublished == nil
+                        || episode.publicationDate! >= newestPublished!) else { continue }
+                let notification = SchemaV6.StoredEpisodeNotificationRecord()
+                notification[keyPath: \.key] = episode.stableID
+                notification.feedID = record.feedID
+                notification.discoveredAt = date
+                context.insert(notification)
+            }
+            record.notificationBaselineReady = true
+            record.lastFeedCheckedAt = date
+            record.feedFailureCount = 0
+            record.nextFeedAttemptAt = date.addingTimeInterval(3600)
+        }
+        try saveAndPublish(publishLibraryList: true)
+    }
+    func notificationIdentifiers(for feedID: FeedID) throws -> [String] {
+        try context.fetch(FetchDescriptor<SchemaV6.StoredEpisodeNotificationRecord>())
+            .filter { $0.feedID == feedID.rawValue }
+            .map { "episode." + SHA256.hash(data: Data($0[keyPath: \.key].utf8))
+                .map { String(format: "%02x", $0) }.joined() }
+    }
+
+    func pendingNotificationCandidates() throws -> [EpisodeNotificationCandidate] {
+        let rows = try context.fetch(FetchDescriptor<SchemaV6.StoredEpisodeNotificationRecord>())
+        let episodes = try context.fetch(FetchDescriptor<StoredEpisodeRecord>())
+        let podcasts = try context.fetch(FetchDescriptor<StoredPodcastRecord>())
+        return rows.filter { $0.deliveryStateRaw == "pending" }.compactMap { row in
+            guard let episode = episodes.first(where: { $0.stableID == row[keyPath: \.key] }),
+                  let podcast = podcasts.first(where: { $0.feedID == row.feedID }),
+                  podcast.isSubscribed && podcast.notificationsEnabled,
+                  episode.playedState != true && episode.furthestProgress == 0 else { return nil }
+            return EpisodeNotificationCandidate(
+                episodeID: Self.episodeID(episode), feedID: FeedID(rawValue: row.feedID),
+                title: episode.title, podcastTitle: podcast.title,
+                requestIdentifier: "episode." + SHA256.hash(data: Data(row[keyPath: \.key].utf8))
+                    .map { String(format: "%02x", $0) }.joined()
+            )
+        }
+    }
+
+    func notificationEligibility(id: EpisodeID) throws -> Bool {
+        try pendingNotificationCandidates().contains { $0.episodeID == id }
+    }
+
+    func markNotificationSubmitted(id: EpisodeID) throws -> Bool {
+        guard try notificationEligibility(id: id) else { return false }
+        let identifier = Self.episodeIDString(id)
+        guard let row = try context.fetch(FetchDescriptor<SchemaV6.StoredEpisodeNotificationRecord>())
+            .first(where: { $0[keyPath: \.key] == identifier && $0.deliveryStateRaw == "pending" })
+        else { return false }
+        row.deliveryStateRaw = "submitted"
+        try saveAndPublish(publishSnapshot: false)
+        return true
     }
 }
 // swiftlint:enable file_length

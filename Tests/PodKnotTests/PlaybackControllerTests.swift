@@ -73,27 +73,27 @@ final class PlaybackControllerTests: XCTestCase {
     }
 
     @MainActor
-    func testPlayingQueuedEpisodeDropsCompletedCurrentInsteadOfRequeueingIt() async throws {
+    func testPlayingQueuedEpisodePreservesCurrentWithoutAnActualEnd() async throws {
         let fixture = try await makeFixture()
         let engine = ManualPlaybackEngine()
         let controller = PlaybackController(library: fixture.store, engine: engine)
         let proxy = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
         proxy.playEpisode(fixture.firstEpisode)
         engine.emitPrepared(duration: 100)
-        engine.emitTime(96)
+        engine.emitTime(94)
         proxy.addToQueue(fixture.secondEpisode)
         proxy.addToQueue(fixture.thirdEpisode)
 
         proxy.playQueued(fixture.thirdEpisode)
 
         XCTAssertEqual(proxy.playback.identity?.episodeID, fixture.thirdEpisode)
-        XCTAssertEqual(proxy.queue.map(\.episodeID), [fixture.secondEpisode])
+        XCTAssertEqual(proxy.queue.map(\.episodeID), [fixture.firstEpisode, fixture.secondEpisode])
         try await controller.flushPersistence()
-        XCTAssertEqual(fixture.store.episode(id: fixture.firstEpisode)?.progress, 96)
+        XCTAssertEqual(fixture.store.episode(id: fixture.firstEpisode)?.progress, 94)
         let identity = try XCTUnwrap(proxy.playback.identity)
         engine.emitPrepared(duration: 100, identity: identity)
         engine.emitEnded(position: 100, identity: identity)
-        XCTAssertEqual(proxy.playback.identity?.episodeID, fixture.secondEpisode)
+        XCTAssertEqual(proxy.playback.identity?.episodeID, fixture.firstEpisode)
     }
 
     @MainActor
@@ -156,12 +156,8 @@ final class PlaybackControllerTests: XCTestCase {
     @MainActor
     func testPausedResumeAdoptsRemoteProgressWithoutBoundaryPush() async throws {
         let fixture = try await makeFixture()
-        _ = try await fixture.store.configureSyncAccount(
-            serverURL: URL(string: "https://sync.example.com")!,
-            username: "user",
-            deviceID: "phone"
-        )
-        try await fixture.store.setPlayback(current: fixture.firstEpisode, position: 12)
+        try await configureTestBaseline(in: fixture.store)
+        try await seedPlayback(fixture.firstEpisode, position: 12, in: fixture.store)
         let engine = ManualPlaybackEngine(automaticallyPrepare: false, automaticallyCompleteSeeks: false)
         let controller = PlaybackController(library: fixture.store, engine: engine)
         var boundaryCount = 0
@@ -187,10 +183,8 @@ final class PlaybackControllerTests: XCTestCase {
             pulledAt: Date(timeIntervalSince1970: 99),
             activeEpisodeID: nil
         )
-        XCTAssertEqual(fixture.store.snapshot.position, 30)
+        XCTAssertEqual(fixture.store.episode(id: fixture.firstEpisode)?.progress, 30)
         XCTAssertEqual(controller.projection.clock.position, 12)
-        let markersAfterRemoteCommit = try await fixture.store.syncMarkers()
-        XCTAssertFalse(markersAfterRemoteCommit.contains { $0.domain == .playback })
 
         controller.resumePlayback()
         let remoteResumeCommand = try XCTUnwrap(engine.commands.last)
@@ -203,7 +197,7 @@ final class PlaybackControllerTests: XCTestCase {
 
         XCTAssertEqual(controller.projection.playback.state, .playing)
         try await controller.flushPersistence()
-        XCTAssertEqual(fixture.store.snapshot.position, 30)
+        XCTAssertEqual(fixture.store.episode(id: fixture.firstEpisode)?.progress, 30)
         XCTAssertEqual(boundaryCount, 1)
         engine.emitTime(31, identity: identity)
         try await controller.flushPersistence()
@@ -213,12 +207,8 @@ final class PlaybackControllerTests: XCTestCase {
     @MainActor
     func testPausedUserSeekSurvivesRemoteProgressOnResume() async throws {
         let fixture = try await makeFixture()
-        _ = try await fixture.store.configureSyncAccount(
-            serverURL: URL(string: "https://sync.example.com")!,
-            username: "user",
-            deviceID: "phone"
-        )
-        try await fixture.store.setPlayback(current: fixture.firstEpisode, position: 12)
+        try await configureTestBaseline(in: fixture.store)
+        try await seedPlayback(fixture.firstEpisode, position: 12, in: fixture.store)
         let engine = ManualPlaybackEngine(automaticallyPrepare: false, automaticallyCompleteSeeks: false)
         let controller = PlaybackController(library: fixture.store, engine: engine)
         let identity = try XCTUnwrap(controller.projection.playback.identity)
@@ -270,7 +260,7 @@ final class PlaybackControllerTests: XCTestCase {
         engine.emitEnded(position: 100, identity: identity)
         try await controller.flushPersistence()
         XCTAssertGreaterThanOrEqual(boundaryCount, 2)
-        XCTAssertEqual(fixture.store.snapshot.position, 100)
+        XCTAssertEqual(fixture.store.episode(id: fixture.secondEpisode)?.progress, 100)
     }
 
     @MainActor
@@ -305,7 +295,7 @@ final class PlaybackControllerTests: XCTestCase {
 
     @MainActor
     func testPreparedUnknownDurationDisablesSeeking() async throws {
-        let fixture = try await makeFixture()
+        let fixture = try await makeFixture(firstDuration: nil)
         let engine = ManualPlaybackEngine(automaticallyPrepare: false)
         let controller = PlaybackController(library: fixture.store, engine: engine)
         let proxy = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
@@ -396,7 +386,7 @@ final class PlaybackControllerTests: XCTestCase {
         engine.emitPrepared(duration: 100, identity: identity)
         engine.emitEnded(position: 100, identity: identity)
         try await controller.flushPersistence()
-        try await fixture.store.setPlayback(current: fixture.firstEpisode, position: 30)
+        XCTAssertTrue(fixture.store.snapshot.didReachEnd)
 
         proxy.resumePlayback()
 
@@ -409,7 +399,7 @@ final class PlaybackControllerTests: XCTestCase {
     }
 
     @MainActor
-    func testForwardWhenUserPausedAtDisplayedZeroAdvancesAndCompletesCurrent() async throws {
+    func testForwardWhilePausedNearEndDoesNotAdvanceWithoutActualEnd() async throws {
         let fixture = try await makeFixture()
         let engine = ManualPlaybackEngine()
         let controller = PlaybackController(library: fixture.store, engine: engine)
@@ -422,11 +412,11 @@ final class PlaybackControllerTests: XCTestCase {
 
         proxy.skipForward()
 
-        XCTAssertEqual(proxy.playback.identity?.episodeID, fixture.secondEpisode)
-        XCTAssertEqual(proxy.playback.state, .playing)
-        XCTAssertTrue(proxy.queue.isEmpty)
+        XCTAssertEqual(proxy.playback.identity?.episodeID, fixture.firstEpisode)
+        XCTAssertEqual(proxy.playback.state, .paused)
+        XCTAssertEqual(proxy.queue.map(\.episodeID), [fixture.secondEpisode])
         try await controller.flushPersistence()
-        XCTAssertEqual(fixture.store.episode(id: fixture.firstEpisode)?.progress, 100)
+        XCTAssertFalse(fixture.store.snapshot.didReachEnd)
     }
 
     @MainActor
@@ -509,15 +499,14 @@ final class PlaybackControllerTests: XCTestCase {
     @MainActor
     func testPausedRestorationAndBackgroundSavePersistFinitePlaybackState() async throws {
         let fixture = try await makeFixture()
-        let playbackSave = fixture.store.enqueuePlaybackState(
-            current: fixture.firstEpisode,
-            position: .infinity,
+        _ = try await fixture.store.selectPlaybackEpisode(fixture.firstEpisode)
+        let metadata = PlaybackSessionMetadata(
             queue: [fixture.secondEpisode],
             rate: 1.25,
             sleepDeadline: nil,
             sleepEndEpisode: nil
         )
-        try await playbackSave.value
+        try await fixture.store.enqueuePlaybackMetadata(metadata).value
         let engine = ManualPlaybackEngine(automaticallyPrepare: false)
         let controller = PlaybackController(library: fixture.store, engine: engine)
         let proxy = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
@@ -571,6 +560,7 @@ final class PlaybackControllerTests: XCTestCase {
         try await controller.flushPersistence()
         let firstIdentity = try XCTUnwrap(proxy.playback.identity)
         engine.emitPrepared(duration: 100, identity: firstIdentity)
+        try await controller.flushPersistence()
 
         gate.arm()
         engine.emitEnded(position: 100, identity: firstIdentity)
@@ -608,6 +598,7 @@ final class PlaybackControllerTests: XCTestCase {
         try await controller.flushPersistence()
         let identity = try XCTUnwrap(proxy.playback.identity)
         engine.emitPrepared(duration: 100, identity: identity)
+        try await controller.flushPersistence()
 
         clock.now = clock.now.addingTimeInterval(60)
         failNextSave.withLock { $0 = true }
@@ -645,6 +636,271 @@ final class PlaybackControllerTests: XCTestCase {
     }
 
     @MainActor
+    func testReplayWaitsForDurableNewPassBeforeEngineStarts() async throws {
+        let gate = BoundedSaveGate()
+        let fixture = try await makeFixture(saveHook: { try gate.intercept() })
+        try await fixture.store.setPlayed(fixture.firstEpisode, isPlayed: true)
+        let engine = ManualPlaybackEngine()
+        let controller = PlaybackController(library: fixture.store, engine: engine)
+
+        gate.arm()
+        controller.playEpisode(fixture.firstEpisode)
+        defer { gate.release() }
+        let entered = await Task.detached { gate.waitUntilEntered() }.value
+        XCTAssertTrue(entered)
+        XCTAssertFalse(engine.commands.contains {
+            if case .replace = $0 { return true }
+            return false
+        })
+        gate.release()
+        try await controller.flushPersistence()
+        XCTAssertTrue(engine.commands.contains {
+            if case .replace = $0 { return true }
+            return false
+        })
+        XCTAssertFalse(fixture.store.episode(id: fixture.firstEpisode)?.isPlayed == true)
+    }
+
+    @MainActor
+    func testImmediateReplayAfterEndWaitsForEndedCheckpointAndNewPass() async throws {
+        let fixture = try await makeFixture(firstDuration: nil)
+        let engine = ManualPlaybackEngine()
+        let controller = PlaybackController(library: fixture.store, engine: engine)
+        controller.playEpisode(fixture.firstEpisode)
+        controller.setSleepEndOfEpisode()
+        engine.emitEnded(position: nil)
+        controller.playEpisode(fixture.firstEpisode)
+        XCTAssertEqual(engine.commands.filter {
+            if case .replace = $0 { return true }
+            return false
+        }.count, 1)
+        try await controller.flushPersistence()
+        XCTAssertEqual(engine.commands.filter {
+            if case .replace = $0 { return true }
+            return false
+        }.count, 2)
+        XCTAssertFalse(fixture.store.episode(id: fixture.firstEpisode)?.isPlayed == true)
+        XCTAssertFalse(fixture.store.snapshot.didReachEnd)
+    }
+
+    @MainActor
+    func testFailedReplayNeverStartsOldPass() async throws {
+        let failNextSave = Mutex(false)
+        let fixture = try await makeFixture(saveHook: {
+            let shouldFail = failNextSave.withLock { value in
+                defer { value = false }
+                return value
+            }
+            if shouldFail { throw TestError.requestedSaveFailure }
+        })
+        try await fixture.store.setPlayed(fixture.firstEpisode, isPlayed: true)
+        let engine = ManualPlaybackEngine()
+        let controller = PlaybackController(library: fixture.store, engine: engine)
+        failNextSave.withLock { $0 = true }
+        controller.playEpisode(fixture.firstEpisode)
+        do {
+            try await controller.flushPersistence()
+            XCTFail("A failed pass save must prevent playback")
+        } catch {
+            XCTAssertEqual(error as? LibraryStoreError, .saveFailed)
+        }
+        XCTAssertFalse(engine.commands.contains {
+            if case .replace = $0 { return true }
+            return false
+        })
+        XCTAssertEqual(controller.projection.playback.state, .failed)
+        XCTAssertTrue(fixture.store.episode(id: fixture.firstEpisode)?.isPlayed == true)
+    }
+
+    @MainActor
+    func testActiveRemoteHighWaterSurvivesSmallerEngineCheckpointAndRelaunch() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let storeURL = directory.appendingPathComponent("library.store")
+        let fixture = try await makeFixture(storeURL: storeURL)
+        try await configureTestBaseline(in: fixture.store)
+        let engine = ManualPlaybackEngine()
+        let controller = PlaybackController(library: fixture.store, engine: engine)
+        controller.playEpisode(fixture.firstEpisode)
+        engine.emitPrepared(duration: 100)
+        engine.emitTime(40)
+        try await controller.flushPersistence()
+        try await commitRemoteActions(
+            in: fixture.store,
+            [GPodderEpisodeAction(
+                podcast: "https://example.com/feed.xml",
+                episode: "https://example.com/a.mp3", guid: "a",
+                action: "play", timestamp: 99, position: 70, total: 100
+            )],
+            cursor: 99,
+            pulledAt: Date(timeIntervalSince1970: 99),
+            activeEpisodeID: fixture.firstEpisode
+        )
+        XCTAssertEqual(fixture.store.episode(id: fixture.firstEpisode)?.progress, 70)
+        engine.emitTime(50)
+        try await controller.saveAndFlushForBackground()
+        XCTAssertEqual(fixture.store.episode(id: fixture.firstEpisode)?.progress, 70)
+        let reopened = try await LibraryStore.open(storeURL: storeURL)
+        XCTAssertEqual(reopened.episode(id: fixture.firstEpisode)?.progress, 70)
+    }
+
+    @MainActor
+    func testRateMetadataCannotRewindExplicitCompletion() async throws {
+        let fixture = try await makeFixture()
+        let engine = ManualPlaybackEngine()
+        let controller = PlaybackController(library: fixture.store, engine: engine)
+        controller.playEpisode(fixture.firstEpisode)
+        engine.emitPrepared(duration: 100)
+        engine.emitTime(40)
+        controller.pausePlayback()
+        try await controller.flushPersistence()
+        try await fixture.store.setPlayed(fixture.firstEpisode, isPlayed: true)
+        let committedPosition = try XCTUnwrap(fixture.store.episode(id: fixture.firstEpisode)).progress
+        controller.setRate(1.5)
+        try await controller.flushPersistence()
+        let afterRate = try XCTUnwrap(fixture.store.episode(id: fixture.firstEpisode))
+        XCTAssertEqual(afterRate.progress, committedPosition)
+        XCTAssertTrue(afterRate.isPlayed)
+    }
+
+    @MainActor
+    func testSwitchPersistsExactSubminuteResumeAcrossReopen() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let storeURL = directory.appendingPathComponent("library.store")
+        let fixture = try await makeFixture(storeURL: storeURL)
+        let engine = ManualPlaybackEngine()
+        let controller = PlaybackController(library: fixture.store, engine: engine)
+        controller.playEpisode(fixture.firstEpisode)
+        engine.emitPrepared(duration: 100)
+        engine.emitTime(61)
+        try await controller.flushPersistence()
+        engine.emitTime(89)
+        controller.playEpisode(fixture.secondEpisode)
+        try await controller.flushPersistence()
+        XCTAssertEqual(fixture.store.episode(id: fixture.firstEpisode)?.progress, 89)
+        let reopened = try await LibraryStore.open(storeURL: storeURL)
+        XCTAssertEqual(reopened.episode(id: fixture.firstEpisode)?.progress, 89)
+    }
+
+    @MainActor
+    func testUnknownDurationNaturalEndCompletesAndAdvancesQueue() async throws {
+        let fixture = try await makeFixture(firstDuration: nil)
+        let engine = ManualPlaybackEngine()
+        let controller = PlaybackController(library: fixture.store, engine: engine)
+        controller.playEpisode(fixture.firstEpisode)
+        controller.addToQueue(fixture.secondEpisode)
+        engine.emitPrepared(duration: nil)
+        engine.emitEnded(position: nil)
+        XCTAssertEqual(controller.projection.playback.identity?.episodeID, fixture.secondEpisode)
+        try await controller.flushPersistence()
+        XCTAssertTrue(fixture.store.episode(id: fixture.firstEpisode)?.isPlayed == true)
+        XCTAssertNil(fixture.store.episode(id: fixture.firstEpisode)?.duration)
+    }
+
+    @MainActor
+    func testUnknownDurationEndRestoresPausedQueueAdvanceAfterRelaunch() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let storeURL = directory.appendingPathComponent("library.store")
+        let fixture = try await makeFixture(storeURL: storeURL, firstDuration: nil)
+        let engine = ManualPlaybackEngine()
+        let controller = PlaybackController(library: fixture.store, engine: engine)
+        controller.playEpisode(fixture.firstEpisode)
+        controller.addToQueue(fixture.secondEpisode)
+        controller.setSleepEndOfEpisode()
+        engine.emitEnded(position: nil)
+        try await controller.flushPersistence()
+        XCTAssertTrue(fixture.store.snapshot.didReachEnd)
+
+        let reopened = try await LibraryStore.open(storeURL: storeURL)
+        let restored = PlaybackController(library: reopened, engine: ManualPlaybackEngine())
+        XCTAssertEqual(restored.projection.playback.identity?.episodeID, fixture.firstEpisode)
+        restored.resumePlayback()
+        XCTAssertEqual(restored.projection.playback.identity?.episodeID, fixture.secondEpisode)
+        try await restored.flushPersistence()
+    }
+
+    @MainActor
+    func testResetInvalidatesOldCheckpointAndIgnoresOldClockUntilSeekCompletes() async throws {
+        let fixture = try await makeFixture()
+        let engine = ManualPlaybackEngine(automaticallyCompleteSeeks: false)
+        let controller = PlaybackController(library: fixture.store, engine: engine)
+        controller.playEpisode(fixture.firstEpisode)
+        engine.emitPrepared(duration: 100)
+        engine.emitTime(40)
+        controller.pausePlayback()
+        try await controller.flushPersistence()
+        let before = try XCTUnwrap(fixture.store.episode(id: fixture.firstEpisode))
+        let oldToken = PlaybackSessionToken(
+            episodeID: fixture.firstEpisode,
+            sessionRevision: fixture.store.snapshot.sessionRevision,
+            controlRevision: before.controlRevision,
+            passID: before.listening.passID
+        )
+        try await fixture.store.setPlayed(fixture.firstEpisode, isPlayed: false)
+        engine.emitTime(90)
+        let metadata = PlaybackSessionMetadata(queue: [], rate: 1, sleepDeadline: nil, sleepEndEpisode: nil)
+        try await fixture.store.enqueuePlaybackCheckpoint(
+            PlaybackCheckpoint(
+                token: oldToken, position: 90, mediaDuration: 100,
+                occurredAt: Date(), reason: .periodic
+            ),
+            metadata: metadata
+        ).value
+        try await controller.flushPersistence()
+        XCTAssertEqual(fixture.store.episode(id: fixture.firstEpisode)?.progress, 0)
+        XCTAssertEqual(controller.projection.clock.position, 0)
+        XCTAssertFalse(fixture.store.episode(id: fixture.firstEpisode)?.isPlayed == true)
+    }
+
+    @MainActor
+    private func configureTestBaseline(in store: LibraryStore) async throws {
+        let generation = UUID()
+        _ = try await store.commitSyncBaseline(
+            configuration: GPodderConfiguration(
+                serverURL: URL(string: "https://sync.example.com")!,
+                username: "user",
+                deviceID: "phone"
+            ),
+            generation: generation,
+            credentialKey: "account.\(generation.uuidString).secret",
+            serverKindRaw: GPodderServerKind.standard.rawValue,
+            actionCursorSupported: true,
+            subscriptions: GPodderSubscriptionPullResult(add: [], remove: [], timestamp: 1),
+            actions: GPodderEpisodeActionPullResult(actions: [], serverTimestamp: 1),
+            activeEpisodeID: nil,
+            at: Date(timeIntervalSince1970: 1)
+        )
+    }
+
+    @MainActor
+    private func seedPlayback(_ episodeID: EpisodeID, position: TimeInterval, in store: LibraryStore) async throws {
+        guard let selection = try await store.selectPlaybackEpisode(episodeID) else {
+            throw TestError.failedToFollow
+        }
+        let metadata = PlaybackSessionMetadata(
+            queue: store.snapshot.queue,
+            rate: store.snapshot.rate,
+            sleepDeadline: store.snapshot.sleepDeadline,
+            sleepEndEpisode: store.snapshot.sleepEndEpisode
+        )
+        try await store.enqueuePlaybackCheckpoint(
+            PlaybackCheckpoint(
+                token: selection.token,
+                position: position,
+                mediaDuration: nil,
+                occurredAt: Date(),
+                reason: .pause
+            ),
+            metadata: metadata
+        ).value
+    }
+
+    @MainActor
     private func commitRemoteActions(
         in store: LibraryStore,
         _ actions: [GPodderEpisodeAction],
@@ -661,8 +917,7 @@ final class PlaybackControllerTests: XCTestCase {
             pulledAt: pulledAt,
             isFullPull: false,
             activeEpisodeID: activeEpisodeID,
-            expectedGeneration: generation,
-            validating: {}
+            expectedGeneration: generation
         )
     }
 
@@ -670,7 +925,8 @@ final class PlaybackControllerTests: XCTestCase {
     private func makeFixture(
         storeURL: URL? = nil,
         saveHook: (@Sendable () throws -> Void)? = nil,
-        chapters: [Chapter] = []
+        chapters: [Chapter] = [],
+        firstDuration: TimeInterval? = 100
     ) async throws -> Fixture {
         let store = try await LibraryStore.open(
             storeURL: storeURL,
@@ -683,7 +939,7 @@ final class PlaybackControllerTests: XCTestCase {
             title: "Test Podcast",
             episodes: [
                 Episode(guid: "a", title: "A", enclosureURL: URL(string: "https://example.com/a.mp3")!,
-                        duration: 100, chapters: chapters),
+                        duration: firstDuration, chapters: chapters),
                 Episode(guid: "b", title: "B", enclosureURL: URL(string: "https://example.com/b.mp3")!, duration: 100),
                 Episode(guid: "c", title: "C", enclosureURL: URL(string: "https://example.com/c.mp3")!, duration: 100)
             ]

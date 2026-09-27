@@ -3,7 +3,7 @@ import XCTest
 
 // Opt in with PODKNOT_REAL_SERVER_URL and PODKNOT_REAL_SERVER_API_KEY. The API key
 // provisions a fresh sync login per run; the app uses the real gPodder API.
-final class RealGPodderServerUITests: PodKnotUITestCase {
+final class RealGPodderServerUITests: PodKnotUITestCase, @unchecked Sendable {
     private let feed = "https://fixtures.podknot.example/atlas.xml"
     private let session = URLSession(configuration: .ephemeral)
 
@@ -74,8 +74,8 @@ final class RealGPodderServerUITests: PodKnotUITestCase {
         let syncNow = app.buttons["sync.now"]
         XCTAssertTrue(syncNow.waitForExistence(timeout: 5))
         syncNow.tap()
-        let connected = app.descendants(matching: .any)["sync.connected"]
-        XCTAssertTrue(connected.waitForExistence(timeout: 20), app.descendants(matching: .any)["sync.failed"].label)
+        let configured = app.descendants(matching: .any)["sync.configured"]
+        XCTAssertTrue(configured.waitForExistence(timeout: 20), app.descendants(matching: .any)["sync.configured.offline"].label)
         tab("Home").tap()
         if app.buttons["episode.more"].exists {
             app.navigationBars.firstMatch.buttons["BackButton"].tap()
@@ -84,6 +84,21 @@ final class RealGPodderServerUITests: PodKnotUITestCase {
             NSPredicate(format: "identifier ENDSWITH %@ AND value CONTAINS %@", ":atlas-002", "played")
         ).firstMatch
         XCTAssertTrue(secondPlayed.waitForExistence(timeout: 20), "Server-originated progress did not reach Home")
+        tab("Settings").tap()
+        app.buttons["settings.sync.gpodder"].tap()
+        let repair = app.buttons["sync.repair"]
+        XCTAssertTrue(repair.waitForExistence(timeout: 5))
+        let enabled = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "enabled == true"), object: repair
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 20), .completed)
+        repair.tap()
+        tab("Home").tap()
+        XCTAssertTrue(secondPlayed.waitForExistence(timeout: 20), "Repair must retain server-originated progress")
+        let firstPlayed = app.buttons.matching(
+            NSPredicate(format: "identifier ENDSWITH %@ AND value CONTAINS %@", ":atlas-001", "played")
+        ).firstMatch
+        XCTAssertTrue(firstPlayed.waitForExistence(timeout: 20), "Full repair must retain locally completed episodes")
     }
 
     @MainActor
@@ -97,16 +112,11 @@ final class RealGPodderServerUITests: PodKnotUITestCase {
         urlField.typeText(server.absoluteString)
         let usernameField = app.textFields["sync.username"]
         usernameField.tap()
-        usernameField.typeText(username)
+        usernameField.typeText(username + "\n")
         let passwordField = app.textFields["sync.secret"]
-        passwordField.tap()
-        passwordField.typeText(password)
-        app.keyboards.buttons["Return"].tap()
+        typeText(password + "\n", into: passwordField)
         app.buttons["sync.connect"].tap()
-        let merge = app.buttons["Merge With This iPhone"]
-        XCTAssertTrue(merge.waitForExistence(timeout: 5))
-        merge.tap()
-        XCTAssertTrue(app.descendants(matching: .any)["sync.connected"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.descendants(matching: .any)["sync.configured"].waitForExistence(timeout: 20))
     }
 
     @MainActor

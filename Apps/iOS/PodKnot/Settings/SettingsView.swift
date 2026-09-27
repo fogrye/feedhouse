@@ -206,14 +206,14 @@ struct SettingsView: View {
         if gPodderSync.isConnecting {
             return "Connecting…"
         }
-        guard gPodderSync.isConnected else { return "Not connected" }
+        guard gPodderSync.isConfigured else { return "Not configured" }
         if gPodderSync.isSyncingSubscriptions || gPodderSync.isSyncingPlayback {
             return "Syncing…"
         }
-        if let message = gPodderSync.errorMessage {
-            return "Sync failed: \(message)"
+        if gPodderSync.errorMessage != nil {
+            return "Configured · Sync unavailable"
         }
-        return gPodderSync.configuration?.serverURL.host ?? "Not connected"
+        return gPodderSync.configuration?.serverURL.host ?? "Configured"
     }
 
     private func rateLabel(_ value: Double) -> String {

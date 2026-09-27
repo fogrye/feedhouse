@@ -1,6 +1,6 @@
 import XCTest
 
-final class PlayerUITests: PodKnotUITestCase {
+final class PlayerUITests: PodKnotUITestCase, @unchecked Sendable {
     @MainActor
     func testBottomAccessoryRoundTripsWithLongEpisodeTitle() {
         launch(scenario: "playerPaused")

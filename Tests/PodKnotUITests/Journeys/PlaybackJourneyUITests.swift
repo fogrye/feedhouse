@@ -1,6 +1,6 @@
 import XCTest
 
-final class PlaybackJourneyUITests: PodKnotUITestCase {
+final class PlaybackJourneyUITests: PodKnotUITestCase, @unchecked Sendable {
     @MainActor
     func testSelectingQueuedEpisodeRemovingInterruptedEpisodeAndRelaunch() {
         app.launchArguments = ["--podknot-gpodder-connected"]

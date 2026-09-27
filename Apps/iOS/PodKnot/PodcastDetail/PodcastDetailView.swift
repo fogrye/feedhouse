@@ -1,10 +1,12 @@
 import PodKnotCore
 import SwiftUI
+import UIKit
 
 struct PodcastDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(LibraryStore.self) private var libraryStore
-    @Environment(GPodderSyncService.self) private var sync
+    @Environment(FeedRefreshService.self) private var feedRefresh
+    @Environment(EpisodeNotificationService.self) private var notifications
     @Environment(PlayerProxy.self) private var player
     @Environment(StudioDirectory.self) private var studioDirectory
     let feedID: FeedID?
@@ -50,6 +52,9 @@ struct PodcastDetailView: View {
     @State private var showsStudio = false
     @State private var showsAbout = false
 
+    @State private var notificationChangeFailed = false
+    @State private var notificationPermissionDenied = false
+    @State private var isChangingNotifications = false
     private var podcast: StoredPodcast? {
         guard let feedID else { return nil }
         return libraryStore.podcast(feedID: feedID)
@@ -158,6 +163,25 @@ struct PodcastDetailView: View {
                                 showsAbout = true
                             }
                             .accessibilityIdentifier("podcast.detail.about")
+                            if let feedID {
+                                Button(
+                                    "New Episode Notifications",
+                                    systemImage: podcast.notificationsEnabled ? "bell.fill" : "bell.slash"
+                                ) {
+                                    toggleNotifications(for: feedID, enabled: !podcast.notificationsEnabled)
+                                }
+                                .disabled(isChangingNotifications)
+                                .accessibilityValue(podcast.notificationsEnabled ? "On" : "Off")
+                                .accessibilityIdentifier("podcast.notifications.toggle")
+                                if let checked = podcast.lastFeedCheckedAt {
+                                    Text("Feed last checked: \(checked.formatted(date: .abbreviated, time: .shortened))")
+                                }
+                                if let next = podcast.nextFeedAttemptAt {
+                                    Text("Next feed attempt: \(next.formatted(date: .abbreviated, time: .shortened))")
+                                }
+                                Text(notificationStatusDescription)
+                                Divider()
+                            }
                             Divider()
                             PodcastActionMenu(
                                 episodes: podcastEpisodes,
@@ -181,6 +205,12 @@ struct PodcastDetailView: View {
                         StudioView(name: author, onPlaybackDockScroll: onPlaybackDockScroll)
                     }
                 }
+                .navigationDestination(for: EpisodeID.self) { episodeID in
+                    EpisodeDetailView(
+                        episodeID: episodeID,
+                        onPlaybackDockScroll: onPlaybackDockScroll
+                    )
+                }
                 .navigationDestination(isPresented: $showsAbout) {
                     PodcastAboutView(
                         title: podcast.title, description: podcast.description,
@@ -202,9 +232,27 @@ struct PodcastDetailView: View {
         } message: {
             Text("Try again before leaving this podcast.")
         }
+        .alert("Couldn’t Change Notifications", isPresented: $notificationChangeFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Please try again.")
+        }
+        .alert("Notifications blocked in iOS Settings", isPresented: $notificationPermissionDenied) {
+            Button("Open Settings") {
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    UIApplication.shared.open(url)
+                }
+            }
+            .accessibilityIdentifier("podcast.notifications.openSettings")
+            Button("Not Now", role: .cancel) {}
+        } message: {
+            Text("Episode discovery continues, but alerts require notification permission.")
+                .accessibilityIdentifier("podcast.notifications.denied")
+        }
         .task(id: feedID) {
             if let feedID {
-                await sync.syncPodcast(feedID)
+                _ = await notifications.authorizationStatus()
+                _ = await feedRefresh.refresh(feedID: feedID, reason: .detail)
             }
         }
         .task(id: podcast?.author) {
@@ -344,6 +392,31 @@ struct PodcastDetailView: View {
         "\(episodes.count) \(episodes.count == 1 ? "episode" : "episodes")"
     }
 
+    private var notificationStatusDescription: String {
+        switch notifications.permissionStatus {
+        case .authorized, .provisional, .ephemeral: "Alerts allowed"
+        case .denied: "Alerts blocked in iOS Settings"
+        default: "Notification permission not requested"
+        }
+    }
+
+    private func toggleNotifications(for feedID: FeedID, enabled: Bool) {
+        guard !isChangingNotifications else { return }
+        isChangingNotifications = true
+        Task { @MainActor in
+            defer { isChangingNotifications = false }
+            do {
+                let permission = try await notifications.setEnabled(enabled, for: feedID)
+                if enabled {
+                    if permission == .denied { notificationPermissionDenied = true }
+                    _ = await feedRefresh.refresh(feedID: feedID, reason: .notificationBaseline)
+                }
+            } catch {
+                notificationChangeFailed = true
+            }
+        }
+    }
+
     private func unfollow() {
         guard let feedID, !isUnfollowing else { return }
         isUnfollowing = true
@@ -351,6 +424,7 @@ struct PodcastDetailView: View {
             defer { isUnfollowing = false }
             do {
                 try await libraryStore.unfollow(feedID: feedID)
+                await notifications.suppressPending(for: feedID)
                 dismiss()
             } catch {
                 unfollowFailed = true

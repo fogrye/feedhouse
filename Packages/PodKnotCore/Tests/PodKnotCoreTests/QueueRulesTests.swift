@@ -55,21 +55,17 @@ final class QueueRulesTests: XCTestCase {
         let state = QueueState(current: a, upcoming: [b, c])
 
         XCTAssertEqual(
-            QueueRules.complete(b, position: 100, duration: 100, in: state),
+            QueueRules.complete(b, in: state),
             state,
             "A stale completion must not advance the queue."
         )
-        XCTAssertEqual(
-            QueueRules.complete(a, position: 0, duration: 0, in: state),
-            state,
-            "A zero-duration completion must not advance the queue."
-        )
 
-        let advanced = QueueRules.complete(a, position: 95, duration: 100, in: state)
+        // QueueRules is called only for an actual end, even without a duration.
+        let advanced = QueueRules.complete(a, in: state)
         XCTAssertEqual(advanced, QueueState(current: b, upcoming: [c]))
-        XCTAssertEqual(QueueRules.complete(a, position: 100, duration: 100, in: advanced), advanced)
+        XCTAssertEqual(QueueRules.complete(a, in: advanced), advanced)
 
-        let last = QueueRules.complete(b, position: 100, duration: 100, in: QueueState(current: b))
+        let last = QueueRules.complete(b, in: QueueState(current: b))
         XCTAssertEqual(last, QueueState<EpisodeID>())
     }
 }

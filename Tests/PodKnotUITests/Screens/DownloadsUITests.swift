@@ -1,6 +1,6 @@
 import XCTest
 
-final class DownloadsUITests: PodKnotUITestCase {
+final class DownloadsUITests: PodKnotUITestCase, @unchecked Sendable {
     @MainActor
     func testDownloadsRetryAndStorageRecovery() {
         launch(scenario: "downloadFailure")
@@ -39,12 +39,12 @@ final class DownloadsUITests: PodKnotUITestCase {
     @MainActor
     private func retryDownload() {
         let options = app.buttons["Download options for First Coordinates"]
-        XCTAssertTrue(options.waitForExistence(timeout: 5))
-
         let downloads = app.scrollViews["downloads.list"]
-        for _ in 0 ..< 5 where !options.isHittable {
+        XCTAssertTrue(downloads.waitForExistence(timeout: 5))
+        for _ in 0 ..< 5 where !options.exists || !options.isHittable {
             downloads.swipeUp()
         }
+        XCTAssertTrue(options.exists)
         XCTAssertTrue(options.isHittable)
         options.tap()
 

@@ -30,7 +30,7 @@ struct PodcastEpisodesView: View {
 
         let unplayedEpisodes = hidesPlayed
             ? matchingEpisodes.filter {
-                !ProgressRules.isComplete(position: $0.progress, duration: $0.duration)
+                !$0.isPlayed
             }
             : matchingEpisodes
 
@@ -150,12 +150,7 @@ struct PodcastEpisodeRows: View {
                 )
 
                 HStack(spacing: 0) {
-                    NavigationLink {
-                        EpisodeDetailView(
-                            episodeID: episode.id,
-                            onPlaybackDockScroll: onPlaybackDockScroll
-                        )
-                    } label: {
+                    NavigationLink(value: episode.id) {
                         EpisodeRow(
                             title: episode.title,
                             subtitle: presentation.subtitle,
@@ -237,12 +232,7 @@ struct PodcastEpisodeRows: View {
             .disabled(pendingPlayedMutations.contains(episode.id))
         }
 
-        NavigationLink {
-            EpisodeDetailView(
-                episodeID: episode.id,
-                onPlaybackDockScroll: onPlaybackDockScroll
-            )
-        } label: {
+        NavigationLink(value: episode.id) {
             Label("Episode Info", systemImage: "info.circle")
         }
 
@@ -301,11 +291,7 @@ struct PodcastEpisodeRows: View {
         player.playback.identity?.episodeID == episode.id
     }
     private func isPlayed(_ episode: StoredEpisode) -> Bool {
-        let position = player.clock.identity?.episodeID == episode.id
-            ? player.clock.position
-            : episode.progress
-        return ProgressRules.isComplete(position: episode.progress, duration: episode.duration)
-            || ProgressRules.isComplete(position: position, duration: episode.duration)
+        episode.isPlayed
     }
 
     private func setPlayed(_ episodeID: EpisodeID, isPlayed: Bool) {

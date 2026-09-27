@@ -1,6 +1,6 @@
 import XCTest
 
-final class GPodderProtocolUITests: PodKnotUITestCase {
+final class GPodderProtocolUITests: PodKnotUITestCase, @unchecked Sendable {
     private let username = "ui-request-user"
     private let password = "ui-request-password"
     private let deviceID = "podknot-ui-test-device"
@@ -24,29 +24,27 @@ final class GPodderProtocolUITests: PodKnotUITestCase {
     func testStandardServerConnectsAndUploadsPlayedEpisodeWithSessionCookie() throws {
         let server = try GPodderTestServer(mode: .standard)
         defer { server.stop() }
+        server.enableCurrentEpisodeRows()
         launch(scenario: "alreadyFollowing")
 
         connect(to: server.url)
 
-        let connected = app.descendants(matching: .any)["sync.connected"]
+        let connected = app.descendants(matching: .any)["sync.configured"]
         XCTAssertTrue(connected.waitForExistence(timeout: 10))
         attachScreenshot(named: "gPodder connected Settings")
-        XCTAssertTrue(app.staticTexts["Subscriptions and listening progress sync. Downloads, queue, playback settings, and files stay on this iPhone."].exists)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(
+            format: "label == %@",
+            "Subscriptions and listening progress sync when the server is available. Downloads, queue, playback settings, and files stay on this iPhone."
+        )).firstMatch.exists)
         assertStandardConnection(server.orderedRequests, server: server)
 
         let requestCountBeforePodcastDetail = server.orderedRequests.count
         openPodcastDetail()
-        let detailActionPull = try XCTUnwrap(
-            server.orderedRequests.dropFirst(requestCountBeforePodcastDetail).first {
-                $0.method == "GET" && $0.path == "/api/2/episodes/\(username).json" &&
-                    $0.query?.contains("podcast=") == true
-            }
-        )
-        let podcastQuery = detailActionPull.query?.split(separator: "&")
-            .first { $0.hasPrefix("podcast=") }
-            .map { String($0.dropFirst("podcast=".count)).removingPercentEncoding }
+        XCTAssertFalse(server.orderedRequests.dropFirst(requestCountBeforePodcastDetail).contains {
+            $0.method == "GET" && $0.path == "/api/2/episodes/\(username).json" &&
+                $0.query?.contains("podcast=") == true
+        })
         openEpisode()
-        XCTAssertEqual(podcastQuery, "https://fixtures.podknot.example/atlas.xml")
         let more = app.buttons["episode.more"]
         XCTAssertTrue(more.waitForExistence(timeout: 5))
         more.tap()
@@ -68,6 +66,7 @@ final class GPodderProtocolUITests: PodKnotUITestCase {
         XCTAssertEqual(action["device"] as? String, deviceID)
         XCTAssertEqual(server.storedEpisodeActions.count, 1)
         XCTAssertTrue(NSDictionary(dictionary: try XCTUnwrap(server.storedEpisodeActions.first)).isEqual(to: action))
+        XCTAssertEqual(server.currentEpisodeRows.first?["guid"] as? String, "atlas-001")
         let boundaryRequests = Array(server.orderedRequests.dropFirst(requestCountBeforePlayback))
         XCTAssertFalse(boundaryRequests.contains { $0.method == "GET" && $0.path.contains("subscriptions") })
 
@@ -80,10 +79,10 @@ final class GPodderProtocolUITests: PodKnotUITestCase {
     func testNextcloudDetailPullAndPlaybackBoundaryPost() throws {
         let server = try GPodderTestServer(mode: .nextcloud)
         defer { server.stop() }
-        launch(scenario: "playerPaused")
+        launch(scenario: "alreadyFollowing")
 
         connect(to: server.url)
-        XCTAssertTrue(app.descendants(matching: .any)["sync.connected"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.descendants(matching: .any)["sync.configured"].waitForExistence(timeout: 10))
         let initialActionPull = try XCTUnwrap(server.orderedRequests.first {
             $0.method == "GET" && $0.path == "/index.php/apps/gpoddersync/episode_action"
         })
@@ -98,15 +97,13 @@ final class GPodderProtocolUITests: PodKnotUITestCase {
         })
         openEpisode()
 
+        let playCard = app.buttons["episode.play"]
+        XCTAssertTrue(playCard.waitForExistence(timeout: 5))
+        playCard.tap()
         let playPause = app.buttons["player.mini.playPause"]
         XCTAssertTrue(playPause.waitForExistence(timeout: 5))
-        if playPause.label == "Pause" {
-            playPause.tap()
-        } else {
-            playPause.tap()
-            XCTAssertEqual(playPause.label, "Pause")
-            playPause.tap()
-        }
+        XCTAssertEqual(playPause.label, "Pause")
+        playPause.tap()
 
         let actionRequest = try XCTUnwrap(server.waitForAction(timeout: 10))
         XCTAssertEqual(actionRequest.method, "POST")
@@ -117,14 +114,21 @@ final class GPodderProtocolUITests: PodKnotUITestCase {
     func testNavigationAndPlaybackRespondWhileSyncRequestIsHeld() throws {
         let server = try GPodderTestServer(mode: .nextcloud)
         defer { server.stop() }
-        launch(scenario: "playerPaused")
+        launch(scenario: "alreadyFollowing")
         connect(to: server.url)
+        openPodcastDetail()
+        openEpisode()
+        app.buttons["episode.play"].tap()
+        let player = app.buttons["player.mini.playPause"]
+        XCTAssertTrue(player.waitForExistence(timeout: 5))
+        player.tap()
+        openGPodderSettings()
         let syncNow = app.buttons["sync.now"]
         XCTAssertTrue(syncNow.waitForExistence(timeout: 5))
         XCTAssertTrue(syncNow.isEnabled)
         let previousRequests = server.orderedRequests.count
-        server.pauseNextSubscriptionResponse()
-        defer { server.resumeSubscriptionResponse() }
+        server.pauseNextResponse(method: "GET", path: "/index.php/apps/gpoddersync/subscriptions")
+        defer { server.resumeHeldResponse() }
         syncNow.tap()
         for _ in 0..<previousRequests {
             _ = server.waitForRequest(timeout: 5)
@@ -141,7 +145,7 @@ final class GPodderProtocolUITests: PodKnotUITestCase {
         XCTAssertNotNil(heldRequest)
 
         tab("Library").tap()
-        XCTAssertTrue(app.navigationBars["Library"].waitForExistence(timeout: 5))
+        XCTAssertTrue(tab("Library").isSelected)
         let control = app.buttons["player.mini.playPause"]
         XCTAssertTrue(control.waitForExistence(timeout: 5))
         let originalLabel = control.label
@@ -211,6 +215,10 @@ final class GPodderProtocolUITests: PodKnotUITestCase {
             attachScreenshot(named: "10k cold reopen loading")
         }
         XCTAssertTrue(app.navigationBars["Library"].waitForExistence(timeout: 30))
+        XCTAssertEqual(server.orderedRequests.count, requestStart, "Offline restoration must not probe the server")
+        openGPodderSettings()
+        XCTAssertTrue(app.descendants(matching: .any)["sync.configured"].waitForExistence(timeout: 5))
+        app.buttons["sync.now"].tap()
 
         let actionEndpoint = "/api/2/episodes/\(username).json"
         let cursorAcknowledgement = XCTNSPredicateExpectation(
@@ -221,7 +229,7 @@ final class GPodderProtocolUITests: PodKnotUITestCase {
                         return false
                     }
                     return request.query?.components(separatedBy: "&")
-                        .contains("since=\(actionCursor)") == true
+                        .contains("since=\(actionCursor - 1)") == true
                 }
             },
             object: app
@@ -247,17 +255,64 @@ final class GPodderProtocolUITests: PodKnotUITestCase {
     }
 
     @MainActor
-    func testUseServerStateReplacesSubscriptionsAndKeepsQueueWhileApplyingServerProgress() throws {
-        try assertBaseline(strategy: "Use Server State", scenario: "syncUseServer", keepsLocalOnlyFeed: false)
+    func testSyncNowKeepsLocalStateAndFullRepairFindsAccountWideSubscription() throws {
+        let server = try GPodderTestServer(
+            mode: .standard, remoteSubscriptions: ["https://fixtures.podknot.example/atlas.xml"]
+        )
+        defer { server.stop() }
+        launch(scenario: "syncMerge")
+        connect(to: server.url)
+
+        let repairOnlyFeed = "https://repair-only.podknot.example/atlas.xml"
+        server.replaceRemoteSubscriptionsWithoutDelta([
+            "https://fixtures.podknot.example/atlas.xml", repairOnlyFeed
+        ])
+        let requestStart = server.orderedRequests.count
+        app.buttons["sync.now"].tap()
+        let delta = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in
+                server.orderedRequests.dropFirst(requestStart).contains {
+                    $0.method == "GET" &&
+                        $0.path == "/api/2/subscriptions/\(self.username)/\(self.deviceID).json" &&
+                        $0.query == "since=99"
+                }
+            }, object: app
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [delta], timeout: 15), .completed)
+        let finished = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "enabled == true"), object: app.buttons["sync.now"]
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [finished], timeout: 15), .completed)
+        XCTAssertFalse(server.orderedRequests.dropFirst(requestStart).contains {
+            $0.method == "GET" && $0.path == "/subscriptions/\(username).json"
+        })
+        tab("Library").tap()
+        let remoteFeed = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@", "repair-only"))
+            .firstMatch
+        XCTAssertFalse(remoteFeed.exists, "A device delta cannot reveal an account-wide change it did not return")
+        XCTAssertTrue(app.descendants(matching: .any)["Atlas Signals, PodKnot"].exists)
+
+        openGPodderSettings()
+        let repair = app.buttons["sync.repair"]
+        XCTAssertTrue(repair.waitForExistence(timeout: 5))
+        let repairStart = server.orderedRequests.count
+        repair.tap()
+        tab("Library").tap()
+        XCTAssertTrue(remoteFeed.waitForExistence(timeout: 20))
+        XCTAssertTrue(app.descendants(matching: .any)["Atlas Signals, PodKnot"].exists)
+        XCTAssertTrue(server.orderedRequests.dropFirst(repairStart).contains {
+            $0.method == "GET" && $0.path == "/subscriptions/\(username).json"
+        })
     }
 
     @MainActor
-    func testMergeUnionsSubscriptionsAndServerProgressWins() throws {
-        try assertBaseline(strategy: "Merge With This iPhone", scenario: "syncMerge", keepsLocalOnlyFeed: true)
+    func testConnectionRetainsLocalSubscriptionsAndCompletionAlongsideRemoteProgress() throws {
+        try assertBaseline()
     }
 
     @MainActor
-    private func assertBaseline(strategy: String, scenario: String, keepsLocalOnlyFeed: Bool) throws {
+    private func assertBaseline() throws {
         let feedURL = "https://fixtures.podknot.example/atlas.xml"
         let server = try GPodderTestServer(
             mode: .standard,
@@ -278,22 +333,22 @@ final class GPodderProtocolUITests: PodKnotUITestCase {
             ]
         )
         defer { server.stop() }
-        launch(scenario: scenario)
+        launch(scenario: "syncMerge")
 
-        connect(to: server.url, strategy: strategy)
-        XCTAssertTrue(app.descendants(matching: .any)["sync.connected"].waitForExistence(timeout: 10))
+        connect(to: server.url)
+        XCTAssertTrue(app.descendants(matching: .any)["sync.configured"].waitForExistence(timeout: 10))
         assertStandardConnection(server.orderedRequests, server: server)
 
         tab("Home").tap()
         let serverProgressEpisode = app.buttons.matching(
             NSPredicate(format: "identifier CONTAINS %@", ":atlas-004")
-        ).matching(NSPredicate(format: "value CONTAINS %@", "7:00 played")).firstMatch
+        ).matching(NSPredicate(format: "value CONTAINS %@", "played")).firstMatch
         XCTAssertTrue(serverProgressEpisode.waitForExistence(timeout: 10))
 
         let localOnlyEpisode = app.buttons.matching(
             NSPredicate(format: "identifier CONTAINS %@", ":local-only-001")
         ).firstMatch
-        XCTAssertEqual(localOnlyEpisode.waitForExistence(timeout: 5), keepsLocalOnlyFeed)
+        XCTAssertTrue(localOnlyEpisode.waitForExistence(timeout: 5))
 
         tab("Up Next").tap()
         let queue = app.descendants(matching: .any)["queue.list"]
@@ -304,7 +359,7 @@ final class GPodderProtocolUITests: PodKnotUITestCase {
         let episodeActionRequests = server.orderedRequests.filter {
             $0.method == "GET" && $0.path == "/api/2/episodes/\(username).json"
         }
-        XCTAssertTrue(episodeActionRequests.contains { $0.query?.contains("aggregated=true") == true })
+        XCTAssertTrue(episodeActionRequests.allSatisfy { $0.query?.contains("aggregated=true") != true })
         tab("Settings").tap()
         let downloads = app.buttons["settings.downloads"]
         XCTAssertTrue(downloads.waitForExistence(timeout: 5))
@@ -321,13 +376,11 @@ final class GPodderProtocolUITests: PodKnotUITestCase {
         openGPodderSettings()
         fillCredentials(serverURL: server.url, secret: "wrong-password")
         app.buttons["sync.connect"].tap()
-        XCTAssertTrue(app.buttons["Use Server State"].waitForExistence(timeout: 5))
-        app.buttons["Use Server State"].tap()
         let alert = app.alerts["gPodder Sync"]
         XCTAssertTrue(alert.waitForExistence(timeout: 10))
         XCTAssertTrue(alert.staticTexts["Invalid username or password"].exists)
         XCTAssertTrue(app.textFields["sync.serverURL"].exists)
-        XCTAssertFalse(app.descendants(matching: .any)["sync.connected"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["sync.configured"].exists)
         XCTAssertFalse(app.buttons["sync.disconnect"].exists)
 
         let requests = server.orderedRequests
@@ -349,48 +402,41 @@ final class GPodderProtocolUITests: PodKnotUITestCase {
         launch(scenario: "alreadyFollowing")
 
         connect(to: server.url)
-        XCTAssertTrue(app.descendants(matching: .any)["sync.connected"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.descendants(matching: .any)["sync.configured"].waitForExistence(timeout: 10))
         assertStandardConnection(server.orderedRequests, server: server)
 
         launch(scenario: "alreadyFollowing", resetState: false)
         openGPodderSettings()
-        XCTAssertTrue(app.descendants(matching: .any)["sync.connected"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.buttons["sync.disconnect"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["sync.configured"].waitForExistence(timeout: 10))
+        let disconnect = app.buttons["sync.disconnect"]
+        for _ in 0 ..< 5 where !disconnect.exists {
+            app.swipeUp()
+        }
+        XCTAssertTrue(disconnect.exists)
         let requests = server.orderedRequests
         assertStandardConnection(requests, server: server)
 
-        app.buttons["sync.disconnect"].tap()
+        disconnect.tap()
         XCTAssertTrue(app.textFields["sync.serverURL"].waitForExistence(timeout: 5))
 
         launch(scenario: "alreadyFollowing", resetState: false)
         openGPodderSettings()
         XCTAssertTrue(app.textFields["sync.serverURL"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.descendants(matching: .any)["sync.connected"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["sync.configured"].exists)
         let noTraffic = expectation(description: "no authenticated sync after disconnect")
         XCTAssertEqual(XCTWaiter.wait(for: [noTraffic], timeout: 1), .timedOut)
         XCTAssertTrue(server.storedEpisodeActions.isEmpty)
     }
 
     @MainActor
-    private func connect(to serverURL: URL, strategy: String = "Merge With This iPhone") {
+    private func connect(to serverURL: URL) {
         openGPodderSettings()
         fillCredentials(serverURL: serverURL, secret: password)
         let connect = app.buttons["sync.connect"]
         XCTAssertTrue(connect.isEnabled)
         connect.tap()
-        let useServer = app.buttons["Use Server State"]
-        let merge = app.buttons["Merge With This iPhone"]
-        XCTAssertTrue(useServer.waitForExistence(timeout: 5))
-        attachScreenshot(named: "gPodder connection strategy")
-        XCTAssertTrue(merge.exists)
-        let strategyExplanation =
-            "Replace subscriptions and listening progress on this iPhone. Downloads and queue stay here.\n\n" +
-            "Keep subscriptions from both. Server listening progress wins where it exists."
-        XCTAssertTrue(
-            app.staticTexts.matching(NSPredicate(format: "label == %@", strategyExplanation)).firstMatch.exists
-        )
-        (strategy == "Use Server State" ? useServer : merge).tap()
-        XCTAssertTrue(app.descendants(matching: .any)["sync.connected"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.descendants(matching: .any)["sync.configured"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["sync.repair"].waitForExistence(timeout: 5))
     }
 
     @MainActor
@@ -419,10 +465,8 @@ final class GPodderProtocolUITests: PodKnotUITestCase {
         server.tap()
         server.typeText(serverURL.absoluteString)
         user.tap()
-        user.typeText(username)
-        password.tap()
-        password.typeText(secret)
-        app.keyboards.buttons["Return"].tap()
+        user.typeText(username + "\n")
+        typeText(secret + "\n", into: password)
     }
 
     @MainActor
@@ -439,10 +483,7 @@ final class GPodderProtocolUITests: PodKnotUITestCase {
 
     @MainActor
     private func openEpisode() {
-        tab("Home").tap()
-        let episode = app.buttons.matching(
-            NSPredicate(format: "identifier ENDSWITH %@", ":atlas-001")
-        ).firstMatch
+        let episode = app.buttons["First Coordinates"]
         XCTAssertTrue(episode.waitForExistence(timeout: 5))
         episode.tap()
         XCTAssertTrue(app.staticTexts["episode.detail.title"].waitForExistence(timeout: 5))
@@ -488,34 +529,12 @@ final class GPodderProtocolUITests: PodKnotUITestCase {
         XCTAssertEqual(requests.first?.headers["authorization"], server.basicAuthorization)
     }
 
-    private func assertStandardSync(_ requests: [GPodderTestRequest], server: GPodderTestServer) {
-        assertStandardConnection(requests, server: server)
-    }
-
-    private func assertStandardLifecycleSyncs(_ requests: [GPodderTestRequest], server: GPodderTestServer) {
-        assertStandardConnection(requests, server: server)
-    }
 
     private func assertStandardActionSync(_ requests: [GPodderTestRequest], server: GPodderTestServer) {
         XCTAssertTrue(requests.contains { $0.method == "POST" && $0.path == "/api/2/episodes/\(username).json" })
         XCTAssertTrue(requests.filter { $0.path == "/api/2/episodes/\(username).json" && $0.method == "GET" }
-            .allSatisfy { query in
-                let items = query.query?.split(separator: "&") ?? []
-                return items.contains("aggregated=true")
-            })
+            .allSatisfy { $0.query?.contains("aggregated=true") != true })
         XCTAssertTrue(requests.allSatisfy { $0.headers["cookie"] == sessionCookie || $0.headers["authorization"] == server.basicAuthorization })
     }
 
-    private func assertRequests(
-        _ requests: [GPodderTestRequest],
-        methods: [String],
-        paths: [String],
-        queries: [String?],
-        authentication: [String]
-    ) {
-        XCTAssertEqual(requests.map(\.method), methods)
-        XCTAssertEqual(requests.map(\.path), paths)
-        XCTAssertEqual(requests.map(\.query), queries)
-        XCTAssertEqual(requests.map { $0.headers["authorization"] ?? $0.headers["cookie"] }, authentication)
-    }
 }

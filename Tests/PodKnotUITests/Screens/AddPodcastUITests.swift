@@ -1,6 +1,6 @@
 import XCTest
 
-final class AddPodcastUITests: PodKnotUITestCase {
+final class AddPodcastUITests: PodKnotUITestCase, @unchecked Sendable {
     @MainActor
     func testFindPodcastsInvitesNameOrRSSSearch() {
         launch(scenario: "directorySearch")
@@ -49,7 +49,13 @@ final class AddPodcastUITests: PodKnotUITestCase {
         XCTAssertTrue(app.staticTexts["First Coordinates"].exists)
         XCTAssertFalse(app.staticTexts["Feed Source"].exists)
         XCTAssertFalse(app.links["podcast.preview.feedURL"].exists)
-        XCTAssertTrue(app.buttons["podcast.detail.website"].isHittable)
+        let website = app.links["podcast.detail.website"]
+        XCTAssertTrue(website.waitForExistence(timeout: 5))
+        let preview = app.scrollViews.firstMatch
+        for _ in 0 ..< 3 where !website.isHittable {
+            preview.swipeUp()
+        }
+        XCTAssertTrue(website.isHittable)
         XCTAssertTrue(app.buttons["podcast.follow"].isEnabled)
         let previewCapture = XCTAttachment(screenshot: app.screenshot())
         previewCapture.name = "Unfollowed podcast with episodes"

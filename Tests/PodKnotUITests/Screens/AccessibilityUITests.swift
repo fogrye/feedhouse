@@ -1,6 +1,6 @@
 import XCTest
 
-final class AccessibilityUITests: PodKnotUITestCase {
+final class AccessibilityUITests: PodKnotUITestCase, @unchecked Sendable {
     @MainActor
     func testPlayerProgressAdjustsAndConfirmsItsValue() {
         launch(scenario: "playerPaused")

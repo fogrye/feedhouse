@@ -1,0 +1,187 @@
+import Foundation
+import Observation
+import PodKnotCore
+
+enum FeedRefreshReason: Sendable, Equatable {
+    case scheduled
+    case startup
+    case foreground
+    case detail
+    case follow
+    case notificationBaseline
+    case manual
+
+    var forcesRevalidation: Bool { self == .manual || self == .follow || self == .notificationBaseline }
+}
+
+struct FeedRefreshSummary: Sendable {
+    var attempted = 0
+    var succeeded = 0
+    var failed = 0
+    var cancelled = false
+}
+
+@MainActor @Observable
+final class FeedRefreshService {
+    typealias Fetch = @Sendable (URL, FeedRequestValidators, Date) async throws -> FeedFetchOutcome
+
+    @ObservationIgnored private let libraryStore: LibraryStore
+    @ObservationIgnored private let fetch: Fetch
+    @ObservationIgnored private let now: @Sendable () -> Date
+    @ObservationIgnored private let isLowPowerMode: @Sendable () -> Bool
+    @ObservationIgnored private var activeFeeds = Set<FeedID>()
+    @ObservationIgnored private var notificationService: EpisodeNotificationService?
+
+    init(
+        libraryStore: LibraryStore,
+        rssClient: RSSClient = RSSClient(),
+        now: @escaping @Sendable () -> Date = Date.init,
+        isLowPowerMode: @escaping @Sendable () -> Bool = { ProcessInfo.processInfo.isLowPowerModeEnabled },
+        fetch: Fetch? = nil
+    ) {
+        self.libraryStore = libraryStore
+        self.now = now
+        self.isLowPowerMode = isLowPowerMode
+        self.fetch = fetch ?? { url, validators, date in
+            try await rssClient.fetch(
+                url: url, validators: validators, now: date,
+                cachePolicy: .reloadIgnoringLocalCacheData
+            )
+        }
+    }
+    func nextEligibleDate() async -> Date? {
+        try? await libraryStore.nextFeedRefreshDate(now: now())
+    }
+
+
+    func attachNotifications(_ service: EpisodeNotificationService) {
+        notificationService = service
+    }
+
+    func refresh(feedID: FeedID, reason: FeedRefreshReason = .detail, deadline: Date? = nil) async -> FeedRefreshSummary {
+        await refresh(feedIDs: [feedID], reason: reason, deadline: deadline)
+    }
+
+    func refreshDueFeeds(reason: FeedRefreshReason = .scheduled, deadline: Date? = nil) async -> FeedRefreshSummary {
+        await refresh(feedIDs: nil, reason: reason, deadline: deadline)
+    }
+
+    private func refresh(feedIDs: Set<FeedID>?, reason: FeedRefreshReason, deadline: Date?) async -> FeedRefreshSummary {
+        var summary = FeedRefreshSummary()
+        do {
+            let candidates = try await libraryStore.feedRefreshCandidates(
+                now: now(), feedIDs: feedIDs, force: reason.forcesRevalidation
+            )
+            let concurrency = isLowPowerMode() ? 1 : 2
+            for start in stride(from: 0, to: candidates.count, by: concurrency) {
+                guard !Task.isCancelled, deadline.map({ now() < $0 }) ?? true else {
+                    summary.cancelled = true
+                    break
+                }
+                let end = min(start + concurrency, candidates.count)
+                let batch = candidates[start..<end].filter { !activeFeeds.contains($0.feedID) }
+                var started: [FeedRefreshCandidate] = []
+                for candidate in batch {
+                    guard !Task.isCancelled, deadline.map({ now() < $0 }) ?? true else {
+                        summary.cancelled = true
+                        break
+                    }
+                    // Reserve before the actor hop so concurrent refreshes cannot start the same feed.
+                    activeFeeds.insert(candidate.feedID)
+                    do {
+                        if try await libraryStore.beginFeedAttempt(feedID: candidate.feedID, at: now()) {
+                            started.append(candidate)
+                        } else {
+                            activeFeeds.remove(candidate.feedID)
+                        }
+                    } catch {
+                        activeFeeds.remove(candidate.feedID)
+                        for reserved in started { activeFeeds.remove(reserved.feedID) }
+                        throw error
+                    }
+                }
+                guard !started.isEmpty else { continue }
+                let fetch = self.fetch
+                let date = now()
+                let outcomes = await withTaskGroup(of: (FeedID, FeedRefreshCommitOutcome?).self) { group in
+                    for candidate in started {
+                        group.addTask {
+                            let remaining = deadline.map { $0.timeIntervalSince(date) } ?? 20
+                            let requestDeadline = Date().addingTimeInterval(min(20, remaining))
+                            do {
+                                let outcome = try await Self.fetchUntil(
+                                    requestDeadline, url: candidate.url, validators: candidate.validators,
+                                    date: date, fetch: fetch
+                                )
+                                switch outcome {
+                                case .modified(let podcast, let metadata):
+                                    return (candidate.feedID, .modified(podcast, metadata))
+                                case .notModified(let metadata):
+                                    return (candidate.feedID, .notModified(metadata))
+                                case .failure(_, let metadata):
+                                    return (candidate.feedID, .failed(metadata?.retryAfter))
+                                }
+                            } catch is CancellationError {
+                                return (candidate.feedID, nil)
+                            } catch {
+                                return (candidate.feedID, .failed(nil))
+                            }
+                        }
+                    }
+                    var results: [(FeedID, FeedRefreshCommitOutcome?)] = []
+                    for await result in group { results.append(result) }
+                    return results
+                }
+                for (feedID, outcome) in outcomes {
+                    guard !Task.isCancelled else {
+                        summary.cancelled = true
+                        break
+                    }
+                    guard let outcome else {
+                        summary.cancelled = true
+                        continue
+                    }
+                    // Feed ingest and notification candidates are committed together by the database.
+                    do {
+                        let permission = await notificationService?.authorizationStatus()
+                        let alertsAuthorized = permission.map(EpisodeNotificationService.canDeliver) ?? false
+                        try await libraryStore.commitFeedRefresh(
+                            feedID: feedID, outcome: outcome, at: now(), alertsAuthorized: alertsAuthorized
+                        )
+                        summary.attempted += 1
+                        switch outcome {
+                        case .modified, .notModified: summary.succeeded += 1
+                        case .failed: summary.failed += 1
+                        }
+                    } catch {
+                        summary.failed += 1
+                    }
+                }
+                for candidate in started { activeFeeds.remove(candidate.feedID) }
+                if summary.succeeded > 0 { await notificationService?.deliverPending() }
+            }
+        } catch is CancellationError {
+            summary.cancelled = true
+        } catch {
+            summary.failed += 1
+        }
+        return summary
+    }
+
+    private static func fetchUntil(
+        _ deadline: Date, url: URL, validators: FeedRequestValidators, date: Date, fetch: @escaping Fetch
+    ) async throws -> FeedFetchOutcome {
+        try await withThrowingTaskGroup(of: FeedFetchOutcome.self) { group in
+            group.addTask { try await fetch(url, validators, date) }
+            group.addTask {
+                let interval = deadline.timeIntervalSinceNow
+                guard interval > 0 else { throw CancellationError() }
+                try await Task.sleep(for: .seconds(interval))
+                throw CancellationError()
+            }
+            defer { group.cancelAll() }
+            guard let result = try await group.next() else { throw CancellationError() }
+            return result
+        }
+    }
+}

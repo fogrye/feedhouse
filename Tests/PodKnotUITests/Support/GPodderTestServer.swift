@@ -18,7 +18,7 @@ final class GPodderTestServer: @unchecked Sendable {
     private let ready = DispatchSemaphore(value: 0)
     private let requestReceived = DispatchSemaphore(value: 0)
     private let actionReceived = DispatchSemaphore(value: 0)
-    private let subscriptionResponseResumed = DispatchSemaphore(value: 0)
+    private let heldResponseResumed = DispatchSemaphore(value: 0)
     private let lock = NSLock()
     private let mode: Mode
     private let username: String
@@ -29,13 +29,17 @@ final class GPodderTestServer: @unchecked Sendable {
     private var consumedRequests = 0
     private var consumedActionRequests = 0
     private var remoteEpisodeActions: [[String: Any]]
-    private var remoteEpisodeActionTimestamp = 0
+    private var remoteEpisodeActionTimestamp = 1
     private var remoteSubscriptions: [String]
     private var acceptedEpisodeActions: [[String: Any]] = []
+    private var subscriptionTimestamp = 100
+    private var subscriptionChanges: [(timestamp: Int, add: [String], remove: [String])] = []
+    private var overwriteEpisodeRows = false
+    private var heldResponse: (method: String, path: String)?
+    private var rssFeeds: [String: (body: Data, etag: String, lastModified: String)] = [:]
     private var actionPostFailures: [Int]
     private var subscriptionFailures: [Int]
     private var persistentSubscriptionFailure: Int?
-    private var pausedSubscriptionResponses = 0
 
     private let expectedBasicAuthorization: String
 
@@ -98,7 +102,12 @@ final class GPodderTestServer: @unchecked Sendable {
         expectedBasicAuthorization
     }
 
+    var currentEpisodeRows: [[String: Any]] {
+        withLock { remoteEpisodeActions }
+    }
+
     func stop() {
+        heldResponseResumed.signal()
         listener.cancel()
     }
 
@@ -109,8 +118,39 @@ final class GPodderTestServer: @unchecked Sendable {
             remoteEpisodeActionTimestamp = serverTimestamp
         }
     }
+
     func setRemoteSubscriptions(_ subscriptions: [String]) {
+        withLock {
+            let previous = Set(remoteSubscriptions)
+            let incoming = Set(subscriptions)
+            guard incoming != previous else { return }
+            subscriptionTimestamp += 1
+            subscriptionChanges.append((
+                timestamp: subscriptionTimestamp,
+                add: Array(incoming.subtracting(previous)).sorted(),
+                remove: Array(previous.subtracting(incoming)).sorted()
+            ))
+            remoteSubscriptions = subscriptions
+        }
+    }
+    func replaceRemoteSubscriptionsWithoutDelta(_ subscriptions: [String]) {
         withLock { remoteSubscriptions = subscriptions }
+    }
+
+    func enableCurrentEpisodeRows() {
+        withLock { overwriteEpisodeRows = true }
+    }
+
+    func setRSSFeed(path: String, body: Data, etag: String, lastModified: String) {
+        withLock { rssFeeds[path] = (body, etag, lastModified) }
+    }
+
+    func pauseNextResponse(method: String, path: String) {
+        withLock { heldResponse = (method, path) }
+    }
+
+    func resumeHeldResponse() {
+        heldResponseResumed.signal()
     }
 
     func failNextEpisodeActionPost(statusCode: Int = 500) {
@@ -125,15 +165,6 @@ final class GPodderTestServer: @unchecked Sendable {
         }
     }
 
-    func pauseNextSubscriptionResponse() {
-        withLock {
-            pausedSubscriptionResponses += 1
-        }
-    }
-
-    func resumeSubscriptionResponse() {
-        subscriptionResponseResumed.signal()
-    }
 
     func waitForRequest(timeout: TimeInterval) -> GPodderTestRequest? {
         guard requestReceived.wait(timeout: .now() + timeout) == .success else { return nil }
@@ -182,31 +213,35 @@ final class GPodderTestServer: @unchecked Sendable {
     }
 
     private func handle(_ request: GPodderTestRequest, on connection: NWConnection) {
-        let response = withLock { () -> Response in
+        let (response, pause) = withLock { () -> (Response, Bool) in
             requests.append(request)
             let response = response(for: request)
-            if response.isEpisodeActionPost {
-                actionRequests.append(request)
-            }
-            return response
-        }
-
-        let pausesSubscriptionResponse = withLock {
-            guard isSubscriptionPull(request), pausedSubscriptionResponses > 0 else { return false }
-            pausedSubscriptionResponses -= 1
-            return true
+            if response.isEpisodeActionPost { actionRequests.append(request) }
+            let pause = heldResponse?.method == request.method && heldResponse?.path == request.path
+            if pause { heldResponse = nil }
+            return (response, pause)
         }
         requestReceived.signal()
-        if response.isEpisodeActionPost {
-            actionReceived.signal()
+        if response.isEpisodeActionPost { actionReceived.signal() }
+        guard pause else {
+            send(response, on: connection)
+            return
         }
-        if pausesSubscriptionResponse {
-            subscriptionResponseResumed.wait()
+        DispatchQueue.global().async { [self] in
+            heldResponseResumed.wait()
+            send(response, on: connection)
         }
-        send(response, on: connection)
     }
 
     private func response(for request: GPodderTestRequest) -> Response {
+        if request.method == "GET", let feed = rssFeeds[request.path] {
+            let headers = ["ETag": feed.etag, "Last-Modified": feed.lastModified]
+            if request.headers["if-none-match"] == feed.etag ||
+                request.headers["if-modified-since"] == feed.lastModified {
+                return Response(statusCode: 304, headers: headers, body: Data(), contentType: "application/rss+xml")
+            }
+            return Response(statusCode: 200, headers: headers, body: feed.body, contentType: "application/rss+xml")
+        }
         switch mode {
         case .nextcloud:
             return nextcloudResponse(for: request)
@@ -215,22 +250,16 @@ final class GPodderTestServer: @unchecked Sendable {
         }
     }
 
-    private func isSubscriptionPull(_ request: GPodderTestRequest) -> Bool {
-        guard request.method == "GET" else { return false }
-        return request.path == "/index.php/apps/gpoddersync/subscriptions" ||
-            request.path == "/subscriptions/\(username).json" ||
-            request.path == "/api/2/subscriptions/\(username)/\(deviceID).json"
-    }
 
     // swiftlint:disable:next cyclomatic_complexity
     private func nextcloudResponse(for request: GPodderTestRequest) -> Response {
         switch request.path {
         case "/index.php/apps/gpoddersync/subscriptions":
             guard usesBasicAuth(request), request.method == "GET", isSinceQuery(request.query) else { return .badRequest }
-            return subscriptionResponse()
+            return subscriptionResponse(since: Int(request.query!.dropFirst("since=".count))!)
         case "/index.php/apps/gpoddersync/subscription_change/create":
             guard usesBasicAuth(request), request.method == "POST", request.query == "deviceid=\(deviceID)" else { return .badRequest }
-            return .json(Data("{}".utf8))
+            return subscriptionMutationResponse(for: request, nextcloud: true)
         case "/index.php/apps/gpoddersync/episode_action":
             guard usesBasicAuth(request), request.method == "GET", isSinceQuery(request.query) else { return .badRequest }
             return .json(episodeActionsResponse())
@@ -258,9 +287,11 @@ final class GPodderTestServer: @unchecked Sendable {
             return currentSubscriptionsResponse()
         case "/api/2/subscriptions/\(username)/\(deviceID).json":
             guard usesSessionCookie(request) else { return .unauthorized }
-            if request.method == "GET", isSinceQuery(request.query) { return subscriptionResponse() }
+            if request.method == "GET", isSinceQuery(request.query) {
+                return subscriptionResponse(since: Int(request.query!.dropFirst("since=".count))!)
+            }
             guard request.method == "POST", request.query == nil else { return .badRequest }
-            return .json(Data("{}".utf8))
+            return subscriptionMutationResponse(for: request, nextcloud: false)
         case "/api/2/episodes/\(username).json":
             if request.method == "GET" {
                 guard usesSessionCookie(request), hasActionQuery(request.query) else { return .badRequest }
@@ -284,7 +315,20 @@ final class GPodderTestServer: @unchecked Sendable {
             )
         }
         acceptedEpisodeActions.append(contentsOf: actions)
-        return Response(statusCode: 200, body: Data("{}".utf8), isEpisodeActionPost: true)
+        if overwriteEpisodeRows {
+            for action in actions {
+                remoteEpisodeActions.removeAll {
+                    ($0["podcast"] as? String) == (action["podcast"] as? String) &&
+                        ($0["guid"] as? String) == (action["guid"] as? String)
+                }
+                remoteEpisodeActions.append(action)
+            }
+            remoteEpisodeActionTimestamp += 1
+        }
+        return .json(
+            Data("{\"timestamp\":\(remoteEpisodeActionTimestamp),\"update_urls\":[]}".utf8),
+            isEpisodeActionPost: true
+        )
     }
 
     private func validEpisodeActions(in data: Data) -> [[String: Any]]? {
@@ -320,15 +364,36 @@ final class GPodderTestServer: @unchecked Sendable {
         return !query.contains("&")
     }
 
-    private func subscriptionResponse() -> Response {
+    private func subscriptionResponse(since: Int) -> Response {
         if let persistentSubscriptionFailure {
             return Response(statusCode: persistentSubscriptionFailure, body: Data())
         }
         if !subscriptionFailures.isEmpty {
             return Response(statusCode: subscriptionFailures.removeFirst(), body: Data())
         }
-        let payload: [String: Any] = ["add": remoteSubscriptions, "remove": [], "timestamp": 0]
+        let changes = subscriptionChanges.filter { $0.timestamp > since }
+        let payload: [String: Any] = [
+            "add": since == 0 ? remoteSubscriptions : changes.flatMap(\.add),
+            "remove": since == 0 ? [] : changes.flatMap(\.remove),
+            "timestamp": subscriptionTimestamp
+        ]
         return .json((try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{}".utf8))
+    }
+
+    private func subscriptionMutationResponse(for request: GPodderTestRequest, nextcloud: Bool) -> Response {
+        guard let changes = try? JSONSerialization.jsonObject(with: request.body) as? [String: [String]],
+              let added = changes["add"], let removed = changes["remove"] else { return .badRequest }
+        let previous = Set(remoteSubscriptions)
+        let current = previous.union(added).subtracting(removed)
+        if previous != current {
+            subscriptionTimestamp += 1
+            subscriptionChanges.append((timestamp: subscriptionTimestamp, add: added, remove: removed))
+            remoteSubscriptions = Array(current).sorted()
+        }
+        let payload = nextcloud
+            ? "{\"timestamp\":\(subscriptionTimestamp)}"
+            : "{\"timestamp\":\(subscriptionTimestamp),\"update_urls\":[]}"
+        return .json(Data(payload.utf8))
     }
 
     private func episodeActionsResponse() -> Data {
@@ -344,7 +409,7 @@ final class GPodderTestServer: @unchecked Sendable {
             .map { "\($0.key): \($0.value)\r\n" }
             .joined()
         let status = "HTTP/1.1 \(response.statusCode) OK\r\n" +
-            "Content-Type: application/json\r\n" +
+            "Content-Type: \(response.contentType)\r\n" +
             headers +
             "Content-Length: \(response.body.count)\r\n" +
             "Connection: close\r\n\r\n"
@@ -361,14 +426,14 @@ final class GPodderTestServer: @unchecked Sendable {
     }
 
     private func hasActionQuery(_ query: String?) -> Bool {
-        guard let query else { return false }
+        guard let query else { return true }
         let items = query.split(separator: "&").compactMap { part -> (String, String)? in
             let pieces = part.split(separator: "=", maxSplits: 1)
             guard pieces.count == 2 else { return nil }
             return (String(pieces[0]), String(pieces[1]).removingPercentEncoding ?? String(pieces[1]))
         }
         let values = Dictionary(items, uniquingKeysWith: { _, last in last })
-        guard values["aggregated"] == "true" else { return false }
+        guard values["aggregated"] == nil, values.keys.allSatisfy({ $0 == "since" }) else { return false }
         return values["since"].map { Int($0) != nil } ?? true
     }
     private static func parse(_ data: Data) -> GPodderTestRequest? {
@@ -414,20 +479,25 @@ final class GPodderTestServer: @unchecked Sendable {
         var headers: [String: String] = [:]
         let body: Data
         let isEpisodeActionPost: Bool
+        let contentType: String
 
-        init(statusCode: Int, headers: [String: String] = [:], body: Data, isEpisodeActionPost: Bool = false) {
+        init(
+            statusCode: Int, headers: [String: String] = [:], body: Data,
+            isEpisodeActionPost: Bool = false, contentType: String = "application/json"
+        ) {
             self.statusCode = statusCode
             self.headers = headers
             self.body = body
             self.isEpisodeActionPost = isEpisodeActionPost
+            self.contentType = contentType
         }
 
         static let unauthorized = Response(statusCode: 401, body: Data())
         static let badRequest = Response(statusCode: 400, body: Data())
         static let notFound = Response(statusCode: 404, body: Data())
 
-        static func json(_ body: Data) -> Response {
-            Response(statusCode: 200, body: body)
+        static func json(_ body: Data, isEpisodeActionPost: Bool = false) -> Response {
+            Response(statusCode: 200, body: body, isEpisodeActionPost: isEpisodeActionPost)
         }
     }
 }

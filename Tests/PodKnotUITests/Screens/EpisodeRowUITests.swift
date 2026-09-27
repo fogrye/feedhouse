@@ -1,6 +1,6 @@
 import XCTest
 
-final class EpisodeRowUITests: PodKnotUITestCase {
+final class EpisodeRowUITests: PodKnotUITestCase, @unchecked Sendable {
     @MainActor
     func testStateCatalogRendersEveryDesignedState() {
         app.launchArguments.append("--podknot-episode-row-catalog")

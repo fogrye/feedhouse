@@ -1,6 +1,6 @@
 import XCTest
 
-final class PodcastDetailUITests: PodKnotUITestCase {
+final class PodcastDetailUITests: PodKnotUITestCase, @unchecked Sendable {
     @MainActor
     func testPodcastWithoutArtworkShowsSharedFallback() {
         launch(scenario: "missingArtwork")

@@ -176,8 +176,33 @@ class PodKnotUITestCase: XCTestCase, @unchecked Sendable {
     }
 
     @MainActor
+    func typeText(_ text: String, into field: XCUIElement) {
+        let focused = NSPredicate(format: "hasKeyboardFocus == true")
+        field.tap()
+        let first = XCTNSPredicateExpectation(predicate: focused, object: field)
+        if XCTWaiter.wait(for: [first], timeout: 1) != .completed {
+            field.tap()
+        }
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: focused, object: field)], timeout: 3),
+            .completed
+        )
+        field.typeText(text)
+    }
+
+    @MainActor
     func tab(_ visibleLabel: String) -> XCUIElement {
-        app.buttons.matching(NSPredicate(format: "label == %@", visibleLabel)).firstMatch
+        let identifier: String
+        switch visibleLabel {
+        case "Home": identifier = "dock.tab.home"
+        case "Library": identifier = "dock.tab.library"
+        case "Up Next": identifier = "dock.tab.upNext"
+        case "Settings": identifier = "dock.tab.settings"
+        default:
+            XCTFail("Unknown playback dock tab: \(visibleLabel)")
+            return app.buttons["missing.dock.tab"]
+        }
+        return app.buttons[identifier]
     }
 
     override func tearDown() {

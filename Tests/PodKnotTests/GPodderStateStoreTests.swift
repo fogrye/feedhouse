@@ -22,25 +22,114 @@ final class GPodderStateStoreTests: XCTestCase {
         defaults.removePersistentDomain(forName: suiteName)
     }
 
-    func testCredentialsUseSecretStoreAndRollbackPartialUpdate() async throws {
+    func testStagedCredentialIsImmutableScopedAndValidatesCommittedIdentity() async throws {
+        let generation = UUID()
+        let configuration = makeConfiguration()
         let store = makeStore()
-        try await store.saveCredentials(password: "password-secret", appToken: "token-secret")
-        secrets.setErrors["appToken"] = .setFailed
-
-        do {
-            try await store.saveCredentials(password: "replacement", appToken: "bad-token")
-            XCTFail("Expected update failure")
-        } catch TestError.setFailed {
-        }
-
-        let credentials = try await store.credentials()
-        XCTAssertEqual(
-            credentials,
-            GPodderCredentials(password: "password-secret", appToken: "token-secret")
+        let key = try await store.stageCredential(
+            generation: generation, configuration: configuration, secret: "original"
         )
-        let defaultsValues = defaults.dictionaryRepresentation().values.compactMap { $0 as? String }
-        XCTAssertFalse(defaultsValues.contains("password-secret"))
-        XCTAssertFalse(defaultsValues.contains("token-secret"))
+        XCTAssertEqual(key, "account.\(generation.uuidString.lowercased()).secret")
+        let repeatedKey = try await makeStore().stageCredential(
+            generation: generation, configuration: configuration, secret: "original"
+        )
+        XCTAssertEqual(repeatedKey, key)
+        let account = makeAccount(generation: generation, credentialKey: key)
+        let restored = try await makeStore().credential(for: account)
+        XCTAssertEqual(restored, "original")
+        do {
+            _ = try await store.stageCredential(
+                generation: generation, configuration: configuration, secret: "replacement"
+            )
+            XCTFail("A staged generation cannot be overwritten")
+        } catch GPodderStateStoreError.conflictingCredential {}
+        let stillCommitted = try await store.credential(for: account)
+        XCTAssertEqual(stillCommitted, "original")
+        let otherAccount = makeAccount(generation: UUID(), credentialKey: key)
+        do {
+            _ = try await store.credential(for: otherAccount)
+            XCTFail("A scoped credential cannot be loaded for another generation")
+        } catch GPodderStateStoreError.invalidCredentialIdentity {}
+        XCTAssertFalse(defaults.dictionaryRepresentation().values.contains { ($0 as? String) == "original" })
+    }
+
+    func testRejectsMismatchedAndMalformedScopedEnvelope() async throws {
+        let store = makeStore()
+        let generation = UUID()
+        let key = try await store.stageCredential(
+            generation: generation, configuration: makeConfiguration(), secret: "secret"
+        )
+        let account = makeAccount(generation: generation, credentialKey: key)
+        let raw = try XCTUnwrap(try secrets.value(for: key))
+        var envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any])
+        envelope["username"] = "other"
+        let forged = try String(decoding: JSONSerialization.data(withJSONObject: envelope), as: UTF8.self)
+        try secrets.set(forged, for: key)
+        do {
+            _ = try await makeStore().credential(for: account)
+            XCTFail("Embedded identity must be checked, not just the key")
+        } catch GPodderStateStoreError.invalidCredentialIdentity {}
+        try secrets.set("not JSON", for: key)
+        do {
+            _ = try await store.credential(for: account)
+            XCTFail("Malformed keychain data must not look like a missing password")
+        } catch GPodderStateStoreError.malformedCredential {}
+    }
+
+    func testStagingFailuresLeaveCommittedCredentialUntouched() async throws {
+        let store = makeStore()
+        let original = makeAccount(generation: UUID())
+        let originalKey = try await store.stageCredential(
+            generation: original.generation, configuration: makeConfiguration(), secret: "old"
+        )
+        let committed = makeAccount(generation: original.generation, credentialKey: originalKey)
+        let candidate = UUID()
+        let candidateKey = "account.\(candidate.uuidString.lowercased()).secret"
+        secrets.setErrors[candidateKey] = .setFailed
+        do {
+            _ = try await store.stageCredential(
+                generation: candidate, configuration: makeConfiguration(), secret: "new"
+            )
+            XCTFail("Expected staging failure")
+        } catch TestError.setFailed {}
+        let originalAfterFailure = try await makeStore().credential(for: committed)
+        XCTAssertEqual(originalAfterFailure, "old")
+        XCTAssertNil(try secrets.value(for: candidateKey))
+        let staged = try await store.stageCredential(
+            generation: candidate, configuration: makeConfiguration(), secret: "new"
+        )
+        try await makeStore().removeCredential(for: staged)
+        let originalAfterRemoval = try await store.credential(for: committed)
+        XCTAssertEqual(originalAfterRemoval, "old")
+    }
+
+    func testInterruptedReplacementAndCleanupRecoverAcrossStoreReopen() async throws {
+        let store = makeStore()
+        let first = UUID()
+        let oldKey = try await store.stageCredential(
+            generation: first, configuration: makeConfiguration(), secret: "old"
+        )
+        let committedOld = makeAccount(generation: first, credentialKey: oldKey)
+        let second = UUID()
+        let newKey = try await store.stageCredential(
+            generation: second, configuration: makeConfiguration(), secret: "new"
+        )
+        let beforeCommit = try await makeStore().credential(for: committedOld)
+        XCTAssertEqual(beforeCommit, "old")
+        try await makeStore().cleanupCredentials(keeping: oldKey)
+        XCTAssertNil(try secrets.value(for: newKey))
+        let restaged = try await store.stageCredential(
+            generation: second, configuration: makeConfiguration(), secret: "new"
+        )
+        let committedNew = makeAccount(generation: second, credentialKey: restaged)
+        let afterCommit = try await makeStore().credential(for: committedNew)
+        XCTAssertEqual(afterCommit, "new")
+        try await makeStore().cleanupCredentials(keeping: restaged)
+        XCTAssertNil(try secrets.value(for: oldKey))
+        let afterCleanup = try await store.credential(for: committedNew)
+        XCTAssertEqual(afterCleanup, "new")
+        try await store.cleanupCredentials(keeping: nil)
+        XCTAssertTrue(try secrets.keys(withPrefix: "account.").isEmpty)
     }
 
     func testLegacySnapshotReadsDefaultsStateAndBothJournals() async throws {
@@ -73,6 +162,18 @@ final class GPodderStateStoreTests: XCTestCase {
             )
         ]).write(to: directory.appendingPathComponent("subscription-intents.json"))
         try JSONEncoder().encode([
+            LegacyEpisodeJournalEntry(
+                eventID: "journal-reset", journalGeneration: 1,
+                action: GPodderEpisodeAction(
+                    podcast: pendingAction.podcast,
+                    episode: pendingAction.episode,
+                    guid: pendingAction.guid,
+                    action: "new",
+                    timestamp: 11,
+                    position: 0,
+                    total: nil
+                )
+            ),
             LegacyEpisodeJournalEntry(eventID: "journal-action", journalGeneration: 1, action: journalAction)
         ]).write(to: directory.appendingPathComponent("episode-actions.json"))
 
@@ -90,6 +191,8 @@ final class GPodderStateStoreTests: XCTestCase {
             ["https://example.com/feed.xml", "https://example.com/other.xml"]
         )
         XCTAssertEqual(Set(snapshot.episodeActions.map(\.guid)), Set(["one", "two"]))
+        XCTAssertEqual(snapshot.episodeActions.map(\.action), ["play", "new", "play"])
+        XCTAssertEqual(snapshot.episodeActions.filter { $0.guid == "one" }.map(\.position), [12, 0])
     }
 
     @MainActor
@@ -131,15 +234,63 @@ final class GPodderStateStoreTests: XCTestCase {
         let migratedAgain = try await legacyStore.legacyImportSnapshot()
         XCTAssertNil(migratedAgain)
     }
-    func testCredentialRollbackCannotOverwriteNewerRevision() async throws {
+    func testLegacyMigrationCopiesBeforePointerCommitAndCleansGlobalsOnlyAfterCommit() async throws {
+        try secrets.set("legacy-password", for: "password")
+        try secrets.set("legacy-token", for: "appToken")
+        let account = makeAccount(generation: UUID())
+        let staged = try await makeStore().migrateLegacyCredential(for: account)
+        let key = try XCTUnwrap(staged)
+        let reopenedKey = try await makeStore().migrateLegacyCredential(for: account)
+        XCTAssertEqual(reopenedKey, key)
+        XCTAssertEqual(try secrets.value(for: "appToken"), "legacy-token")
+        let committed = makeAccount(generation: account.generation, credentialKey: key)
+        try await makeStore().finishCredentialMigration(for: committed)
+        XCTAssertNil(try secrets.value(for: "password"))
+        XCTAssertNil(try secrets.value(for: "appToken"))
+        let migratedSecret = try await makeStore().credential(for: committed)
+        XCTAssertEqual(migratedSecret, "legacy-token")
+        let recoveredKey = try await makeStore().migrateLegacyCredential(for: committed)
+        XCTAssertEqual(recoveredKey, key)
+    }
+
+    func testInterruptedLegacyGlobalDeletionRetriesAfterReopen() async throws {
+        try secrets.set("legacy-token", for: "appToken")
+        let account = makeAccount(generation: UUID())
+        let staged = try await makeStore().migrateLegacyCredential(for: account)
+        let committed = makeAccount(generation: account.generation, credentialKey: try XCTUnwrap(staged))
+        secrets.removeErrors["appToken"] = .setFailed
+        do {
+            try await makeStore().finishCredentialMigration(for: committed)
+            XCTFail("Simulated interruption before global deletion")
+        } catch TestError.setFailed {}
+        XCTAssertEqual(try secrets.value(for: "appToken"), "legacy-token")
+        let restored = try await makeStore().credential(for: committed)
+        XCTAssertEqual(restored, "legacy-token")
+        try await makeStore().finishCredentialMigration(for: committed)
+        XCTAssertNil(try secrets.value(for: "appToken"))
+    }
+
+    func testLockedKeychainDoesNotDeleteAccountOrOrphanCredentials() async throws {
         let store = makeStore()
-        try await store.saveCredentials(password: "old", appToken: "old-token")
-        let previous = try await store.credentials()
-        let staleRevision = try await store.saveCredentials(password: "stale", appToken: nil)
-        _ = try await store.saveCredentials(password: "replacement", appToken: nil)
-        try await store.restoreCredentials(previous, ifRevision: staleRevision)
-        let credentials = try await store.credentials()
-        XCTAssertEqual(credentials, GPodderCredentials(password: "replacement", appToken: nil))
+        let generation = UUID()
+        let key = try await store.stageCredential(
+            generation: generation, configuration: makeConfiguration(), secret: "secret"
+        )
+        let account = makeAccount(generation: generation, credentialKey: key)
+        secrets.readError = .locked
+        do {
+            _ = try await makeStore().credential(for: account)
+            XCTFail("Protected-data lock must not appear as a missing credential")
+        } catch TestError.locked {}
+        secrets.readError = nil
+        secrets.listError = .locked
+        do {
+            try await makeStore().cleanupCredentials(keeping: nil)
+            XCTFail("Locked enumeration must defer cleanup")
+        } catch TestError.locked {}
+        secrets.listError = nil
+        let recoveredSecret = try await makeStore().credential(for: account)
+        XCTAssertEqual(recoveredSecret, "secret")
     }
 
     func testMalformedLegacyJSONIsQuarantinedAndSubsequentReadsRecover() async throws {
@@ -175,7 +326,8 @@ final class GPodderStateStoreTests: XCTestCase {
         try Data("[]".utf8).write(to: directory.appendingPathComponent("subscription-intents.json"))
         try Data("[]".utf8).write(to: directory.appendingPathComponent("episode-actions.json"))
         let store = makeStore()
-        try await store.saveCredentials(password: "password-secret", appToken: "token-secret")
+        try secrets.set("password-secret", for: "password")
+        try secrets.set("token-secret", for: "appToken")
 
         try await store.removeLegacyPersistence()
         try await store.removeLegacyPersistence()
@@ -194,6 +346,35 @@ final class GPodderStateStoreTests: XCTestCase {
         XCTAssertEqual(
             credentials,
             GPodderCredentials(password: "password-secret", appToken: "token-secret")
+        )
+    }
+
+    private func makeConfiguration() -> GPodderConfiguration {
+        GPodderConfiguration(
+            serverURL: URL(string: "https://sync.example.com")!,
+            username: "user",
+            deviceID: "phone"
+        )
+    }
+
+    private func makeAccount(generation: UUID, credentialKey: String? = nil) -> SyncAccountSnapshot {
+        SyncAccountSnapshot(
+            generation: generation,
+            serverURL: makeConfiguration().serverURL,
+            username: "user",
+            deviceID: "phone",
+            subscriptionCursor: 0,
+            actionCursor: 0,
+            subscriptionLastPulledAt: nil,
+            actionLastPulledAt: nil,
+            lastFullActionPull: nil,
+            lastSuccessfulSync: nil,
+            credentialKey: credentialKey,
+            serverKindRaw: nil,
+            actionCursorSupported: nil,
+            baselineComplete: false,
+            needsFullRepair: false,
+            nextExchangeDomainRaw: "subscriptions"
         )
     }
 
@@ -274,14 +455,19 @@ private struct LegacyEpisodeJournalEntry: Codable {
 
 private enum TestError: Error {
     case setFailed
+    case locked
 }
 
 private final class TestSecrets: GPodderSecretStoring, @unchecked Sendable {
     private var values: [String: String] = [:]
     var setErrors: [String: TestError] = [:]
+    var removeErrors: [String: TestError] = [:]
+    var readError: TestError?
+    var listError: TestError?
 
     func value(for key: String) throws -> String? {
-        values[key]
+        if let readError { throw readError }
+        return values[key]
     }
 
     func set(_ value: String, for key: String) throws {
@@ -292,6 +478,14 @@ private final class TestSecrets: GPodderSecretStoring, @unchecked Sendable {
     }
 
     func removeValue(for key: String) throws {
+        if let error = removeErrors.removeValue(forKey: key) {
+            throw error
+        }
         values.removeValue(forKey: key)
+    }
+
+    func keys(withPrefix prefix: String) throws -> [String] {
+        if let listError { throw listError }
+        return values.keys.filter { $0.hasPrefix(prefix) }.sorted()
     }
 }

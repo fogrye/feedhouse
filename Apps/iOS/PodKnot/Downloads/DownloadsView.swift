@@ -38,13 +38,8 @@ struct DownloadsView: View {
             return items
         }
         return items.filter { item in
-            guard let episode = libraryStore.episode(id: item.episodeID),
-                  let duration = episode.duration,
-                  duration > 0
-            else {
-                return true
-            }
-            return episode.progress < duration
+            guard let episode = libraryStore.episode(id: item.episodeID) else { return true }
+            return !episode.isPlayed
         }
     }
 

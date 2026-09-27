@@ -37,15 +37,24 @@ final class AppRestorationIntegrationTests: XCTestCase {
         try FileManager.default.createDirectory(at: localURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("offline audio".utf8).write(to: localURL)
         try await store.recordDownload(episodeID: current, relativePath: "files/offline.mp3", byteCount: 13)
-        let playbackSave = store.enqueuePlaybackState(
-            current: current,
-            position: 600,
+        let selected = try await store.selectPlaybackEpisode(current)
+        let selection = try XCTUnwrap(selected)
+        let metadata = PlaybackSessionMetadata(
             queue: [queued],
             rate: 1.25,
             sleepDeadline: nil,
             sleepEndEpisode: nil
         )
-        try await playbackSave.value
+        try await store.enqueuePlaybackCheckpoint(
+            PlaybackCheckpoint(
+                token: selection.token,
+                position: 37.75,
+                mediaDuration: 60,
+                occurredAt: Date(),
+                reason: .pause
+            ),
+            metadata: metadata
+        ).value
 
         let reloadedStore = try await LibraryStore.open(storeURL: storeURL)
         let downloads = try DownloadService(
@@ -61,12 +70,12 @@ final class AppRestorationIntegrationTests: XCTestCase {
         XCTAssertEqual(downloads.localURL(for: current), localURL)
         XCTAssertEqual(controller.projection.playback.identity?.episodeID, current)
         XCTAssertEqual(controller.projection.playback.state, .paused)
-        XCTAssertEqual(controller.projection.clock.position, 60)
+        XCTAssertEqual(controller.projection.clock.position, 37.75)
         XCTAssertEqual(controller.projection.playback.duration, 60)
         XCTAssertEqual(controller.projection.queue.map(\.episodeID), [queued])
         XCTAssertTrue(engine.commands.contains { command in
             if case let .replace(_, position, rate, shouldPlay) = command {
-                return position == 60 && rate == 1.25 && !shouldPlay
+                return position == 37.75 && rate == 1.25 && !shouldPlay
             }
             return false
         })

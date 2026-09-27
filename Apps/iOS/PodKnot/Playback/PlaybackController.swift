@@ -15,15 +15,18 @@ final class PlaybackController {
 
     private var current: PlaybackSource?
     private var queue = QueueState<EpisodeID>()
-    private var interruptedPositions: [EpisodeID: TimeInterval] = [:]
     private var itemGeneration: UInt64 = 0
     private var seekGeneration: UInt64 = 0
     private var state: TransportState = .idle
     private var duration: TimeInterval?
+    private var observedDuration: TimeInterval?
     private var pendingUserSeekGeneration: UInt64?
     private var remoteResumeSeekGeneration: UInt64?
     private var preferLocalSeekOnResume = false
     private var position: TimeInterval = 0
+    private var sampledPositions: [EpisodeID: TimeInterval] = [:]
+    private var resetSeekGeneration: UInt64?
+    private var resumeAfterResetSeek = false
     private var rate: Double = 1
     private var failure: PlaybackFailure?
     private var clockRevision: UInt64 = 0
@@ -35,6 +38,11 @@ final class PlaybackController {
     private var sleepInitialRemaining: TimeInterval?
     private var sleepTask: Task<Void, Never>?
     private var lastPositionPersistence: Date?
+    private var selection: Task<PlaybackSelection?, Error>?
+    private var didReachEnd = false
+    private var suppressTimeUntilSeek = false
+    private var hasUnpersistedListeningSample = false
+    private var pendingReplayGeneration: UInt64?
     private var persistenceSequence: UInt64 = 0
     private var pendingPersistence: [UInt64: Task<Void, Error>] = [:]
     private var periodicSave: UInt64?
@@ -69,13 +77,24 @@ final class PlaybackController {
         let saved = library.snapshot
         queue = QueueState(current: saved.current, upcoming: saved.queue)
         rate = Self.validRate(saved.rate) ?? 1
+        didReachEnd = saved.didReachEnd
         if let deadline = saved.sleepDeadline, deadline > now() {
             sleepDeadline = deadline
             sleepInitialRemaining = deadline.timeIntervalSince(now())
         }
 
-        if let episodeID = saved.current, let source = source(for: episodeID) {
-            start(source, position: saved.position, shouldPlay: false)
+        if let episodeID = saved.current, let source = source(for: episodeID),
+           let episode = library.episode(id: episodeID) {
+            let token = PlaybackSessionToken(
+                episodeID: episodeID,
+                sessionRevision: saved.sessionRevision,
+                controlRevision: episode.controlRevision,
+                passID: episode.listening.passID
+            )
+            selection = Task {
+                PlaybackSelection(token: token, position: episode.progress, didReachEnd: saved.didReachEnd)
+            }
+            start(source, position: episode.progress, shouldPlay: false, restoring: true)
             if saved.sleepEndEpisode == episodeID {
                 sleepEndIdentity = identity
                 sleepInitialRemaining = duration.map { max(0, $0 - position) }
@@ -86,9 +105,16 @@ final class PlaybackController {
             persist()
         }
         scheduleSleepTask()
+        bindListeningStateChanges()
     }
     func bindPlaybackBoundary(_ callback: @escaping () -> Void) {
         onPlaybackBoundary = callback
+    }
+
+    func bindListeningStateChanges() {
+        library.onListeningStateChanged = { [weak self] change in
+            self?.handleListeningChange(change)
+        }
     }
 
     var activeEpisodeID: EpisodeID? {
@@ -113,11 +139,14 @@ final class PlaybackController {
             return
         }
         clearEndOfEpisodeSleepIfNeeded(for: episodeID)
+        let replay = source.isPlayed || (didReachEnd && current?.episodeID == episodeID)
+        let startingPosition = replay ? 0 : source.restoredPosition
         if queue.upcoming.contains(episodeID) {
-            start(source, position: source.restoredPosition, shouldPlay: true, selectingQueuedEpisode: true)
+            start(source, position: startingPosition, shouldPlay: true,
+                  selectingQueuedEpisode: true, forceReplay: replay)
         } else {
             queue = QueueRules.selectCurrent(episodeID, in: queue)
-            start(source, position: source.restoredPosition, shouldPlay: true)
+            start(source, position: startingPosition, shouldPlay: true, forceReplay: replay)
         }
     }
 
@@ -140,7 +169,7 @@ final class PlaybackController {
             reject(.retryUnavailable)
             return
         }
-        start(current, position: position, shouldPlay: true)
+        start(source(for: current.episodeID) ?? current, position: position, shouldPlay: true)
     }
 
     func skipBackward() {
@@ -156,6 +185,10 @@ final class PlaybackController {
         acceptAction()
         guard target.isFinite else {
             reject(.invalidSeek)
+            return
+        }
+        guard pendingReplayGeneration == nil else {
+            reject(.seekFailed)
             return
         }
         guard let identity, let duration else {
@@ -282,14 +315,15 @@ final class PlaybackController {
             return
         }
         clearEndOfEpisodeSleepIfNeeded(for: episodeID)
-        start(source, position: source.restoredPosition, shouldPlay: true, selectingQueuedEpisode: true)
+        start(source, position: source.isPlayed ? 0 : source.restoredPosition,
+              shouldPlay: true, selectingQueuedEpisode: true)
     }
 
     func removeQueue(_ episodeID: EpisodeID) {
         guard queue.upcoming.contains(episodeID) else { return }
         acceptAction()
         queue = QueueRules.remove(episodeID, from: queue)
-        interruptedPositions.removeValue(forKey: episodeID)
+        sampledPositions.removeValue(forKey: episodeID)
         persist()
         publish()
     }
@@ -304,18 +338,33 @@ final class PlaybackController {
     func clearQueue() {
         acceptAction()
         queue = QueueRules.clear(in: queue)
-        interruptedPositions.removeAll()
+        sampledPositions.removeAll()
         persist()
         publish()
     }
 
     func saveForBackground() {
-        if let enginePosition = engine.currentPosition() {
-            updatePosition(enginePosition)
+        if pendingReplayGeneration != nil || suppressTimeUntilSeek || resetSeekGeneration != nil {
+            persist()
+            publish()
+            notifyPlaybackBoundary()
+            return
         }
-        persist()
+        if let enginePosition = engine.currentPosition(), updatePosition(enginePosition) {
+            hasUnpersistedListeningSample = true
+        }
+        if hasUnpersistedListeningSample {
+            persistCheckpoint(.background)
+        } else {
+            persist()
+        }
         publish()
         notifyPlaybackBoundary()
+    }
+
+    func saveAndFlushForBackground() async throws {
+        saveForBackground()
+        try await flushPersistence()
     }
 
     func refreshSleepTimer() {
@@ -336,28 +385,32 @@ final class PlaybackController {
         position: TimeInterval,
         shouldPlay: Bool,
         selectingQueuedEpisode: Bool = false,
-        capturePreviousPosition: Bool = true
+        capturePreviousPosition: Bool = true,
+        restoring: Bool = false,
+        forceReplay: Bool = false
     ) {
         let previous = current
-        if capturePreviousPosition, let previous, previous.episodeID != source.episodeID,
-           let enginePosition = engine.currentPosition() {
-            updatePosition(enginePosition)
+        if capturePreviousPosition, pendingReplayGeneration != itemGeneration,
+           let previous, previous.episodeID != source.episodeID {
+            if let enginePosition = engine.currentPosition() { updatePosition(enginePosition) }
+            persistCheckpoint(.switchEpisode)
+            notifyPlaybackBoundary()
         }
+        let interruptedCompleted = previous != nil
+            && ProgressRules.isComplete(position: self.position, duration: observedDuration ?? duration)
         if selectingQueuedEpisode {
-            queue = ProgressRules.isComplete(position: self.position, duration: duration)
+            queue = didReachEnd || interruptedCompleted
                 ? QueueRules.selectCurrent(source.episodeID, in: queue)
                 : QueueRules.selectQueued(source.episodeID, in: queue)
         }
         if let previous, previous.episodeID != source.episodeID {
-            if queue.upcoming.contains(previous.episodeID),
-               !ProgressRules.isComplete(position: self.position, duration: duration) {
-                interruptedPositions[previous.episodeID] = self.position
+            if queue.upcoming.contains(previous.episodeID), !interruptedCompleted, !didReachEnd {
+                sampledPositions[previous.episodeID] = self.position
             } else {
-                interruptedPositions.removeValue(forKey: previous.episodeID)
+                sampledPositions.removeValue(forKey: previous.episodeID)
             }
-            persist()
-            notifyPlaybackBoundary()
         }
+        let resumedPosition = sampledPositions.removeValue(forKey: source.episodeID)
         let rebindEndOfEpisodeSleep = sleepEndIdentity?.episodeID == source.episodeID
         let rebindChapterEnd = rebindEndOfEpisodeSleep ? sleepChapterEnd : nil
         itemGeneration &+= 1
@@ -365,12 +418,28 @@ final class PlaybackController {
         pendingUserSeekGeneration = nil
         remoteResumeSeekGeneration = nil
         preferLocalSeekOnResume = false
+        suppressTimeUntilSeek = false
+        let generation = itemGeneration
         current = source
+        observedDuration = nil
         duration = Self.validDuration(source.duration)
-        self.position = ProgressRules.clampedPosition(
-            interruptedPositions.removeValue(forKey: source.episodeID) ?? position,
-            duration: duration
-        )
+        self.position = !restoring && (forceReplay || source.isPlayed) ? 0
+            : resumedPosition ?? (position.isFinite ? max(0, position) : 0)
+        hasUnpersistedListeningSample = false
+        let replay = !restoring && shouldPlay && (source.isPlayed || forceReplay) && self.position == 0
+        if replay {
+            pendingReplayGeneration = generation
+            engine.pause()
+        } else {
+            pendingReplayGeneration = nil
+        }
+        if !restoring {
+            didReachEnd = false
+            scheduleSelection(
+                source.episodeID, replay: replay, generation: generation,
+                deferredReplaySource: replay ? source : nil
+            )
+        }
         state = .loading
         failure = nil
         shouldAutoplay = shouldPlay
@@ -383,14 +452,16 @@ final class PlaybackController {
         }
         publish()
         guard let identity else { return }
-        engine.replaceCurrentItem(
-            with: PlaybackEngineItem(episodeID: source.episodeID, mediaURL: source.mediaURL),
-            identity: identity,
-            position: self.position,
-            rate: rate,
-            shouldPlay: shouldPlay
-        )
-        persist()
+        if !replay {
+            engine.replaceCurrentItem(
+                with: PlaybackEngineItem(episodeID: source.episodeID, mediaURL: source.mediaURL),
+                identity: identity,
+                position: self.position,
+                rate: rate,
+                shouldPlay: shouldPlay
+            )
+        }
+        if !restoring { persist() }
     }
 
     func pausePlayback() {
@@ -402,7 +473,14 @@ final class PlaybackController {
         shouldAutoplay = false
         engine.pause()
         state = .paused
-        saveForBackground()
+        if pendingReplayGeneration != nil || suppressTimeUntilSeek || resetSeekGeneration != nil {
+            persist()
+        } else {
+            if let enginePosition = engine.currentPosition() { updatePosition(enginePosition) }
+            persistCheckpoint(.pause)
+        }
+        publish()
+        notifyPlaybackBoundary()
     }
 
     func resumePlayback() {
@@ -411,9 +489,15 @@ final class PlaybackController {
             reject(.noCurrentEpisode)
             return
         }
+        if pendingReplayGeneration != nil {
+            shouldAutoplay = true
+            state = .loading
+            publish()
+            return
+        }
         if let sleepDeadline, now() >= sleepDeadline {
             expireSleepTimer()
-            return
+            if advanceFromPausedEnd() { return }
         }
         if advanceFromPausedEnd() { return }
         let preferLocalSeek = preferLocalSeekOnResume
@@ -422,7 +506,9 @@ final class PlaybackController {
            pendingUserSeekGeneration == nil,
            !preferLocalSeek,
            library.snapshot.current == current.episodeID {
-            let savedPosition = ProgressRules.clampedPosition(library.snapshot.position, duration: duration)
+            let savedPosition = ProgressRules.clampedPosition(
+                library.episode(id: current.episodeID)?.progress ?? position, duration: duration
+            )
             if savedPosition != position, let identity {
                 seekGeneration &+= 1
                 remoteResumeSeekGeneration = seekGeneration
@@ -438,17 +524,17 @@ final class PlaybackController {
 
     @discardableResult
     private func advanceFromPausedEnd() -> Bool {
-        guard state == .paused, let current, let duration,
-              duration - position < 1,
-              let nextID = queue.upcoming.first,
-              let next = source(for: nextID)
-        else {
-            return false
-        }
+        guard state == .paused, didReachEnd, let current else { return false }
         acceptAction()
-        updatePosition(duration)
-        queue = QueueRules.complete(current.episodeID, position: duration, duration: duration, in: queue)
-        start(next, position: next.restoredPosition, shouldPlay: true, capturePreviousPosition: false)
+        let completed = QueueRules.complete(current.episodeID, in: queue)
+        guard let nextID = completed.current, nextID != current.episodeID,
+              let next = source(for: nextID) else {
+            stopPlayback(keepingPosition: true)
+            return true
+        }
+        queue = completed
+        start(next, position: next.isPlayed ? 0 : next.restoredPosition,
+              shouldPlay: true, capturePreviousPosition: false)
         return true
     }
 
@@ -517,8 +603,18 @@ final class PlaybackController {
 
     private func handlePrepared(identity eventIdentity: PlaybackIdentity, duration eventDuration: TimeInterval?) {
         guard isCurrent(eventIdentity) else { return }
-        duration = Self.validDuration(eventDuration)
-        updatePosition(position)
+        if let actualDuration = Self.validDuration(eventDuration) {
+            observedDuration = actualDuration
+            duration = actualDuration
+            if let episodeID = current?.episodeID {
+                let previous = pendingPersistence[persistenceSequence]
+                registerPersistence(Task { [library] in
+                    if let previous { _ = try? await previous.value }
+                    try await library.recordMediaDuration(actualDuration, for: episodeID)
+                })
+            }
+            updatePosition(position)
+        }
         publish()
     }
 
@@ -547,10 +643,11 @@ final class PlaybackController {
     }
 
     private func handleTime(identity eventIdentity: PlaybackIdentity, position eventPosition: TimeInterval) {
-        guard isCurrent(eventIdentity), remoteResumeSeekGeneration == nil else { return }
+        guard isCurrent(eventIdentity), remoteResumeSeekGeneration == nil, !suppressTimeUntilSeek else { return }
         let changed = updatePosition(eventPosition)
+        if changed { hasUnpersistedListeningSample = true }
         let shouldSave = changed && shouldPersistTimePosition()
-        if shouldSave { persist(periodic: true) }
+        if shouldSave { persistCheckpoint(.periodic, periodic: true) }
         if let sleepChapterEnd, sleepEndIdentity == eventIdentity, position >= sleepChapterEnd {
             expireSleepTimer()
             return
@@ -577,6 +674,19 @@ final class PlaybackController {
         succeeded: Bool
     ) {
         guard isCurrent(eventIdentity), eventSeekGeneration == seekGeneration else { return }
+        if resetSeekGeneration == eventSeekGeneration {
+            resetSeekGeneration = nil
+            suppressTimeUntilSeek = false
+            if succeeded {
+                updatePosition(eventPosition)
+                publish()
+                if resumeAfterResetSeek { engine.play(rate: rate) }
+            } else {
+                reject(.seekFailed)
+            }
+            resumeAfterResetSeek = false
+            return
+        }
         if remoteResumeSeekGeneration == eventSeekGeneration {
             remoteResumeSeekGeneration = nil
             guard succeeded else {
@@ -595,17 +705,21 @@ final class PlaybackController {
             }
             return
         }
-        if pendingUserSeekGeneration == eventSeekGeneration {
-            pendingUserSeekGeneration = nil
-        }
+        guard pendingUserSeekGeneration == eventSeekGeneration else { return }
+        pendingUserSeekGeneration = nil
         if succeeded {
+            suppressTimeUntilSeek = false
+            resetSeekGeneration = nil
+            if eventPosition < (observedDuration ?? duration ?? .infinity) - 1 {
+                didReachEnd = false
+            }
             updatePosition(eventPosition)
             if let sleepChapterEnd, sleepEndIdentity == eventIdentity, position >= sleepChapterEnd {
                 expireSleepTimer()
                 return
             }
             acceptAction()
-            persist()
+            persistCheckpoint(.seek)
             publish()
             notifyPlaybackBoundary()
         } else {
@@ -615,41 +729,39 @@ final class PlaybackController {
     }
 
     private func handleEnd(identity eventIdentity: PlaybackIdentity, position eventPosition: TimeInterval?) {
-        guard isCurrent(eventIdentity), let current else { return }
+        guard isCurrent(eventIdentity), !suppressTimeUntilSeek, resetSeekGeneration == nil,
+              let current else { return }
         if let actualEnd = eventPosition.flatMap(Self.validDuration) {
+            observedDuration = actualEnd
             duration = actualEnd
         }
         updatePosition(eventPosition ?? duration ?? position)
+        didReachEnd = true
+        persistCheckpoint(.ended)
+        notifyPlaybackBoundary()
         if sleepEndIdentity == eventIdentity {
             expireSleepTimer()
             return
         }
-        guard let duration, ProgressRules.isComplete(position: position, duration: duration) else {
-            shouldAutoplay = false
-            state = .paused
-            engine.pause()
-            persist()
-            publish()
-            notifyPlaybackBoundary()
-            return
-        }
-
-        persist()
-        let completed = QueueRules.complete(current.episodeID, position: position, duration: duration, in: queue)
+        let completed = QueueRules.complete(current.episodeID, in: queue)
         guard let nextID = completed.current, nextID != current.episodeID, let next = source(for: nextID) else {
             stopPlayback(keepingPosition: true)
             return
         }
         queue = completed
-        start(next, position: next.restoredPosition, shouldPlay: true)
+        start(next, position: next.isPlayed ? 0 : next.restoredPosition,
+              shouldPlay: true, capturePreviousPosition: false)
     }
 
     private func stopPlayback(keepingPosition: Bool = false) {
         itemGeneration &+= 1
         seekGeneration &+= 1
         queue = QueueState()
-        interruptedPositions.removeAll()
+        sampledPositions.removeAll()
+        selection = nil
+        pendingReplayGeneration = nil
         current = nil
+        observedDuration = nil
         duration = nil
         if !keepingPosition { position = 0 }
         state = .idle
@@ -663,6 +775,7 @@ final class PlaybackController {
         sleepTask = nil
         clockRevision &+= 1
         engine.stop()
+        scheduleSelection(nil, replay: false, generation: itemGeneration)
         persist()
         notifyPlaybackBoundary()
         publish()
@@ -670,7 +783,7 @@ final class PlaybackController {
 
     @discardableResult
     private func updatePosition(_ candidate: TimeInterval) -> Bool {
-        let normalized = ProgressRules.clampedPosition(candidate, duration: duration)
+        let normalized = ProgressRules.clampedPosition(candidate, duration: observedDuration)
         guard normalized != position else { return false }
         position = normalized
         clockRevision &+= 1
@@ -691,14 +804,18 @@ final class PlaybackController {
         sleepTask?.cancel()
         sleepTask = nil
         shouldAutoplay = false
-        if let enginePosition = engine.currentPosition() {
-            updatePosition(enginePosition)
+        if let enginePosition = engine.currentPosition(), updatePosition(enginePosition) {
+            hasUnpersistedListeningSample = true
         }
         engine.pause()
         if current != nil {
             state = .paused
         }
-        persist()
+        if didReachEnd || !hasUnpersistedListeningSample {
+            persist()
+        } else {
+            persistCheckpoint(.pause)
+        }
         notifyPlaybackBoundary()
         publish()
     }
@@ -743,34 +860,172 @@ final class PlaybackController {
         publish()
     }
 
-    private func persist(periodic: Bool = false) {
-        let savedIdentity = identity
-        let savedRevision = errorRevision
-        let positionChanged = library.snapshot.current != current?.episodeID || library.snapshot.position != position
-        persistenceSequence &+= 1
-        let sequence = persistenceSequence
-        let task = library.enqueuePlaybackState(
-            current: current?.episodeID,
-            position: position,
+    private func handleListeningChange(_ change: EpisodeListeningChange) {
+        switch change.origin {
+        case .checkpoint: break
+        case .localExplicit, .remote: sampledPositions.removeValue(forKey: change.episodeID)
+        }
+        if change.newState.isPlayed, queue.upcoming.contains(change.episodeID) {
+            queue = QueueRules.remove(change.episodeID, from: queue)
+            sampledPositions.removeValue(forKey: change.episodeID)
+            persist()
+            publish()
+        }
+        guard current?.episodeID == change.episodeID else { return }
+        if case .checkpoint = change.origin { return }
+        if let previousSelection = selection {
+            let sessionRevision = library.snapshot.sessionRevision
+            selection = Task {
+                guard let selected = try await previousSelection.value else { return nil }
+                let token = PlaybackSessionToken(
+                    episodeID: change.episodeID,
+                    sessionRevision: max(sessionRevision, selected.token.sessionRevision),
+                    controlRevision: change.newControlRevision,
+                    passID: change.newState.passID
+                )
+                return PlaybackSelection(token: token, position: change.newState.position, didReachEnd: false)
+            }
+        }
+        guard pendingReplayGeneration != itemGeneration,
+              change.newState.passID != change.oldState.passID else { return }
+        didReachEnd = false
+        preferLocalSeekOnResume = false
+        pendingUserSeekGeneration = nil
+        remoteResumeSeekGeneration = nil
+        suppressTimeUntilSeek = true
+        let wasPlaying = state == .playing || state == .buffering
+        resumeAfterResetSeek = wasPlaying
+        engine.pause()
+        shouldAutoplay = wasPlaying
+        state = .paused
+        let target = ProgressRules.clampedPosition(change.newState.position, duration: observedDuration)
+        position = target
+        clockRevision &+= 1
+        publish()
+        guard let identity else { return }
+        seekGeneration &+= 1
+        resetSeekGeneration = seekGeneration
+        engine.seek(to: target, identity: identity, seekGeneration: seekGeneration)
+    }
+
+    private var metadata: PlaybackSessionMetadata {
+        PlaybackSessionMetadata(
             queue: queue.upcoming,
             rate: rate,
             sleepDeadline: sleepDeadline,
             sleepEndEpisode: sleepChapterEnd == nil ? sleepEndIdentity?.episodeID : nil
         )
+    }
+
+    private func scheduleSelection(
+        _ episodeID: EpisodeID?, replay: Bool, generation: UInt64,
+        deferredReplaySource: PlaybackSource? = nil
+    ) {
+        let previous = pendingPersistence[persistenceSequence]
+        let initialPosition = position
+        let task = Task<PlaybackSelection?, Error> { [library, now] in
+            do {
+                if let previous { _ = try? await previous.value }
+                if replay, let episodeID {
+                    _ = try await library.beginListeningPass(episodeID, at: now())
+                }
+                let selected = try await library.selectPlaybackEpisode(episodeID)
+                if self.itemGeneration == generation, let selected {
+                    if selected.didReachEnd { self.didReachEnd = true }
+                    if let deferredReplaySource, let identity = self.identity {
+                        self.pendingReplayGeneration = nil
+                        self.engine.replaceCurrentItem(
+                            with: PlaybackEngineItem(
+                                episodeID: deferredReplaySource.episodeID,
+                                mediaURL: deferredReplaySource.mediaURL
+                            ),
+                            identity: identity,
+                            position: selected.position,
+                            rate: self.rate,
+                            shouldPlay: self.shouldAutoplay
+                        )
+                    } else if self.position == initialPosition,
+                              selected.position != initialPosition, let identity = self.identity {
+                        self.seekGeneration &+= 1
+                        self.remoteResumeSeekGeneration = self.seekGeneration
+                        self.engine.seek(
+                            to: ProgressRules.clampedPosition(selected.position, duration: self.observedDuration),
+                            identity: identity,
+                            seekGeneration: self.seekGeneration
+                        )
+                    }
+                }
+                return selected
+            } catch {
+                if self.itemGeneration == generation, replay {
+                    self.pendingReplayGeneration = nil
+                    self.shouldAutoplay = false
+                    self.state = .failed
+                    self.publish()
+                }
+                throw error
+            }
+        }
+        selection = task
+        registerPersistence(Task { _ = try await task.value })
+    }
+
+    private func persist() {
+        let metadata = metadata
+        let previous = pendingPersistence[persistenceSequence]
+        registerPersistence(Task { [library] in
+            if let previous { _ = try? await previous.value }
+            try await library.enqueuePlaybackMetadata(metadata).value
+        })
+    }
+
+    private func persistCheckpoint(_ reason: PlaybackCheckpointReason, periodic: Bool = false) {
+        guard current != nil, let selection else {
+            persist()
+            return
+        }
+        hasUnpersistedListeningSample = false
+        let metadata = metadata
+        let sample = position
+        let mediaDuration = observedDuration
+        let occurredAt = now()
+        let previous = pendingPersistence[persistenceSequence]
+        registerPersistence(Task { [library] in
+            if let previous { _ = try? await previous.value }
+            guard let selected = try await selection.value else { return }
+            try await library.enqueuePlaybackCheckpoint(
+                PlaybackCheckpoint(
+                    token: selected.token,
+                    position: sample,
+                    mediaDuration: mediaDuration,
+                    occurredAt: occurredAt,
+                    reason: reason
+                ),
+                metadata: metadata
+            ).value
+        }, periodic: periodic, checkpoint: true)
+    }
+
+    private func registerPersistence(
+        _ task: Task<Void, Error>,
+        periodic: Bool = false,
+        checkpoint: Bool = false
+    ) {
+        let savedIdentity = identity
+        let savedRevision = errorRevision
+        persistenceSequence &+= 1
+        let sequence = persistenceSequence
         pendingPersistence[sequence] = task
         if periodic {
             periodicSave = sequence
-            // Throttle retries even if storage fails immediately.
             lastPositionPersistence = now()
         }
         Task { @MainActor [weak self] in
             do {
                 try await task.value
-                guard let self else { return }
-                if positionChanged, !periodic { self.lastPositionPersistence = self.now() }
+                if checkpoint && !periodic { self?.lastPositionPersistence = self?.now() }
             } catch {
                 guard let self else { return }
-                // A flush may already have consumed this sequence's failure.
                 if self.pendingPersistence[sequence] != nil, self.persistenceFailure == nil {
                     self.persistenceFailure = error
                 }
@@ -785,9 +1040,8 @@ final class PlaybackController {
     }
 
     func flushPersistence() async throws {
-        let sequences = pendingPersistence.keys.sorted()
         var firstFailure: Error?
-        for sequence in sequences {
+        while let sequence = pendingPersistence.keys.min() {
             guard let task = pendingPersistence[sequence] else { continue }
             do {
                 try await task.value
@@ -901,7 +1155,8 @@ final class PlaybackController {
             mediaURL: downloads?.localURL(for: episodeID) ?? episode.enclosureURL,
             duration: episode.duration,
             chapters: episode.chapters,
-            restoredPosition: ProgressRules.restoredPosition(episode.progress, duration: episode.duration)
+            restoredPosition: episode.progress,
+            isPlayed: episode.isPlayed
         )
     }
 
@@ -931,4 +1186,5 @@ private struct PlaybackSource {
     let duration: TimeInterval?
     let chapters: [Chapter]
     let restoredPosition: TimeInterval
+    let isPlayed: Bool
 }

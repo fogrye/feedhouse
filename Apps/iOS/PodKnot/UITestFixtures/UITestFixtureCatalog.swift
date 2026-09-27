@@ -23,7 +23,6 @@ enum UITestFixtureCatalog {
         case storageFull
         case offlineDownloaded
         case offlineUnavailable
-        case syncUseServer
         case syncMerge
         case syncStress
     }
@@ -136,6 +135,10 @@ enum UITestFixtureCatalog {
             defaults.removeObject(forKey: key)
         }
 
+        func keys(withPrefix prefix: String) throws -> [String] {
+            defaults.dictionaryRepresentation().keys.filter { $0.hasPrefix(prefix) }.sorted()
+        }
+
         func reset() {
             defaults.removePersistentDomain(forName: suiteName)
         }
@@ -230,7 +233,7 @@ enum UITestFixtureCatalog {
         switch scenario {
         case .populated, .playerPaused, .playerChapters, .buffering, .playbackFailure, .unknownDuration,
                 .alreadyFollowing, .downloadFailure, .storageFull, .offlineDownloaded, .offlineUnavailable,
-                .syncUseServer, .syncMerge:
+                .syncMerge:
             if scenario == .populated,
                ProcessInfo.processInfo.arguments.contains("--podknot-library-date-order") {
                 _ = try await store.follow(missingArtworkPodcast)
@@ -245,19 +248,20 @@ enum UITestFixtureCatalog {
             let current = EpisodeID(feedID: feedID, guid: "atlas-001")
             if scenario == .populated || scenario == .playerPaused || scenario == .playerChapters ||
                 scenario == .buffering || scenario == .playbackFailure || scenario == .unknownDuration ||
-                scenario == .offlineDownloaded || scenario == .syncUseServer || scenario == .syncMerge {
-                try await store.setPlayback(
-                    current: current,
+                scenario == .offlineDownloaded || scenario == .syncMerge {
+                try await seedPlayback(
+                    current,
                     position: scenario == .populated
                         && ProcessInfo.processInfo.arguments.contains("--podknot-near-end")
                         ? 1978.5
                         : scenario == .playerPaused || scenario == .playerChapters ||
-                            scenario == .offlineDownloaded || scenario == .syncUseServer || scenario == .syncMerge
-                            ? 768 : 0
+                            scenario == .offlineDownloaded || scenario == .syncMerge
+                            ? 768 : 0,
+                    in: store
                 )
             }
             if scenario == .populated || scenario == .offlineDownloaded ||
-                scenario == .syncUseServer || scenario == .syncMerge {
+                scenario == .syncMerge {
                 let queue = ProcessInfo.processInfo.arguments.contains("--podknot-scroll-queue")
                     ? (2 ... 9).map {
                         EpisodeID(feedID: feedID, guid: String(format: "atlas-%03d", $0))
@@ -268,7 +272,7 @@ enum UITestFixtureCatalog {
                     ]
                 try await store.setQueue(queue)
             }
-            if scenario == .syncUseServer || scenario == .syncMerge {
+            if scenario == .syncMerge {
                 try await store.setPlayed(EpisodeID(feedID: feedID, guid: "atlas-004"), isPlayed: true)
                 _ = try await store.follow(localOnlyPodcast)
             }
@@ -286,9 +290,10 @@ enum UITestFixtureCatalog {
             if scenario == .populated,
                ProcessInfo.processInfo.arguments.contains("--podknot-home-recent-listening") {
                 for number in [1, 2, 4, 5] {
-                    try await store.setPlayback(
-                        current: EpisodeID(feedID: feedID, guid: String(format: "atlas-%03d", number)),
-                        position: TimeInterval(number * 60)
+                    try await seedPlayback(
+                        EpisodeID(feedID: feedID, guid: String(format: "atlas-%03d", number)),
+                        position: TimeInterval(number * 60),
+                        in: store
                     )
                 }
             }
@@ -301,9 +306,10 @@ enum UITestFixtureCatalog {
             }
             if hasManyEpisodesFixture,
                ProcessInfo.processInfo.arguments.contains("--podknot-catch-up-older-listened") {
-                try await store.setPlayback(
-                    current: EpisodeID(feedID: feedID, guid: "atlas-005"),
-                    position: 300
+                try await seedPlayback(
+                    EpisodeID(feedID: feedID, guid: "atlas-005"),
+                    position: 300,
+                    in: store
                 )
             }
         case .syncStress:
@@ -320,9 +326,10 @@ enum UITestFixtureCatalog {
             case .followed(let id), .alreadyFollowing(let id):
                 feedID = id
             }
-            try await store.setPlayback(
-                current: EpisodeID(feedID: feedID, guid: "no-art-001"),
-                position: 0
+            try await seedPlayback(
+                EpisodeID(feedID: feedID, guid: "no-art-001"),
+                position: 0,
+                in: store
             )
 
         case .emptyLibrary, .directorySearch, .searchNoResults, .directoryFailure, .rssFailure:
@@ -331,6 +338,28 @@ enum UITestFixtureCatalog {
         if delaysLibrarySave {
             saveDelayControl.armAfterSeeding()
         }
+    }
+
+    @MainActor
+    private static func seedPlayback(_ episodeID: EpisodeID, position: TimeInterval, in store: LibraryStore) async throws {
+        guard let selection = try await store.selectPlaybackEpisode(episodeID) else { return }
+        guard position > 0 else { return }
+        let metadata = PlaybackSessionMetadata(
+            queue: store.snapshot.queue,
+            rate: store.snapshot.rate,
+            sleepDeadline: store.snapshot.sleepDeadline,
+            sleepEndEpisode: store.snapshot.sleepEndEpisode
+        )
+        try await store.enqueuePlaybackCheckpoint(
+            PlaybackCheckpoint(
+                token: selection.token,
+                position: position,
+                mediaDuration: nil,
+                occurredAt: Date(),
+                reason: .pause
+            ),
+            metadata: metadata
+        ).value
     }
 
     @MainActor
@@ -348,7 +377,7 @@ enum UITestFixtureCatalog {
             try await downloads.applyFixture(.failed(.transport(message: "Offline")), to: episode)
         case .storageFull:
             try await downloads.applyFixture(.failed(.storageFull), to: episode)
-        case .offlineDownloaded, .syncUseServer, .syncMerge:
+        case .offlineDownloaded, .syncMerge:
             try await downloads.applyFixture(.downloaded(Data("offline fixture audio".utf8)), to: episode)
         case .offlineUnavailable:
             try await downloads.applyFixture(.failed(.transport(message: "Offline")), to: episode)
@@ -367,14 +396,14 @@ enum UITestFixtureCatalog {
     @MainActor
     static func configure(_ engine: ManualPlaybackEngine, for scenario: Scenario) {
         switch scenario {
-        case .populated, .playerPaused, .playerChapters, .offlineDownloaded, .syncUseServer, .syncMerge:
+        case .populated, .playerPaused, .playerChapters, .offlineDownloaded, .syncMerge:
             engine.emitPrepared(
                 duration: scenario == .playerChapters
                     && ProcessInfo.processInfo.arguments.contains("--podknot-long-chapter-times")
                     ? longChapterDuration : 1979
             )
             let defaultPosition = scenario == .playerPaused || scenario == .playerChapters ||
-                scenario == .offlineDownloaded || scenario == .syncUseServer || scenario == .syncMerge
+                scenario == .offlineDownloaded || scenario == .syncMerge
                 ? 768.0 : 0
             engine.emitTime(engine.currentPosition() ?? defaultPosition)
             engine.emitTransport(isPlaying: false)
@@ -501,16 +530,17 @@ enum UITestFixtureCatalog {
             publicationDate: hasManyEpisodesFixture
                 || ProcessInfo.processInfo.arguments.contains("--podknot-library-date-order")
                 ? Date(timeIntervalSince1970: data.date) : nil,
-            duration: number == 1 && scenario == .playerChapters
-                && ProcessInfo.processInfo.arguments.contains("--podknot-long-chapter-times")
-                ? longChapterDuration : data.duration,
+            duration: number == 1 && scenario == .unknownDuration ? nil :
+                number == 1 && scenario == .playerChapters
+                    && ProcessInfo.processInfo.arguments.contains("--podknot-long-chapter-times")
+                    ? longChapterDuration : data.duration,
             chapters: number == 1 && scenario == .playerChapters ? playerChapters : []
         )
     }
 
     private static func atlas(for scenario: Scenario) -> Podcast {
         let episodeCount = hasManyEpisodesFixture ? atlasEpisodeData.count :
-            (scenario == .syncUseServer || scenario == .syncMerge ? 4 : 3)
+            (scenario == .syncMerge ? 4 : 3)
         var episodes = atlasEpisodeData.prefix(episodeCount).enumerated().map {
             atlasEpisode(number: $0.offset + 1, data: $0.element, scenario: scenario)
         }
@@ -561,11 +591,13 @@ enum UITestFixtureCatalog {
             return []
         }
 
-        return (4 ... 15).map {
-            Episode(
-                guid: "atlas-00\($0)",
+        let firstEpisodeNumber = hasManyEpisodesFixture ? atlasEpisodeData.count + 1 : 4
+        return (firstEpisodeNumber ..< firstEpisodeNumber + 12).map {
+            let identifier = String(format: "atlas-%03d", $0)
+            return Episode(
+                guid: identifier,
                 title: "Fixture Episode \($0)",
-                enclosureURL: URL(string: "https://fixtures.podknot.example/atlas-00\($0).mp3")!,
+                enclosureURL: URL(string: "https://fixtures.podknot.example/\(identifier).mp3")!,
                 duration: 1200
             )
         }

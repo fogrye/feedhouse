@@ -13,6 +13,30 @@ struct StoredPodcast: Equatable, Sendable {
     let websiteURL: URL?
     let categories: [PodcastCategory]
     let copyright: String?
+    let notificationsEnabled: Bool
+    let lastFeedCheckedAt: Date?
+    let nextFeedAttemptAt: Date?
+    init(
+        feedID: FeedID, requestedURL: URL, effectiveURL: URL, title: String,
+        author: String?, description: String?, artworkURL: URL?, websiteURL: URL?,
+        categories: [PodcastCategory], copyright: String?,
+        notificationsEnabled: Bool = false, lastFeedCheckedAt: Date? = nil,
+        nextFeedAttemptAt: Date? = nil
+    ) {
+        self.feedID = feedID
+        self.requestedURL = requestedURL
+        self.effectiveURL = effectiveURL
+        self.title = title
+        self.author = author
+        self.description = description
+        self.artworkURL = artworkURL
+        self.websiteURL = websiteURL
+        self.categories = categories
+        self.copyright = copyright
+        self.notificationsEnabled = notificationsEnabled
+        self.lastFeedCheckedAt = lastFeedCheckedAt
+        self.nextFeedAttemptAt = nextFeedAttemptAt
+    }
 }
 
 struct StoredEpisode: Equatable, Sendable {
@@ -25,9 +49,13 @@ struct StoredEpisode: Equatable, Sendable {
     let duration: TimeInterval?
     let artworkURL: URL?
     let progress: TimeInterval
+    let listening: ListeningState
+    let controlRevision: Int64
     let lastListenedAt: Date?
-    let download: DownloadMetadata?
     private let chapterStorage: StoredEpisodeChapterStorage
+    let download: DownloadMetadata?
+    var isPlayed: Bool { listening.isPlayed }
+    var isListened: Bool { listening.isPlayed || listening.furthestPosition > 0 }
 
     var chapters: [Chapter] {
         chapterStorage.chapters
@@ -43,6 +71,8 @@ struct StoredEpisode: Equatable, Sendable {
         duration: TimeInterval?,
         artworkURL: URL?,
         progress: TimeInterval,
+        listening: ListeningState,
+        controlRevision: Int64,
         lastListenedAt: Date?,
         download: DownloadMetadata?,
         chaptersData: Data?
@@ -55,6 +85,8 @@ struct StoredEpisode: Equatable, Sendable {
         self.publicationDate = publicationDate
         self.duration = duration
         self.artworkURL = artworkURL
+        self.listening = listening
+        self.controlRevision = controlRevision
         self.progress = progress
         self.lastListenedAt = lastListenedAt
         self.download = download
@@ -97,7 +129,7 @@ enum RecentEpisodeRules {
     }
 
     static func isListened(_ episode: StoredEpisode) -> Bool {
-        episode.progress > 0
+        episode.isListened
     }
 
     static func newEpisodes(_ episodes: [StoredEpisode], excluding current: EpisodeID?) -> [StoredEpisode] {
@@ -130,6 +162,8 @@ struct LibrarySnapshot: Equatable, Sendable {
     let rate: Double
     let sleepDeadline: Date?
     let sleepEndEpisode: EpisodeID?
+    let sessionRevision: Int64
+    let didReachEnd: Bool
 
     static let empty = LibrarySnapshot(
         podcasts: [],
@@ -140,9 +174,12 @@ struct LibrarySnapshot: Equatable, Sendable {
         downloads: [:],
         rate: 1,
         sleepDeadline: nil,
-        sleepEndEpisode: nil
+        sleepEndEpisode: nil,
+        sessionRevision: 0,
+        didReachEnd: false
     )
 }
+
 
 struct LibraryListProjection: Equatable, Sendable {
     let podcasts: [StoredPodcast]
@@ -165,6 +202,7 @@ struct LibraryDatabaseResult<Value: Sendable>: Sendable {
     let snapshot: LibrarySnapshot?
     let libraryList: LibraryListProjection?
     let syncRequests: [LibrarySyncRequest]
+    let listeningChanges: [EpisodeListeningChange]
 }
 
 enum GPodderSyncDomain: String, Codable, Sendable {
@@ -177,19 +215,6 @@ enum GPodderSyncUrgency: Equatable, Sendable {
     case deferred
 }
 
-enum GPodderSyncPayload: Equatable, Sendable {
-    case subscription(url: URL, isSubscribed: Bool)
-    case playback(GPodderEpisodeAction)
-}
-
-struct GPodderSyncMarkerSnapshot: Equatable, Sendable {
-    let markerKey: String
-    let generation: UUID
-    let domain: GPodderSyncDomain
-    let entityID: String
-    let modifiedAt: Date
-    let payload: GPodderSyncPayload
-}
 
 struct SyncAccountSnapshot: Equatable, Sendable {
     let generation: UUID
@@ -202,16 +227,16 @@ struct SyncAccountSnapshot: Equatable, Sendable {
     let actionLastPulledAt: Date?
     let lastFullActionPull: Date?
     let lastSuccessfulSync: Date?
+    let credentialKey: String?
+    let serverKindRaw: String?
+    let actionCursorSupported: Bool?
+    let baselineComplete: Bool
+    let needsFullRepair: Bool
+    let nextExchangeDomainRaw: String
 }
 
-struct PodcastActionCursorSnapshot: Equatable, Sendable {
-    let generation: UUID
-    let feedID: FeedID
-    let cursor: Int
-    let lastPulledAt: Date?
-}
 
-struct PodcastHydrationSnapshot: Sendable {
+struct FeedRefreshCandidate: Sendable {
     let feedID: FeedID
     let url: URL
     let validators: FeedRequestValidators
@@ -225,6 +250,88 @@ enum LibraryStoreError: Error, Equatable {
     case durationUnavailable
     case syncAccountUnavailable
     case saveFailed
+}
+
+struct SyncOutboxEvent: Codable, Sendable {
+    let version: Int
+    let subscribedURL: String?
+    let isSubscribed: Bool?
+    let action: GPodderEpisodeAction?
+}
+
+struct PlaybackSessionMetadata: Equatable, Sendable {
+    let queue: [EpisodeID]
+    let rate: Double
+    let sleepDeadline: Date?
+    let sleepEndEpisode: EpisodeID?
+}
+
+struct PlaybackSessionToken: Equatable, Sendable {
+    let episodeID: EpisodeID
+    let sessionRevision: Int64
+    let controlRevision: Int64
+    let passID: UUID
+}
+struct PlaybackSelection: Sendable {
+    let token: PlaybackSessionToken
+    let position: TimeInterval
+    let didReachEnd: Bool
+}
+
+enum PlaybackCheckpointReason: Equatable, Sendable {
+    case periodic, pause, background, switchEpisode, seek, ended
+}
+
+struct PlaybackCheckpoint: Sendable {
+    let token: PlaybackSessionToken
+    let position: TimeInterval
+    let mediaDuration: TimeInterval?
+    let occurredAt: Date
+    let reason: PlaybackCheckpointReason
+}
+
+struct EpisodeListeningChange: Sendable {
+    enum Origin: Sendable { case checkpoint, localExplicit, remote }
+    let episodeID: EpisodeID
+    let origin: Origin
+    let oldControlRevision: Int64
+    let newControlRevision: Int64
+    let oldState: ListeningState
+    let newState: ListeningState
+}
+
+struct SyncDomainStatus: Sendable {
+    let domain: GPodderSyncDomain
+    let lastSuccessfulAt: Date?
+    let failureCount: Int
+    let retryAt: Date?
+    let errorCode: String?
+    let errorMessage: String?
+    let pendingCount: Int
+    let blockedCount: Int
+}
+
+enum SyncBatchState: String, Sendable { case captured, uncertain }
+
+struct SyncCapturedBatch: Sendable {
+    let id: UUID
+    let domain: GPodderSyncDomain
+    let body: Data
+    let state: SyncBatchState
+}
+
+enum FeedRefreshCommitOutcome: Sendable {
+    case modified(Podcast, FeedResponseMetadata)
+    case notModified(FeedResponseMetadata)
+    case failed(Date?)
+}
+
+struct EpisodeNotificationCandidate: Sendable {
+    let episodeID: EpisodeID
+    let feedID: FeedID
+    let title: String
+    let podcastTitle: String
+    let requestIdentifier: String
 }
 
 enum SchemaV1: VersionedSchema {
@@ -396,13 +503,14 @@ enum SchemaV5: VersionedSchema {
 
 enum PodKnotMigrationPlan: SchemaMigrationPlan {
     static let schemas: [any VersionedSchema.Type] = [
-        SchemaV1.self, SchemaV2.self, SchemaV3.self, SchemaV4.self, SchemaV5.self
+        SchemaV1.self, SchemaV2.self, SchemaV3.self, SchemaV4.self, SchemaV5.self, SchemaV6.self
     ]
     static let stages: [MigrationStage] = [
         .lightweight(fromVersion: SchemaV1.self, toVersion: SchemaV2.self),
         .lightweight(fromVersion: SchemaV2.self, toVersion: SchemaV3.self),
         .lightweight(fromVersion: SchemaV3.self, toVersion: SchemaV4.self),
-        .lightweight(fromVersion: SchemaV4.self, toVersion: SchemaV5.self)
+        .lightweight(fromVersion: SchemaV4.self, toVersion: SchemaV5.self),
+        .lightweight(fromVersion: SchemaV5.self, toVersion: SchemaV6.self)
     ]
 }
 

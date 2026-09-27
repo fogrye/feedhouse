@@ -1,6 +1,6 @@
 import XCTest
 
-final class AppShellUITests: PodKnotUITestCase {
+final class AppShellUITests: PodKnotUITestCase, @unchecked Sendable {
     @MainActor
     func testFreshEmptyLibraryKeepsAllTabsUsable() {
         launch(scenario: "emptyLibrary")

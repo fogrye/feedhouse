@@ -265,7 +265,7 @@ private extension QueueView {
         guard let episode = libraryStore.episode(id: episodeID) else {
             return false
         }
-        return ProgressRules.isComplete(position: episode.progress, duration: episode.duration)
+        return episode.isPlayed
     }
 
     func setPlayed(_ episodeID: EpisodeID, isPlayed: Bool) {

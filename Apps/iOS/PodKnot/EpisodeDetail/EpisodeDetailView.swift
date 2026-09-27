@@ -318,7 +318,7 @@ private extension EpisodeDetailView {
             }
         }
 
-        let played = ProgressRules.isComplete(position: episode.progress, duration: episode.duration)
+        let played = episode.isPlayed
         Button {
             setPlayed(episode.id, isPlayed: !played)
         } label: {
@@ -393,7 +393,7 @@ private extension EpisodeDetailView {
     }
 
     func isPlayed(_ episode: StoredEpisode) -> Bool {
-        ProgressRules.isComplete(position: episode.progress, duration: episode.duration)
+        episode.isPlayed
     }
 
     func isCurrent(_ episode: StoredEpisode) -> Bool {

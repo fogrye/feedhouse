@@ -1,6 +1,6 @@
 import XCTest
 
-final class PlaybackSpeedUITests: PodKnotUITestCase {
+final class PlaybackSpeedUITests: PodKnotUITestCase, @unchecked Sendable {
     @MainActor
     func testHoldAdjustsSpeedAndNativeMenuReplacesNearestPreset() {
         launch(scenario: "playerPaused")

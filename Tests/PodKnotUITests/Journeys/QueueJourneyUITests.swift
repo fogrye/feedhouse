@@ -2,7 +2,7 @@ import XCTest
 
 // The five end-to-end transitions share private navigation helpers in this suite.
 // swiftlint:disable:next type_body_length
-final class QueueJourneyUITests: PodKnotUITestCase {
+final class QueueJourneyUITests: PodKnotUITestCase, @unchecked Sendable {
     private let second = "atlas-002"
     private let third = "atlas-003"
 
