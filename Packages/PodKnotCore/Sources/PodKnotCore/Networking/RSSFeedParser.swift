@@ -216,13 +216,11 @@ private final class Delegate: NSObject, XMLParserDelegate {
         qualifiedName qName: String?,
         attributes attributeDict: [String: String] = [:]
     ) {
-        let isPodloveChapter = qName?.lowercased() == "psc:chapter" || elementName.lowercased() == "psc:chapter"
         let qualifiedElement = (qName ?? elementName).lowercased()
-        let element = qualifiedElement.rssName
-        elements.append(element)
+        elements.append(qualifiedElement)
         if qualifiedElement == "itunes:category",
            elements.prefix(2) == ["rss", "channel"],
-           elements.dropFirst(2).allSatisfy({ $0 == "category" }),
+           elements.dropFirst(2).allSatisfy({ $0 == "itunes:category" }),
            categoryFrames.count == elements.count - 3 {
             let name = attributeDict["text"]?.nonEmpty
             if categoryFrames.isEmpty || categoryFrames.last?.name != nil {
@@ -234,17 +232,19 @@ private final class Delegate: NSObject, XMLParserDelegate {
         }
         text = ""
 
-        if element == "item" {
+        if elements == ["rss", "channel", "item"] {
             currentItem = Item()
-        } else if element == "enclosure", let url = URL(string: attributeDict["url"] ?? ""), url.scheme != nil {
+        } else if elements == ["rss", "channel", "item", "enclosure"],
+                  let url = URL(string: attributeDict["url"] ?? ""), url.scheme != nil {
             currentItem?.enclosureURL = url
-        } else if element == "image", let href = attributeDict["href"].flatMap(URL.init(string:)) {
-            if currentItem != nil {
+        } else if qualifiedElement == "itunes:image",
+                  let href = attributeDict["href"].flatMap(URL.init(string:)) {
+            if elements == ["rss", "channel", "item", "itunes:image"] {
                 currentItem?.artworkURL = href
-            } else {
+            } else if elements == ["rss", "channel", "itunes:image"] {
                 channel.artworkURL = href
             }
-        } else if isPodloveChapter,
+        } else if elements == ["rss", "channel", "item", "psc:chapters", "psc:chapter"],
                   let start = attributeDict["start"],
                   let title = attributeDict["title"] {
             currentItem?.chapterAttributes.append((title: title, start: start))
@@ -268,10 +268,9 @@ private final class Delegate: NSObject, XMLParserDelegate {
         namespaceURI: String?,
         qualifiedName qName: String?
     ) {
-        let element = (qName ?? elementName).rssName
-        let value = text.nonEmpty
         let path = elements
-        if (qName ?? elementName).lowercased() == "itunes:category",
+        let value = text.nonEmpty
+        if path.last == "itunes:category",
            path.prefix(2) == ["rss", "channel"],
            categoryFrames.count == path.count - 2,
            let frame = categoryFrames.popLast() {
@@ -280,19 +279,19 @@ private final class Delegate: NSObject, XMLParserDelegate {
                 channel.addCategory(PodcastCategory(name: name, parent: parent))
             }
         }
-        if (qName ?? elementName).lowercased() == "category",
-           path == ["rss", "channel", "category"],
-           let value {
+        if path == ["rss", "channel", "category"], let value {
             channel.addCategory(PodcastCategory(name: value))
         }
 
-        if currentItem != nil {
-            updateCurrentItem(element: element, value: value)
-        } else {
-            updateChannel(element: element, value: value, path: path)
+        if path.count == 4, path.prefix(3) == ["rss", "channel", "item"] {
+            updateCurrentItem(element: path[3], value: value)
+        } else if path.count == 3, path.prefix(2) == ["rss", "channel"] {
+            updateChannel(value: value, path: path)
+        } else if path == ["rss", "channel", "image", "url"] {
+            updateChannel(value: value, path: path)
         }
 
-        if element == "item", let item = currentItem {
+        if path == ["rss", "channel", "item"], let item = currentItem {
             didFinishItem(item, parser)
             currentItem = nil
         }
@@ -304,35 +303,34 @@ private final class Delegate: NSObject, XMLParserDelegate {
         guard var item = currentItem else { return }
         switch element {
         case "title": item.title = value
-        case "author": item.author = value
-        case "description": item.description = value
-        case "encoded": item.contentEncoded = value
+        case "itunes:author": item.author = value
+        case "description", "itunes:summary": item.description = value
+        case "content:encoded": item.contentEncoded = value
         case "guid": item.guid = value
         case "pubdate": item.publicationDate = value
-        case "duration": item.duration = value
+        case "itunes:duration": item.duration = value
         default: break
         }
         currentItem = item
     }
 
-    private func updateChannel(element: String, value: String?, path: [String]) {
-        if path == ["rss", "channel", "copyright"] {
-            channel.copyright = value
-        }
-        if path == ["rss", "channel", "link"],
-           let value,
-           let url = URL(string: value),
-           let scheme = url.scheme?.lowercased(),
-           ["http", "https"].contains(scheme),
-           let host = url.host, !host.isEmpty {
-            channel.websiteURL = url
-        }
-        switch element {
-        case "title": channel.title = value
-        case "author": channel.author = value
-        case "description": channel.description = value
-        case "url" where path.suffix(2) == ["image", "url"]:
+    private func updateChannel(value: String?, path: [String]) {
+        switch path {
+        case ["rss", "channel", "title"]: channel.title = value
+        case ["rss", "channel", "itunes:author"]: channel.author = value
+        case ["rss", "channel", "description"], ["rss", "channel", "itunes:summary"]:
+            channel.description = value
+        case ["rss", "channel", "copyright"]: channel.copyright = value
+        case ["rss", "channel", "image", "url"]:
             channel.artworkURL = value.flatMap(URL.init(string:))
+        case ["rss", "channel", "link"]:
+            if let value,
+               let url = URL(string: value),
+               let scheme = url.scheme?.lowercased(),
+               ["http", "https"].contains(scheme),
+               let host = url.host, !host.isEmpty {
+                channel.websiteURL = url
+            }
         default: break
         }
     }
@@ -358,9 +356,5 @@ private extension String {
     var nonEmpty: String? {
         let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
-    }
-
-    var rssName: String {
-        split(separator: ":").last.map(String.init)?.lowercased() ?? lowercased()
     }
 }

@@ -148,11 +148,15 @@ public enum ListeningRules {
             return unchanged
         }
         let time = event.timestamp
-        let newer = time.map { candidate in
+        let trustedTime = time.flatMap { candidate -> Date? in
+            guard let serverTime = event.responseServerTime,
+                  candidate <= serverTime.addingTimeInterval(300) else { return nil }
+            return candidate
+        }
+        let newer = trustedTime.map { candidate in
             candidate > (state.updatedAt ?? .distantPast) &&
             candidate > (state.passStartedAt ?? .distantPast) &&
-            candidate > (head?.timestamp ?? .distantPast) &&
-            candidate <= (event.responseServerTime ?? .distantPast).addingTimeInterval(300)
+            candidate > (head?.timestamp ?? .distantPast)
         } ?? false
         let position = event.position == -1 ? nil : event.position
         let started = event.started == -1 ? nil : event.started
@@ -161,9 +165,9 @@ public enum ListeningRules {
             position.map { !ProgressRules.isComplete(position: $0, duration: event.total) } == true
         let passChange = event.resetEligible && newer && reset
         let nextHead: RemoteListeningHead?
-        if let time, time > (head?.timestamp ?? .distantPast) ||
-            time == head?.timestamp && event.fingerprint > (head?.fingerprint ?? "") {
-            nextHead = RemoteListeningHead(timestamp: time, fingerprint: event.fingerprint, action: event.action)
+        if let trustedTime, trustedTime > (head?.timestamp ?? .distantPast) ||
+            trustedTime == head?.timestamp && event.fingerprint > (head?.fingerprint ?? "") {
+            nextHead = RemoteListeningHead(timestamp: trustedTime, fingerprint: event.fingerprint, action: event.action)
         } else {
             nextHead = head
         }
@@ -172,10 +176,10 @@ public enum ListeningRules {
             let restartPosition = event.action == .new ? 0 : position ?? 0
             let completed = ProgressRules.isComplete(position: restartPosition, duration: event.total)
             next = ListeningState(
-                passID: passID(for: event.fingerprint), passStartedAt: time,
+                passID: passID(for: event.fingerprint), passStartedAt: trustedTime,
                 position: restartPosition, furthestPosition: restartPosition,
-                isPlayed: completed, completedAt: completed ? time : nil,
-                updatedAt: time
+                isPlayed: completed, completedAt: completed ? trustedTime : nil,
+                updatedAt: trustedTime
             )
         } else {
             // A `new` is a boundary, never an additive playback checkpoint.
@@ -187,15 +191,17 @@ public enum ListeningRules {
             let completion = position.map {
                 ProgressRules.isComplete(position: $0, duration: event.total)
             } ?? false
-            let protectsExplicit = time.map { $0 <= (state.lastLocalExplicitAt ?? .distantPast) } ?? false
+            let protectsExplicit = trustedTime.map { $0 <= (state.lastLocalExplicitAt ?? .distantPast) } ??
+                (state.lastLocalExplicitAt != nil)
             let played = state.isPlayed || completion && !protectsExplicit
-            let protectsSeek = time.map { $0 <= (state.lastLocalSeekAt ?? .distantPast) } ?? (state.lastLocalSeekAt != nil)
+            let protectsSeek = trustedTime.map { $0 <= (state.lastLocalSeekAt ?? .distantPast) } ??
+                (state.lastLocalSeekAt != nil)
             next = ListeningState(
                 passID: state.passID, passStartedAt: state.passStartedAt,
                 position: protectsSeek ? state.position : max(state.position, sample),
                 furthestPosition: furthest, isPlayed: played,
-                completedAt: played ? state.completedAt ?? (completion ? time : nil) : nil,
-                updatedAt: maxDate(state.updatedAt, time),
+                completedAt: played ? state.completedAt ?? (completion ? trustedTime : nil) : nil,
+                updatedAt: maxDate(state.updatedAt, trustedTime),
                 lastLocalSeekAt: state.lastLocalSeekAt,
                 lastLocalExplicitAt: state.lastLocalExplicitAt
             )
@@ -213,7 +219,7 @@ public enum ListeningRules {
         var latestHead = head
         var applied = false
         var started = false
-        for event in events.sorted(by: precedes) {
+        for event in events.sorted(by: remoteEventPrecedes) {
             let result = remote(current, event: event, head: latestHead)
             current = result.state
             latestHead = result.head
@@ -223,7 +229,7 @@ public enum ListeningRules {
         return ListeningReduction(state: current, head: latestHead, didApply: applied, didStartPass: started)
     }
 
-    private static func precedes(_ lhs: ListeningEvent, _ rhs: ListeningEvent) -> Bool {
+    public static func remoteEventPrecedes(_ lhs: ListeningEvent, _ rhs: ListeningEvent) -> Bool {
         if lhs.timestamp != rhs.timestamp { return (lhs.timestamp ?? .distantPast) < (rhs.timestamp ?? .distantPast) }
         func priority(_ event: ListeningEvent) -> Int {
             if event.action == .new || event.action == .play && event.position == 0 { return 0 }

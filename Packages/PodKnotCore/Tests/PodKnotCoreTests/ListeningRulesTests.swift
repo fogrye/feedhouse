@@ -159,6 +159,27 @@ final class ListeningRulesTests: XCTestCase {
         XCTAssertFalse(ListeningRules.remote(previous, event: barred, head: nil).didStartPass)
     }
 
+    func testFuturePlayAddsProgressWithoutBlockingLaterTrustedReset() {
+        let initial = ListeningState(passID: pass, passStartedAt: start, position: 20, furthestPosition: 20)
+        let future = ListeningRules.remote(initial, event: event("future", at: 10_000, server: 1_100, position: 85), head: nil)
+        XCTAssertEqual(future.state.position, 85)
+        XCTAssertNil(future.state.updatedAt)
+        XCTAssertNil(future.head)
+
+        let reset = ListeningRules.remote(future.state, event: event("reset", at: 1_200, server: 1_200, action: .new), head: future.head)
+        XCTAssertTrue(reset.didStartPass)
+        XCTAssertEqual(reset.state.position, 0)
+        XCTAssertEqual(reset.state.updatedAt, Date(timeIntervalSince1970: 1_200))
+    }
+
+    func testEqualTimeRemoteComparatorOrdersResetBeforeProgressBeforeCompletion() {
+        let reset = event("reset", action: .new)
+        let partial = event("partial", position: 20, total: 100)
+        let completed = event("complete", position: 95, total: 100)
+        let order = [completed, partial, reset].sorted(by: ListeningRules.remoteEventPrecedes)
+        XCTAssertEqual(order.map(\.fingerprint), ["reset", "partial", "complete"])
+    }
+
     func testEqualTimeLocalExplicitCompletionDefeatsRemotePartialAndReset() {
         let played = ListeningRules.setPlayed(ListeningState(passID: pass, passStartedAt: start),
                                                isPlayed: true, at: Date(timeIntervalSince1970: 1_100))

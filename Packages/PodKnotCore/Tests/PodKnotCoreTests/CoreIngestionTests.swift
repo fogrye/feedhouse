@@ -64,6 +64,37 @@ final class CoreIngestionTests: XCTestCase {
         XCTAssertEqual(episode.description, "Episode notes")
     }
 
+    func testNestedAndUnsupportedNamespaceMetadataCannotReplaceOwnedFields() throws {
+        let feed = """
+        <rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"
+             xmlns:content="http://purl.org/rss/1.0/modules/content/"
+             xmlns:ext="https://example.com/extension">
+          <channel>
+            <title>Show</title><description>Show notes</description>
+            <image><title>Artwork</title><description>Artwork caption</description><url>https://example.com/show.jpg</url></image>
+            <ext:title>Foreign show</ext:title><ext:description>Foreign show notes</ext:description>
+            <item>
+              <title>Episode</title><description>Episode notes</description>
+              <ext:title>Foreign episode</ext:title><ext:description>Foreign episode notes</ext:description>
+              <itunes:image href="https://example.com/episode.jpg"><ext:title>Image title</ext:title></itunes:image>
+              <ext:enclosure url="https://example.com/other.mp3"/>
+              <enclosure url="https://example.com/episode.mp3"/>
+            </item>
+          </channel>
+        </rss>
+        """
+        let outcome = RSSFeedParser().parse(Data(feed.utf8), requestedURL: URL(string: "https://example.com/feed")!)
+        guard case .success(let podcast) = outcome else { return XCTFail("Expected valid podcast") }
+        let episode = try XCTUnwrap(podcast.episodes.first)
+        XCTAssertEqual(podcast.title, "Show")
+        XCTAssertEqual(podcast.description, "Show notes")
+        XCTAssertEqual(podcast.artworkURL, URL(string: "https://example.com/show.jpg"))
+        XCTAssertEqual(episode.title, "Episode")
+        XCTAssertEqual(episode.description, "Episode notes")
+        XCTAssertEqual(episode.enclosureURL, URL(string: "https://example.com/episode.mp3"))
+        XCTAssertEqual(episode.artworkURL, URL(string: "https://example.com/episode.jpg"))
+    }
+
     func testEscapedHTMLSpaceInShowDescriptionDecodesForDisplay() {
         let feed = """
         <rss version="2.0"><channel><title>Show</title>
@@ -397,6 +428,36 @@ final class CoreIngestionTests: XCTestCase {
         await StubURLProtocol.remove(token: route.token)
     }
 
+    func testRSSFetchRejectsOversizedAdvertisedBodyBeforeParsing() async throws {
+        try await withRoute({ _ in
+            .response(200, richFeed, headers: ["Content-Length": "\(RSSFeedParser.maximumFeedByteCount + 1)"])
+        }) { route in
+            let outcome = try await RSSClient(session: route.session).fetch(url: "https://example.com/oversized")
+            XCTAssertEqual(outcome, .failure(.invalidFeed))
+        }
+    }
+
+    func testRSSFetchCapsChunkedBodyWithoutContentLengthAndAcceptsSplitFeed() async throws {
+        let chunk = Data(repeating: 0x20, count: 1_048_576)
+        try await withRoute({ request in
+            if request.url?.path == "/too-large" {
+                return .chunks(200, [Data("<rss><channel><title>Show</title>".utf8)] +
+                    Array(repeating: chunk, count: 21), headers: [:])
+            }
+            return .chunks(200, [Data("<rss><channel><title>Show</title>".utf8),
+                                 Data("<item><title>Episode</title><enclosure url=\"https://example.com/a.mp3\"/></item>".utf8),
+                                 Data("</channel></rss>".utf8)], headers: [:])
+        }) { route in
+            let client = RSSClient(session: route.session)
+            let oversized = try await client.fetch(url: "https://example.com/too-large")
+            XCTAssertEqual(oversized, .failure(.invalidFeed))
+            guard case .modified(let podcast, _) = try await client.fetch(url: "https://example.com/split") else {
+                return XCTFail("Expected split feed")
+            }
+            XCTAssertEqual(podcast.episodes.first?.title, "Episode")
+        }
+    }
+
     func testRSSFetchSendsRequestValidatorsExactly() async throws {
         try await withRoute({ _ in .response(200, richFeed) }) { route in
             let validators = FeedRequestValidators(
@@ -559,6 +620,7 @@ final class CoreIngestionTests: XCTestCase {
 private final class StubURLProtocol: URLProtocol, @unchecked Sendable {
     enum Response: Sendable {
         case response(Int, String, url: URL? = nil, headers: [String: String] = [:])
+        case chunks(Int, [Data], headers: [String: String])
         case failure(URLError)
     }
 
@@ -639,6 +701,13 @@ private final class StubURLProtocol: URLProtocol, @unchecked Sendable {
                 let response = HTTPURLResponse(url: url, statusCode: statusCode, httpVersion: nil, headerFields: headers)!
                 client.urlProtocol(urlProtocol, didReceive: response, cacheStoragePolicy: .notAllowed)
                 client.urlProtocol(urlProtocol, didLoad: Data(body.utf8))
+                client.urlProtocolDidFinishLoading(urlProtocol)
+            case .chunks(let statusCode, let chunks, let headers):
+                let response = HTTPURLResponse(url: request.url!, statusCode: statusCode, httpVersion: nil, headerFields: headers)!
+                client.urlProtocol(urlProtocol, didReceive: response, cacheStoragePolicy: .notAllowed)
+                for chunk in chunks {
+                    client.urlProtocol(urlProtocol, didLoad: chunk)
+                }
                 client.urlProtocolDidFinishLoading(urlProtocol)
             case .failure(let error):
                 client.urlProtocol(urlProtocol, didFailWithError: error)

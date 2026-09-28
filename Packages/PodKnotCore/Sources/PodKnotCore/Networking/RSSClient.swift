@@ -51,7 +51,7 @@ public struct RSSClient: Sendable {
         }
 
         do {
-            let (data, response) = try await session.data(for: request)
+            let (data, response) = try await receive(request)
             try Task.checkCancellation()
             guard let response = response as? HTTPURLResponse else {
                 return .failure(.transport(.badServerResponse))
@@ -74,6 +74,9 @@ public struct RSSClient: Sendable {
             case .failure(let error):
                 return .failure(error)
             }
+        } catch is FeedSizeExceeded {
+            if Task.isCancelled { throw CancellationError() }
+            return .failure(.invalidFeed)
         } catch is CancellationError {
             throw CancellationError()
         } catch let error as URLError where error.code == .cancelled || Task.isCancelled {
@@ -93,6 +96,22 @@ public struct RSSClient: Sendable {
             return .failure(.httpStatus(304))
         case .failure(let error, _):
             return .failure(error)
+        }
+    }
+
+    private func receive(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        let receiver = BoundedFeedReceiver()
+        let transfer = URLSession(configuration: session.configuration, delegate: receiver, delegateQueue: nil)
+        defer { transfer.finishTasksAndInvalidate() }
+        let task = transfer.dataTask(with: request)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                receiver.start(continuation)
+                task.resume()
+                if Task.isCancelled { task.cancel() }
+            }
+        } onCancel: {
+            task.cancel()
         }
     }
 
@@ -163,5 +182,73 @@ public struct RSSClient: Sendable {
             }
         }
         return nil
+    }
+}
+
+private struct FeedSizeExceeded: Error {}
+
+private final class BoundedFeedReceiver: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<(Data, URLResponse), Error>?
+    private var response: URLResponse?
+    private var data = Data()
+
+    func start(_ continuation: CheckedContinuation<(Data, URLResponse), Error>) {
+        lock.lock()
+        self.continuation = continuation
+        lock.unlock()
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        lock.lock()
+        self.response = response
+        let oversized = response.expectedContentLength > Int64(RSSFeedParser.maximumFeedByteCount)
+        lock.unlock()
+        if oversized {
+            finish(.failure(FeedSizeExceeded()))
+            completionHandler(.cancel)
+        } else {
+            completionHandler(.allow)
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
+        lock.lock()
+        let oversized = chunk.count > RSSFeedParser.maximumFeedByteCount - data.count
+        if !oversized {
+            data.append(chunk)
+        }
+        lock.unlock()
+        if oversized {
+            finish(.failure(FeedSizeExceeded()))
+            dataTask.cancel()
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock()
+        let result: Result<(Data, URLResponse), Error>
+        if let error {
+            result = .failure(error)
+        } else if let response {
+            result = .success((data, response))
+        } else {
+            result = .failure(URLError(.badServerResponse))
+        }
+        lock.unlock()
+        finish(result)
+    }
+
+    private func finish(_ result: Result<(Data, URLResponse), Error>) {
+        lock.lock()
+        let continuation = self.continuation
+        self.continuation = nil
+        lock.unlock()
+        continuation?.resume(with: result)
     }
 }
