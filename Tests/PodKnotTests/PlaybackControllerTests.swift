@@ -192,7 +192,7 @@ final class PlaybackControllerTests: XCTestCase {
     }
 
     @MainActor
-    func testPausedResumeAdoptsRemoteProgressWithoutBoundaryPush() async throws {
+    func testPausedResumeKeepsLocalPositionWhenRemoteCheckpointChanges() async throws {
         let fixture = try await makeFixture()
         try await configureTestBaseline(in: fixture.store)
         try await seedPlayback(fixture.firstEpisode, position: 12, in: fixture.store)
@@ -225,21 +225,93 @@ final class PlaybackControllerTests: XCTestCase {
         XCTAssertEqual(controller.projection.clock.position, 12)
 
         controller.resumePlayback()
-        let remoteResumeCommand = try XCTUnwrap(engine.commands.last)
-        guard case let .seek(seekIdentity, position: position, seekGeneration: generation) = remoteResumeCommand else {
-            return XCTFail("Expected remote resume seek")
-        }
-        XCTAssertEqual(seekIdentity, identity)
-        XCTAssertEqual(position, 30)
-        engine.emitSeekCompletion(position: 30, seekGeneration: generation, identity: identity)
-
+        XCTAssertEqual(engine.commands.last, .play(1))
+        XCTAssertEqual(controller.projection.clock.position, 12)
         XCTAssertEqual(controller.projection.playback.state, .playing)
         try await controller.flushPersistence()
-        XCTAssertEqual(fixture.store.episode(id: fixture.firstEpisode)?.progress, 30)
+        XCTAssertEqual(fixture.store.episode(id: fixture.firstEpisode)?.progress, 12)
         XCTAssertEqual(boundaryCount, 1)
-        engine.emitTime(31, identity: identity)
+
+        engine.emitTime(13, identity: identity)
+        controller.pausePlayback()
         try await controller.flushPersistence()
-        XCTAssertEqual(fixture.store.snapshot.position, 31)
+        XCTAssertEqual(fixture.store.snapshot.position, 13)
+    }
+
+    @MainActor
+    func testResumeRewindsOnlyAfterThirtyMinutesAndPersistsTheNewPosition() async throws {
+        let fixture = try await makeFixture()
+        let clock = ManualClock()
+        let engine = ManualPlaybackEngine()
+        let controller = PlaybackController(library: fixture.store, engine: engine, now: { clock.now })
+        controller.playEpisode(fixture.firstEpisode)
+        engine.emitTime(90)
+        controller.pausePlayback()
+        try await controller.flushPersistence()
+        XCTAssertEqual(fixture.store.snapshot.pausedAt, clock.now)
+
+        clock.now.addTimeInterval(30 * 60 - 1)
+        controller.resumePlayback()
+        XCTAssertEqual(engine.commands.last, .play(1))
+        XCTAssertEqual(controller.projection.clock.position, 90)
+        controller.pausePlayback()
+
+        clock.now.addTimeInterval(30 * 60)
+        controller.resumePlayback()
+        let resumeCommand = try XCTUnwrap(engine.commands.last(where: {
+            if case .seek = $0 { true } else { false }
+        }))
+        guard case let .seek(_, target, _) = resumeCommand else {
+            return XCTFail("Expected a resume seek after thirty minutes")
+        }
+        XCTAssertEqual(target, 75)
+        XCTAssertEqual(controller.projection.clock.position, 75)
+        try await controller.flushPersistence()
+        XCTAssertEqual(fixture.store.episode(id: fixture.firstEpisode)?.progress, 75)
+        XCTAssertNil(fixture.store.snapshot.pausedAt)
+    }
+
+    @MainActor
+    func testLongPauseNearStartClampsResumeToZero() async throws {
+        let fixture = try await makeFixture()
+        let clock = ManualClock()
+        let engine = ManualPlaybackEngine()
+        let controller = PlaybackController(library: fixture.store, engine: engine, now: { clock.now })
+        controller.playEpisode(fixture.firstEpisode)
+        engine.emitTime(8)
+        controller.pausePlayback()
+        clock.now.addTimeInterval(30 * 60)
+        controller.resumePlayback()
+        XCTAssertEqual(controller.projection.clock.position, 0)
+        try await controller.flushPersistence()
+        XCTAssertEqual(fixture.store.episode(id: fixture.firstEpisode)?.progress, 0)
+    }
+
+    @MainActor
+    func testLongPauseAfterRelaunchResumesFromDurableLocalPosition() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let storeURL = directory.appendingPathComponent("library.store")
+        let fixture = try await makeFixture(storeURL: storeURL)
+        let clock = ManualClock()
+        let engine = ManualPlaybackEngine()
+        let controller = PlaybackController(library: fixture.store, engine: engine, now: { clock.now })
+        controller.playEpisode(fixture.firstEpisode)
+        engine.emitTime(90)
+        controller.pausePlayback()
+        try await controller.flushPersistence()
+
+        clock.now.addTimeInterval(30 * 60)
+        let reopened = try await LibraryStore.open(storeURL: storeURL)
+        XCTAssertEqual(reopened.snapshot.pausedAt, Date(timeIntervalSinceReferenceDate: 1_000))
+        let restoredEngine = ManualPlaybackEngine()
+        let restored = PlaybackController(library: reopened, engine: restoredEngine, now: { clock.now })
+        XCTAssertEqual(restored.projection.clock.position, 90)
+        restored.resumePlayback()
+        XCTAssertEqual(restored.projection.clock.position, 75)
+        try await restored.flushPersistence()
+        XCTAssertEqual(reopened.episode(id: fixture.firstEpisode)?.progress, 75)
     }
 
     @MainActor
@@ -248,10 +320,12 @@ final class PlaybackControllerTests: XCTestCase {
         try await configureTestBaseline(in: fixture.store)
         try await seedPlayback(fixture.firstEpisode, position: 12, in: fixture.store)
         let engine = ManualPlaybackEngine(automaticallyPrepare: false, automaticallyCompleteSeeks: false)
-        let controller = PlaybackController(library: fixture.store, engine: engine)
+        let clock = ManualClock()
+        let controller = PlaybackController(library: fixture.store, engine: engine, now: { clock.now })
         let identity = try XCTUnwrap(controller.projection.playback.identity)
         engine.emitPrepared(duration: 100, identity: identity)
         engine.emitTransport(isPlaying: false, identity: identity)
+        controller.resumePlayback()
         controller.pausePlayback()
         try await commitRemoteActions(
             in: fixture.store,
@@ -276,6 +350,7 @@ final class PlaybackControllerTests: XCTestCase {
         }
         engine.emitSeekCompletion(position: 55, seekGeneration: generation, identity: identity)
         let seekCount = engine.commands.filter { if case .seek = $0 { true } else { false } }.count
+        clock.now.addTimeInterval(30 * 60)
         controller.resumePlayback()
 
         XCTAssertEqual(engine.commands.filter { if case .seek = $0 { true } else { false } }.count, seekCount)
@@ -581,6 +656,7 @@ final class PlaybackControllerTests: XCTestCase {
         proxy.playEpisode(fixture.firstEpisode)
         let identity = try XCTUnwrap(proxy.playback.identity)
         engine.emitPrepared(duration: 100, identity: identity)
+        engine.emitTransport(isPlaying: true, identity: identity)
         clock.now = clock.now.addingTimeInterval(60)
         engine.emitTime(60, identity: identity)
         try await controller.flushPersistence()
@@ -649,6 +725,7 @@ final class PlaybackControllerTests: XCTestCase {
         try await controller.flushPersistence()
         let identity = try XCTUnwrap(proxy.playback.identity)
         engine.emitPrepared(duration: 100, identity: identity)
+        engine.emitTransport(isPlaying: true, identity: identity)
         try await controller.flushPersistence()
 
         clock.now = clock.now.addingTimeInterval(60)

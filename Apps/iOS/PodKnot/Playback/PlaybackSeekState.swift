@@ -3,7 +3,7 @@
 struct PlaybackSeekState {
     enum Intent: Equatable {
         case user
-        case remoteResume
+        case resume
         case listeningReset(resumeAfterSeek: Bool)
     }
 
@@ -18,7 +18,7 @@ struct PlaybackSeekState {
         return false
     }
 
-    var isRemoteResumePending: Bool { pending == .remoteResume }
+    var isResumePending: Bool { pending == .resume }
 
     var isUserPending: Bool { pending == .user }
 
@@ -45,9 +45,9 @@ struct PlaybackSeekState {
         return generation
     }
 
-    mutating func beginRemoteResume() -> UInt64 {
+    mutating func beginResume() -> UInt64 {
         generation &+= 1
-        pending = .remoteResume
+        pending = .resume
         return generation
     }
 
@@ -68,7 +68,7 @@ struct PlaybackSeekState {
             else { preferLocalOnResume = false }
         case .listeningReset:
             suppressTime = false
-        case .remoteResume:
+        case .resume:
             break
         }
         return intent

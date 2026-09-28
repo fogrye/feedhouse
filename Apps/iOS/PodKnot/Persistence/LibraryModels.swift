@@ -163,6 +163,7 @@ struct LibrarySnapshot: Equatable, Sendable {
     let sleepEndEpisode: EpisodeID?
     let sessionRevision: Int64
     let didReachEnd: Bool
+    let pausedAt: Date?
 
     static let empty = LibrarySnapshot(
         podcasts: [],
@@ -175,7 +176,8 @@ struct LibrarySnapshot: Equatable, Sendable {
         sleepDeadline: nil,
         sleepEndEpisode: nil,
         sessionRevision: 0,
-        didReachEnd: false
+        didReachEnd: false,
+        pausedAt: nil
     )
 }
 
@@ -190,7 +192,8 @@ extension LibrarySnapshot {
             podcasts: podcasts, episodes: episodes, current: current, position: position,
             queue: queue, downloads: downloads ?? self.downloads, rate: rate,
             sleepDeadline: sleepDeadline, sleepEndEpisode: sleepEndEpisode,
-            sessionRevision: sessionRevision, didReachEnd: didReachEnd
+            sessionRevision: sessionRevision, didReachEnd: didReachEnd,
+            pausedAt: pausedAt
         )
     }
 
@@ -320,6 +323,16 @@ struct PlaybackSessionMetadata: Equatable, Sendable {
     let rate: Double
     let sleepDeadline: Date?
     let sleepEndEpisode: EpisodeID?
+    let pausedAt: Date?
+
+    init(queue: [EpisodeID], rate: Double, sleepDeadline: Date?,
+         sleepEndEpisode: EpisodeID?, pausedAt: Date? = nil) {
+        self.queue = queue
+        self.rate = rate
+        self.sleepDeadline = sleepDeadline
+        self.sleepEndEpisode = sleepEndEpisode
+        self.pausedAt = pausedAt
+    }
 }
 
 struct PlaybackSessionToken: Equatable, Sendable {

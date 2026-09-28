@@ -8,7 +8,7 @@ import SwiftData
 actor LibraryDatabase {
     private typealias StoredPodcastRecord = SchemaV6.StoredPodcastRecord
     private typealias StoredEpisodeRecord = SchemaV6.StoredEpisodeRecord
-    private typealias StoredPlaybackRecord = SchemaV6.StoredPlaybackRecord
+    private typealias StoredPlaybackRecord = SchemaV7.StoredPlaybackRecord
     private typealias StoredSyncMarkerRecord = SchemaV6.StoredSyncMarkerRecord
     private typealias StoredSyncAccountRecord = SchemaV6.StoredSyncAccountRecord
     private var saveHook: (@Sendable () throws -> Void)?
@@ -35,7 +35,7 @@ actor LibraryDatabase {
         saveHook: (@Sendable () throws -> Void)? = nil
     ) throws -> LibraryDatabaseResult<Void> {
         precondition(openedContext == nil, "LibraryDatabase can only be opened once")
-        let schema = Schema(versionedSchema: SchemaV6.self)
+        let schema = Schema(versionedSchema: SchemaV7.self)
         let configuration: ModelConfiguration
         if inMemory {
             configuration = ModelConfiguration(
@@ -697,7 +697,8 @@ actor LibraryDatabase {
     func setQueue(_ episodeIDs: [EpisodeID]) throws {
         try savePlaybackMetadata(PlaybackSessionMetadata(
             queue: episodeIDs, rate: snapshot.rate,
-            sleepDeadline: snapshot.sleepDeadline, sleepEndEpisode: snapshot.sleepEndEpisode
+            sleepDeadline: snapshot.sleepDeadline, sleepEndEpisode: snapshot.sleepEndEpisode,
+            pausedAt: snapshot.pausedAt
         ))
     }
 
@@ -721,6 +722,7 @@ actor LibraryDatabase {
         playback.rate = metadata.rate.isFinite && metadata.rate > 0 ? metadata.rate : 1
         playback.sleepDeadline = metadata.sleepDeadline
         playback.sleepEndEpisodeKey = metadata.sleepEndEpisode.map(Self.episodeIDString)
+        playback.pausedAt = metadata.pausedAt
         try saveAndPublish(publishSnapshot: true)
     }
 
@@ -743,8 +745,9 @@ actor LibraryDatabase {
             playback.currentEpisodeKey = key
             playback.sessionRevision += 1
             playback.didReachEnd = false
+            playback.pausedAt = nil
+            playback.position = record?.progress ?? 0
         }
-        playback.position = record?.progress ?? 0
         try saveAndPublish()
         guard let episodeID, let record,
               let passID = UUID(uuidString: record.listenPassID ?? "") else { return nil }
@@ -785,6 +788,7 @@ actor LibraryDatabase {
             }
             Self.updateListening(record, state: state)
             playback.position = actual
+            playback.pausedAt = checkpoint.reason == .pause ? checkpoint.occurredAt : metadata.pausedAt
             if checkpoint.reason == .ended && duration == nil && actual > 0 {
                 record.observedDuration = actual
             }
@@ -1292,7 +1296,8 @@ actor LibraryDatabase {
             sleepDeadline: playback?.sleepDeadline,
             sleepEndEpisode: playback?.sleepEndEpisodeKey.flatMap { episodeIDs[$0] },
             sessionRevision: playback?.sessionRevision ?? 0,
-            didReachEnd: playback?.didReachEnd ?? false
+            didReachEnd: playback?.didReachEnd ?? false,
+            pausedAt: playback?.pausedAt
         )
     }
 

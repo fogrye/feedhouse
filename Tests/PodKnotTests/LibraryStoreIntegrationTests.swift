@@ -106,6 +106,31 @@ final class LibraryStoreIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testV6PlaybackStoreMigratesWithoutLosingPodcastOrSession() async throws {
+        let schema = Schema(versionedSchema: SchemaV6.self)
+        let configuration = ModelConfiguration("Library", schema: schema, url: storeURL, cloudKitDatabase: .none)
+        let container = try ModelContainer(for: schema, configurations: [configuration])
+        let context = ModelContext(container)
+        context.insert(SchemaV6.StoredPodcastRecord(
+            feedID: "v6-feed", requestedURL: "https://example.com/v6.xml",
+            effectiveURL: "https://example.com/v6.xml", title: "Retained Podcast",
+            author: nil, podcastDescription: nil, artworkURL: nil, followedOrder: 0
+        ))
+        let playback = SchemaV6.StoredPlaybackRecord()
+        playback.rate = 1.25
+        context.insert(playback)
+        try context.save()
+
+        let migrated = try await LibraryStore.open(storeURL: storeURL)
+        XCTAssertEqual(migrated.snapshot.podcasts.map(\.title), ["Retained Podcast"])
+        XCTAssertEqual(migrated.snapshot.rate, 1.25)
+        XCTAssertNil(migrated.snapshot.pausedAt)
+        let reopened = try await LibraryStore.open(storeURL: storeURL)
+        XCTAssertEqual(reopened.snapshot.podcasts.map(\.title), ["Retained Podcast"])
+        XCTAssertEqual(reopened.snapshot.rate, 1.25)
+    }
+
+    @MainActor
     func testHistoricalV5StoreMigratesFromPreV6BinaryFixture() async throws {
         let fixture = try XCTUnwrap(
             Bundle(for: LibraryStoreIntegrationTests.self)

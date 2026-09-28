@@ -21,6 +21,7 @@ final class PlaybackController {
     private var duration: TimeInterval?
     private var observedDuration: TimeInterval?
     private var position: TimeInterval = 0
+    private var pausedAt: Date?
     private var sampledPositions: [EpisodeID: TimeInterval] = [:]
     private var rate: Double = 1
     private var failure: PlaybackFailure?
@@ -68,6 +69,7 @@ final class PlaybackController {
         queue = QueueState(current: saved.current, upcoming: saved.queue)
         rate = Self.validRate(saved.rate) ?? 1
         didReachEnd = saved.didReachEnd
+        pausedAt = saved.pausedAt
         if let deadline = saved.sleepDeadline, deadline > now() {
             sleepDeadline = deadline
             sleepInitialRemaining = deadline.timeIntervalSince(now())
@@ -82,9 +84,9 @@ final class PlaybackController {
                 passID: episode.listening.passID
             )
             selection = Task {
-                PlaybackSelection(token: token, position: episode.progress, didReachEnd: saved.didReachEnd)
+                PlaybackSelection(token: token, position: saved.position, didReachEnd: saved.didReachEnd)
             }
-            start(source, position: episode.progress, shouldPlay: false, restoring: true)
+            start(source, position: saved.position, shouldPlay: false, restoring: true)
             if saved.sleepEndEpisode == episodeID {
                 sleepEndIdentity = identity
                 sleepInitialRemaining = duration.map { max(0, $0 - position) }
@@ -338,13 +340,15 @@ final class PlaybackController {
 
     func saveForBackground() {
         if pendingReplayGeneration != nil || seekState.awaitingExplicitSelection
-            || seekState.suppressTime || seekState.isResetPending {
+            || seekState.suppressTime || seekState.isResetPending
+            || seekState.isUserPending || seekState.isResumePending {
             persist()
             publish()
             notifyPlaybackBoundary()
             return
         }
-        if let enginePosition = engine.currentPosition(), updatePosition(enginePosition) {
+        if (state == .playing || state == .buffering),
+           let enginePosition = engine.currentPosition(), updatePosition(enginePosition) {
             hasUnpersistedListeningSample = true
         }
         if hasUnpersistedListeningSample {
@@ -412,6 +416,7 @@ final class PlaybackController {
         seekState.invalidate()
         if explicitStart { seekState.beginExplicitSelection() }
         let generation = itemGeneration
+        if !restoring { pausedAt = nil }
         current = source
         observedDuration = nil
         duration = Self.validDuration(source.duration)
@@ -463,11 +468,12 @@ final class PlaybackController {
             reject(.noCurrentEpisode)
             return
         }
+        if state != .paused { pausedAt = now() }
         shouldAutoplay = false
         engine.pause()
         state = .paused
         if pendingReplayGeneration != nil || seekState.awaitingExplicitSelection
-            || seekState.suppressTime || seekState.isResetPending {
+            || seekState.suppressTime || seekState.isResetPending || seekState.isUserPending {
             persist()
         } else {
             if let enginePosition = engine.currentPosition() { updatePosition(enginePosition) }
@@ -494,23 +500,28 @@ final class PlaybackController {
             if advanceFromPausedEnd() { return }
         }
         if advanceFromPausedEnd() { return }
-        let preferLocalSeek = seekState.consumeLocalResumePreference()
-        if state == .paused,
-           !seekState.isUserPending,
-           !preferLocalSeek,
-           library.snapshot.current == current.episodeID {
-            let savedPosition = ProgressRules.clampedPosition(
-                library.episode(id: current.episodeID)?.progress ?? position, duration: duration
-            )
-            if savedPosition != position, let identity {
-                let generation = seekState.beginRemoteResume()
+        let explicitSeek = seekState.consumeLocalResumePreference()
+        let rewind = state == .paused && !explicitSeek
+            && pausedAt.map { now().timeIntervalSince($0) >= 30 * 60 } == true
+        if rewind, let identity {
+            let target = max(0, position - 15)
+            if target < position {
+                let generation = seekState.beginResume()
                 shouldAutoplay = true
-                engine.seek(to: savedPosition, identity: identity, seekGeneration: generation)
-                publish()
+                engine.seek(to: target, identity: identity, seekGeneration: generation)
                 return
             }
         }
+        let needsLocalCheckpoint = state == .paused
+            && library.snapshot.current == current.episodeID
+            && library.episode(id: current.episodeID)?.progress != position
+        pausedAt = nil
         shouldAutoplay = true
+        if needsLocalCheckpoint {
+            persistCheckpoint(.seek)
+        } else {
+            persist()
+        }
         engine.play(rate: rate)
     }
 
@@ -567,6 +578,7 @@ final class PlaybackController {
             )
         case .interruptionBegan:
             wasPlayingBeforeInterruption = state == .playing || state == .buffering
+            if wasPlayingBeforeInterruption { pausedAt = now() }
             shouldAutoplay = false
             engine.pause()
             state = .paused
@@ -613,6 +625,7 @@ final class PlaybackController {
         if isPlaying {
             if state != .buffering { state = .playing }
         } else {
+            if state == .playing || state == .buffering { pausedAt = now() }
             state = .paused
             shouldAutoplay = false
         }
@@ -642,8 +655,9 @@ final class PlaybackController {
     }
 
     private func handleTime(identity eventIdentity: PlaybackIdentity, position eventPosition: TimeInterval) {
-        guard isCurrent(eventIdentity), !seekState.awaitingExplicitSelection,
-              !seekState.isRemoteResumePending, !seekState.suppressTime else { return }
+        guard isCurrent(eventIdentity), state == .playing || state == .buffering,
+              !seekState.awaitingExplicitSelection, !seekState.isUserPending,
+              !seekState.isResumePending, !seekState.suppressTime else { return }
         let changed = updatePosition(eventPosition)
         if changed { hasUnpersistedListeningSample = true }
         let shouldSave = changed && shouldPersistTimePosition()
@@ -685,7 +699,7 @@ final class PlaybackController {
             } else {
                 reject(.seekFailed)
             }
-        case .remoteResume:
+        case .resume:
             guard succeeded else {
                 shouldAutoplay = false
                 reject(.seekFailed)
@@ -696,6 +710,8 @@ final class PlaybackController {
                 expireSleepTimer()
                 return
             }
+            pausedAt = nil
+            persistCheckpoint(.seek)
             publish()
             if shouldAutoplay { engine.play(rate: rate) }
         case .user:
@@ -757,6 +773,7 @@ final class PlaybackController {
         if !keepingPosition { position = 0 }
         state = .idle
         failure = nil
+        pausedAt = nil
         shouldAutoplay = false
         sleepDeadline = nil
         sleepChapterEnd = nil
@@ -800,6 +817,7 @@ final class PlaybackController {
         }
         engine.pause()
         if current != nil {
+            pausedAt = now()
             state = .paused
         }
         if didReachEnd || !hasUnpersistedListeningSample {
@@ -898,7 +916,8 @@ final class PlaybackController {
             queue: queue.upcoming,
             rate: rate,
             sleepDeadline: sleepDeadline,
-            sleepEndEpisode: sleepChapterEnd == nil ? sleepEndIdentity?.episodeID : nil
+            sleepEndEpisode: sleepChapterEnd == nil ? sleepEndIdentity?.episodeID : nil,
+            pausedAt: pausedAt
         )
     }
 
@@ -907,7 +926,6 @@ final class PlaybackController {
         explicitStart: TimeInterval? = nil,
         deferredReplaySource: PlaybackSource? = nil
     ) {
-        let initialPosition = position
         let selectedMetadata = metadata
         let selectedDuration = duration
         let task: Task<PlaybackSelection?, Error> = persistence.orderedTask { [library, now] in
@@ -944,14 +962,6 @@ final class PlaybackController {
                             position: result.position,
                             rate: self.rate,
                             shouldPlay: self.shouldAutoplay
-                        )
-                    } else if self.position == initialPosition,
-                              result.position != initialPosition, let identity = self.identity {
-                        let seekGeneration = self.seekState.beginRemoteResume()
-                        self.engine.seek(
-                            to: ProgressRules.clampedPosition(result.position, duration: self.observedDuration),
-                            identity: identity,
-                            seekGeneration: seekGeneration
                         )
                     }
                 }
