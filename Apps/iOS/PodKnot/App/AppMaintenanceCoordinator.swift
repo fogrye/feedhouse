@@ -8,6 +8,7 @@ struct SyncExchangeRequest: Sendable {
     let dueDomains: Set<GPodderSyncDomain>
     let deadline: Date
     let requestTimeout: TimeInterval
+    var manual = false
 }
 
 struct SyncExchangeOutcome: Sendable {
@@ -34,7 +35,7 @@ final class AppMaintenanceCoordinator {
     private var pendingUrgent: Date?
     private var nextRepairAttemptAt: Date?
     private var pendingDomains: Set<GPodderSyncDomain> = []
-    private var nextForegroundExchange: Date?
+    private var nextAutomaticExchange: Date?
     private(set) var nextRefreshDate: Date?
     private(set) var nextRepairDate: Date?
     var onScheduleChanged: (@MainActor (Date?, Date?) -> Void)?
@@ -56,6 +57,25 @@ final class AppMaintenanceCoordinator {
     func start() {
         started = true
         opportunity()
+    }
+
+    func stop() async {
+        started = false
+        scheduleRevision &+= 1
+        timer?.cancel()
+        timer = nil
+        let feedTask = self.feedTask
+        let exchangeTask = self.exchangeTask
+        self.feedTask = nil
+        self.exchangeTask = nil
+        feedTask?.cancel()
+        exchangeTask?.cancel()
+        grants.removeAll()
+        environment.setBackgroundGrant(false)
+        await sync.cancelSync()
+        _ = await feedTask?.value
+        _ = try? await exchangeTask?.value
+        await library.flushPersistence()
     }
 
     func sceneChanged(active: Bool) {
@@ -137,25 +157,19 @@ final class AppMaintenanceCoordinator {
     }
 
     private func reschedule(revision: Int) async {
+        guard started, revision == scheduleRevision else { return }
         let date = now()
         let feedDue = await feeds.nextEligibleDate()
+        guard started, revision == scheduleRevision else { return }
         let account = try? await library.syncAccount()
+        guard started, revision == scheduleRevision else { return }
         let statuses = (try? await library.syncDomainStatuses()) ?? []
-        guard revision == scheduleRevision else { return }
-        let allDomains: Set<GPodderSyncDomain> = [.subscriptions, .playback]
-        let blocked = Set(statuses.filter { $0.errorCode == "authentication" }.map(\.domain))
-        let eligible = allDomains.subtracting(blocked)
-        let dates = Dictionary(uniqueKeysWithValues: statuses.map { status in
-            let cadence = status.lastSuccessfulAt?.addingTimeInterval(environment.snapshot.exchangeInterval)
-                ?? nextForegroundExchange ?? date
-            let desired = pendingDomains.contains(status.domain) && pendingUrgent != nil
-                ? pendingUrgent! : cadence
-            return (status.domain, max(desired, status.retryAt ?? .distantPast))
-        })
-        let incremental = account == nil ? nil :
-            eligible.map { dates[$0] ?? max(pendingUrgent ?? nextForegroundExchange ?? date, date) }.min()
+        guard started, revision == scheduleRevision else { return }
+        let dates = automaticDomainDates(statuses: statuses, at: date)
+        let eligible = Set(dates.keys)
+        let incremental = account == nil ? nil : eligible.compactMap { dates[$0] }.min()
         let retry = statuses.compactMap(\.retryAt).max()
-        let repair = account == nil || !blocked.isEmpty ? nil : account.map { account in
+        let repair = account == nil || eligible.count != 2 ? nil : account.map { account in
             max(
                 account.needsFullRepair ? date : (account.lastFullActionPull ?? .distantPast).addingTimeInterval(24 * 3600),
                 retry ?? .distantPast,
@@ -165,7 +179,7 @@ final class AppMaintenanceCoordinator {
         nextRepairDate = repair
         nextRefreshDate = minDate(feedDue, incremental, nil)
         onScheduleChanged?(nextRefreshDate, nextRepairDate)
-        guard environment.snapshot.mayExecute else { return }
+        guard environment.snapshot.mayExecute, grants.isEmpty else { return }
         if feedDue.map({ $0 <= date }) == true && environment.snapshot.networkSatisfied && feedTask == nil {
             feedTask = Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -176,13 +190,11 @@ final class AppMaintenanceCoordinator {
         }
         if incremental.map({ $0 <= date }) == true && environment.snapshot.mayExchange && exchangeTask == nil {
             let deadline = activeDeadline() ?? date.addingTimeInterval(20)
-            let domains = Set(eligible.filter {
-                (dates[$0] ?? max(pendingUrgent ?? nextForegroundExchange ?? date, date)) <= date
-            })
+            let domains = Set(eligible.filter { dates[$0].map { $0 <= date } ?? false })
             guard !domains.isEmpty else { return }
             pendingDomains.subtract(domains)
             if pendingDomains.isEmpty { pendingUrgent = nil }
-            nextForegroundExchange = date.addingTimeInterval(environment.snapshot.exchangeInterval)
+            nextAutomaticExchange = date.addingTimeInterval(environment.snapshot.exchangeInterval)
             exchangeTask = Task { @MainActor [weak self] in
                 guard let self else { throw CancellationError() }
                 return await self.sync.exchange(request: SyncExchangeRequest(
@@ -227,7 +239,18 @@ final class AppMaintenanceCoordinator {
         }
     }
 
+    private func automaticDomainDates(statuses: [SyncDomainStatus], at date: Date) -> [GPodderSyncDomain: Date] {
+        Dictionary(uniqueKeysWithValues: statuses.compactMap { status -> (GPodderSyncDomain, Date)? in
+            guard status.errorCode != "authentication" else { return nil }
+            let cadence = status.lastSuccessfulAt?.addingTimeInterval(environment.snapshot.exchangeInterval) ?? date
+            let desired = pendingDomains.contains(status.domain) && pendingUrgent != nil
+                ? pendingUrgent! : max(cadence, nextAutomaticExchange ?? .distantPast)
+            return (status.domain, max(desired, status.retryAt ?? .distantPast))
+        })
+    }
+
     private func perform(work: GrantWork, deadline: Date) async -> Bool {
+        if let exchangeTask { _ = try? await exchangeTask.value }
         let account = try? await library.syncAccount()
         let feedDue = await feeds.nextEligibleDate().map { $0 <= now() } ?? false
         guard environment.snapshot.networkSatisfied else { return account == nil && !feedDue }
@@ -235,14 +258,31 @@ final class AppMaintenanceCoordinator {
         async let feedResult = feeds.refreshDueFeeds(reason: .scheduled, deadline: deadline)
         var remoteSucceeded = true
         if let account {
-            let request = SyncExchangeRequest(
-                generation: account.generation, kind: work == .repair ? .full : .incremental,
-                dueDomains: Set([.subscriptions, .playback]), deadline: deadline,
-                requestTimeout: work == .repair ? 60 : 10
-            )
-            let outcome = await sync.exchange(request: request)
-            remoteSucceeded = work == .repair ? outcome.didCompleteFullRepair :
-                outcome.completedDomains.count == 2
+            let statuses = (try? await library.syncDomainStatuses()) ?? []
+            let date = now()
+            let dates = automaticDomainDates(statuses: statuses, at: date)
+            let due = Set(dates.keys.filter { dates[$0]! <= date })
+            let repairDue = (account.needsFullRepair ||
+                (account.lastFullActionPull ?? .distantPast).addingTimeInterval(24 * 3600) <= date)
+                && statuses.allSatisfy { ($0.retryAt ?? .distantPast) <= date }
+                && (nextRepairAttemptAt ?? .distantPast) <= date
+            let domains: Set<GPodderSyncDomain> = work == .repair
+                ? (repairDue && dates.count == 2 ? [.subscriptions, .playback] : [])
+                : due
+            if !domains.isEmpty {
+                pendingDomains.subtract(domains)
+                if pendingDomains.isEmpty { pendingUrgent = nil }
+                nextAutomaticExchange = date.addingTimeInterval(environment.snapshot.exchangeInterval)
+                if work == .repair { nextRepairAttemptAt = date.addingTimeInterval(60) }
+                let request = SyncExchangeRequest(
+                    generation: account.generation, kind: work == .repair ? .full : .incremental,
+                    dueDomains: domains, deadline: deadline,
+                    requestTimeout: work == .repair ? 60 : 10
+                )
+                let outcome = await sync.exchange(request: request)
+                remoteSucceeded = work == .repair ? outcome.didCompleteFullRepair :
+                    outcome.completedDomains.isSuperset(of: domains)
+            }
         }
         let feedsOutcome = await feedResult
         opportunity()

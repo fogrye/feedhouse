@@ -16,11 +16,7 @@ struct SettingsView: View {
     @AppStorage(DurationDisplayStyle.storageKey)
     private var durationDisplayStyleRawValue = DurationDisplayStyle.hoursMinutesSeconds.rawValue
     @AppStorage("playback.customRate") private var customRate = 0.0
-    @State private var exportFile: ExportedSubscriptions?
-    @State private var exportError: String?
-    @State private var artworkCacheUsage: Int?
-    @State private var artworkCacheBusy = false
-    @State private var artworkCacheMessage: String?
+    @State private var viewModel = SettingsViewModel()
 
     var body: some View {
         Form {
@@ -71,7 +67,7 @@ struct SettingsView: View {
                     HStack {
                         VStack(alignment: .leading) {
                             Text("gPodder Sync Server")
-                            Text(gPodderServerStatus)
+                            Text(viewModel.gPodderServerStatus(for: gPodderSync))
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }
@@ -83,12 +79,7 @@ struct SettingsView: View {
 
             Section("Subscriptions") {
                 Button {
-                    do {
-                        let url = try SubscriptionOPML(podcasts: library.snapshot.podcasts).writeTemporaryFile()
-                        exportFile = ExportedSubscriptions(url: url)
-                    } catch {
-                        exportError = error.localizedDescription
-                    }
+                    viewModel.exportSubscriptions(from: library)
                 } label: {
                     Label("Export Subscriptions (OPML)", systemImage: "square.and.arrow.up")
                 }
@@ -107,22 +98,20 @@ struct SettingsView: View {
             Section("Artwork Cache") {
                 LabeledContent(
                     "Storage used",
-                    value: artworkCacheUsage.map {
-                        ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file)
-                    } ?? (artworkCacheMessage != nil && !artworkCacheBusy ? "Unavailable" : "Calculating…")
+                    value: viewModel.artworkCacheUsageDescription
                 )
                 .accessibilityIdentifier("settings.artworkCache.usage")
 
                 Button("Clear Artwork Cache", role: .destructive) {
-                    Task { await clearArtworkCache() }
+                    Task { await viewModel.clearArtworkCache(in: artworkStore) }
                 }
-                .disabled(artworkCacheBusy)
+                .disabled(viewModel.artworkCacheBusy)
                 .accessibilityIdentifier("settings.artworkCache.clear")
 
-                if let artworkCacheMessage {
+                if let artworkCacheMessage = viewModel.artworkCacheMessage {
                     Text(artworkCacheMessage)
                         .font(.subheadline)
-                        .foregroundStyle(artworkCacheMessage.hasPrefix("Couldn't") ? Color.red : Color.secondary)
+                        .foregroundStyle(viewModel.artworkCacheMessageIsError ? Color.red : Color.secondary)
                         .accessibilityIdentifier("settings.artworkCache.status")
                 }
 
@@ -142,79 +131,35 @@ struct SettingsView: View {
         .playbackDockScrollBehavior(onDirection: onPlaybackDockScroll)
         .accessibilityIdentifier("settings.root")
         .task {
-            await loadArtworkCacheUsage()
+            await viewModel.loadArtworkCacheUsage(from: artworkStore)
         }
-        .sheet(item: $exportFile) { file in
+        .sheet(item: $viewModel.exportFile) { file in
             SubscriptionShareSheet(url: file.url)
         }
         .alert("Couldn't Export Subscriptions", isPresented: Binding(
-            get: { exportError != nil },
-            set: { if !$0 { exportError = nil } }
+            get: { viewModel.exportError != nil },
+            set: { if !$0 { viewModel.exportError = nil } }
         )) {
-            Button("OK", role: .cancel) { exportError = nil }
+            Button("OK", role: .cancel) { viewModel.exportError = nil }
         } message: {
-            Text(exportError ?? "")
+            Text(viewModel.exportError ?? "")
         }
         .navigationTitle("Settings")
     }
 
     @Environment(GPodderSyncService.self) private var gPodderSync
 
-    private func loadArtworkCacheUsage() async {
-        artworkCacheBusy = true
-        defer { artworkCacheBusy = false }
-        do {
-            artworkCacheUsage = try await artworkStore.diskUsage()
-        } catch {
-            artworkCacheMessage = "Couldn't read artwork cache: \(error.localizedDescription)"
-        }
-    }
-
-    private func clearArtworkCache() async {
-        guard !artworkCacheBusy else { return }
-        artworkCacheBusy = true
-        artworkCacheMessage = "Clearing artwork cache…"
-        defer { artworkCacheBusy = false }
-        do {
-            try await artworkStore.clearCache()
-        } catch {
-            artworkCacheMessage = "Couldn't clear artwork cache: \(error.localizedDescription)"
-            return
-        }
-        artworkCacheUsage = nil
-        do {
-            artworkCacheUsage = try await artworkStore.diskUsage()
-            artworkCacheMessage = "Artwork cache cleared."
-        } catch {
-            artworkCacheMessage = "Artwork cache cleared, but storage usage couldn't be read: \(error.localizedDescription)"
-        }
-    }
 
     private var rate: Binding<Double> {
         Binding(
             get: { player.playback.rate },
             set: { value in
-                let preset = PlaybackSpeedRates.options(custom: customRate)
-                    .first { $0.displayed == value }?.preset ?? value
+                viewModel.setRate(value, customRate: customRate, player: player)
                 customRate = 0
-                player.setRate(preset)
             }
         )
     }
 
-    private var gPodderServerStatus: String {
-        if gPodderSync.isConnecting {
-            return "Connecting…"
-        }
-        guard gPodderSync.isConfigured else { return "Not configured" }
-        if gPodderSync.isSyncingSubscriptions || gPodderSync.isSyncingPlayback {
-            return "Syncing…"
-        }
-        if gPodderSync.errorMessage != nil {
-            return "Configured · Sync unavailable"
-        }
-        return gPodderSync.configuration?.serverURL.host ?? "Configured"
-    }
 
     private func rateLabel(_ value: Double) -> String {
         PlaybackSpeedRates.text(value)
@@ -225,10 +170,6 @@ struct SettingsView: View {
     }
 }
 
-private struct ExportedSubscriptions: Identifiable {
-    let url: URL
-    var id: URL { url }
-}
 
 private struct SubscriptionShareSheet: UIViewControllerRepresentable {
     let url: URL

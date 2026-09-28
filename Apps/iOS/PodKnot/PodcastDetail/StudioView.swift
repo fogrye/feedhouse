@@ -1,4 +1,3 @@
-import Observation
 import PodKnotCore
 import SwiftUI
 import UIKit
@@ -8,93 +7,14 @@ struct StudioRoute: Hashable, Identifiable {
     var id: String { name }
 }
 
-@MainActor
-@Observable
-final class StudioDirectory {
-    private let client: PodcastDirectoryClient
-    private var matchesByAuthor: [String: [DirectoryPodcast]] = [:]
-    private var loadingAuthors: Set<String> = []
-
-    init() {
-#if DEBUG
-        if let scenario = UITestFixtureCatalog.currentScenario {
-            client = UITestFixtureCatalog.directoryClient(for: scenario)
-        } else {
-            client = PodcastDirectoryClient()
-        }
-#else
-        client = PodcastDirectoryClient()
-#endif
-    }
-
-    func podcasts(for author: String, library: [StoredPodcast]) -> [DirectoryPodcast] {
-        let key = author.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !key.isEmpty else { return [] }
-        var found: [DirectoryPodcast] = []
-        var indicesByURL: [URL: Int] = [:]
-        for podcast in matchesByAuthor[key] ?? [] {
-            if let index = indicesByURL[podcast.feedURL] {
-                if (podcast.latestReleaseDate ?? .distantPast) >
-                    (found[index].latestReleaseDate ?? .distantPast) {
-                    found[index] = podcast
-                }
-            } else {
-                indicesByURL[podcast.feedURL] = found.count
-                found.append(podcast)
-            }
-        }
-        for podcast in library where
-            podcast.author?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == key {
-            if indicesByURL[podcast.effectiveURL] == nil {
-                indicesByURL[podcast.effectiveURL] = found.count
-                found.append(DirectoryPodcast(
-                    title: podcast.title,
-                    author: podcast.author,
-                    artworkURL: podcast.artworkURL,
-                    feedURL: podcast.effectiveURL
-                ))
-            }
-        }
-        return found
-    }
-
-    func load(author: String) {
-        let name = author.trimmingCharacters(in: .whitespacesAndNewlines)
-        let key = name.lowercased()
-        guard !key.isEmpty, matchesByAuthor[key] == nil, loadingAuthors.insert(key).inserted else { return }
-        let client = client
-        Task { [weak self] in
-            defer { self?.loadingAuthors.remove(key) }
-            do {
-                let outcome = try await client.search(
-                    query: name,
-                    country: Locale.current.region?.identifier ?? "US",
-                    limit: 200
-                )
-                guard let self else { return }
-                switch outcome {
-                case .success(let podcasts):
-                    self.matchesByAuthor[key] = podcasts.filter {
-                        $0.author?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == key
-                    }
-                case .noResults:
-                    self.matchesByAuthor[key] = []
-                case .failure:
-                    break
-                }
-            } catch {
-                // A failed directory lookup cannot establish additional podcasts.
-            }
-        }
-    }
-}
-
 struct StudioView: View {
     let name: String
     let onPlaybackDockScroll: @MainActor @Sendable (PlaybackDockScrollDirection) -> Void
 
     @Environment(LibraryStore.self) private var libraryStore
     @Environment(StudioDirectory.self) private var studioDirectory
+    @Environment(DiscoveryClients.self) private var discoveryClients
+    @State private var viewModel = StudioViewModel()
     @State private var titleMinY = CGFloat.infinity
     @State private var toolbarBottomY: CGFloat = 0
 
@@ -109,19 +29,7 @@ struct StudioView: View {
     private let columns = [GridItem(.flexible(), spacing: 16), GridItem(.flexible(), spacing: 16)]
 
     var body: some View {
-        let latestByURL = libraryStore.snapshot.podcasts.reduce(into: [URL: Date]()) { dates, podcast in
-            guard let latestID = libraryStore.libraryList.latestEpisodeByFeed[podcast.feedID],
-                  let date = libraryStore.episode(id: latestID)?.publicationDate
-            else { return }
-            dates[podcast.effectiveURL] = date
-        }
-        let podcasts = studioDirectory.podcasts(for: name, library: libraryStore.snapshot.podcasts).sorted {
-            let firstDate = max($0.latestReleaseDate ?? .distantPast, latestByURL[$0.feedURL] ?? .distantPast)
-            let secondDate = max($1.latestReleaseDate ?? .distantPast, latestByURL[$1.feedURL] ?? .distantPast)
-            return firstDate == secondDate
-                ? $0.title.localizedStandardCompare($1.title) == .orderedAscending
-                : firstDate > secondDate
-        }
+        let podcasts = viewModel.podcasts(for: name, directory: studioDirectory, library: libraryStore)
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 Text(name)
@@ -148,6 +56,7 @@ struct StudioView: View {
                             } else {
                                 StudioPodcastPreviewView(
                                     feedURL: podcast.feedURL,
+                                    client: discoveryClients.rss,
                                     onPlaybackDockScroll: onPlaybackDockScroll
                                 )
                             }
@@ -211,36 +120,26 @@ private struct StudioPodcastPreviewView: View {
     let onPlaybackDockScroll: @MainActor @Sendable (PlaybackDockScrollDirection) -> Void
 
     @Environment(LibraryStore.self) private var libraryStore
-    @State private var outcome: FeedPreviewOutcome?
-    @State private var destination: FeedRoute?
-    private struct FeedRoute: Hashable, Identifiable {
-        let id: FeedID
-    }
+    @State private var viewModel: StudioPodcastPreviewViewModel
 
-    private let client: RSSClient
-
-    init(feedURL: URL, onPlaybackDockScroll: @escaping @MainActor @Sendable (PlaybackDockScrollDirection) -> Void) {
+    init(
+        feedURL: URL,
+        client: RSSClient,
+        onPlaybackDockScroll: @escaping @MainActor @Sendable (PlaybackDockScrollDirection) -> Void
+    ) {
+        _viewModel = State(initialValue: StudioPodcastPreviewViewModel(client: client))
         self.feedURL = feedURL
         self.onPlaybackDockScroll = onPlaybackDockScroll
-#if DEBUG
-        if let scenario = UITestFixtureCatalog.currentScenario {
-            client = UITestFixtureCatalog.rssClient(for: scenario)
-        } else {
-            client = RSSClient()
-        }
-#else
-        client = RSSClient()
-#endif
     }
 
     var body: some View {
         Group {
-            if let preview = outcome {
+            if let preview = viewModel.outcome {
                 switch preview {
                 case .success(let podcast):
                     PodcastDetailView(
                         podcast: podcast,
-                        onFollow: { feedID in destination = FeedRoute(id: feedID) },
+                        onFollow: { feedID in viewModel.followed(feedID) },
                         onPlaybackDockScroll: onPlaybackDockScroll
                     )
                 case .failure:
@@ -250,8 +149,7 @@ private struct StudioPodcastPreviewView: View {
                         Text("Try again to preview this podcast.")
                     } actions: {
                         Button("Try Again") {
-                            outcome = nil
-                            Task { await load() }
+                            viewModel.retry(feedURL: feedURL, library: libraryStore)
                         }
                     }
                 }
@@ -260,29 +158,11 @@ private struct StudioPodcastPreviewView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .navigationDestination(item: $destination) { route in
+        .navigationDestination(item: $viewModel.destination) { route in
             PodcastDetailView(feedID: route.id, onPlaybackDockScroll: onPlaybackDockScroll)
         }
         .task(id: feedURL) {
-            await load()
-        }
-    }
-
-    private func load() async {
-        do {
-            let result = try await client.preview(url: feedURL)
-            guard !Task.isCancelled else { return }
-            if case .success(let podcast) = result,
-               let followed = libraryStore.podcast(url: podcast.requestedURL)
-                    ?? libraryStore.podcast(url: podcast.effectiveURL) {
-                destination = FeedRoute(id: followed.feedID)
-            } else {
-                outcome = result
-            }
-        } catch is CancellationError {
-            return
-        } catch {
-            outcome = .failure(.transport(.unknown))
+            await viewModel.load(feedURL: feedURL, library: libraryStore)
         }
     }
 }

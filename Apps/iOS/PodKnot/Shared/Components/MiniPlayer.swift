@@ -37,6 +37,7 @@ struct MiniPlayer: View {
     let onOpen: (PlayerRenderSnapshot) -> Void
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(PlayerMorphCoordinator.self) private var morph
 
     init(
         player: PlayerProxy,
@@ -58,7 +59,7 @@ struct MiniPlayer: View {
             MiniPlayerChrome(
                 model: model,
                 showsArtwork: true,
-                marqueeActive: !PlayerMorphCoordinator.shared.miniRenderEndpointHidden,
+                marqueeActive: !morph.miniRenderEndpointHidden,
                 marqueeProgressIdentity: "\(prepared.identity.episodeID.feedID.rawValue)|"
                     + "\(prepared.identity.episodeID.guid)|"
                     + "\(prepared.identity.itemGeneration)",
@@ -104,9 +105,9 @@ struct MiniPlayer: View {
             }
             // Keep the native accessory in layout while UIKit owns its frozen
             // proxy; this prevents the tab bar from relaying out mid-morph.
-            .opacity(PlayerMorphCoordinator.shared.miniRenderEndpointHidden ? 0 : 1)
-            .animation(nil, value: PlayerMorphCoordinator.shared.miniRenderEndpointHidden)
-            .allowsHitTesting(!PlayerMorphCoordinator.shared.miniRenderEndpointHidden)
+            .opacity(morph.miniRenderEndpointHidden ? 0 : 1)
+            .animation(nil, value: morph.miniRenderEndpointHidden)
+            .allowsHitTesting(!morph.miniRenderEndpointHidden)
         }
     }
 
@@ -147,10 +148,10 @@ struct MiniPlayer: View {
 
     private func open(_ prepared: PreparedSnapshot, model: MiniPlayerChromeModel) {
         let snapshot = PlayerRenderSnapshot(prepared: prepared, playback: player.playback)
-        PlayerMorphCoordinator.shared.activateMiniPlacement(placement)
-        PlayerMorphCoordinator.shared.cacheMiniChrome(model)
+        morph.activateMiniPlacement(placement)
+        morph.cacheMiniChrome(model)
         if let artwork = snapshot.artwork {
-            PlayerMorphCoordinator.shared.cacheArtwork(artwork, key: model.artworkKey)
+            morph.cacheArtwork(artwork, key: model.artworkKey)
         }
         onOpen(snapshot)
     }

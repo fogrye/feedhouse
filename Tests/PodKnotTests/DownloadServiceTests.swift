@@ -21,14 +21,15 @@ final class DownloadServiceTests: XCTestCase {
     func testDelegateProgressFinishMovesFileThenPersistsRelativeLocalPath() async throws {
         let fixture = try await makeFixture()
         let service = try makeService(library: fixture.store)
+        let task = makeRestoredTask(for: fixture.episode, service: service)
         let staged = downloadsDirectory.appendingPathComponent("staging/finished.part")
         let audio = Data("offline audio".utf8)
         try audio.write(to: staged)
 
-        service.receiveProgress(episodeID: fixture.episode.id, bytesWritten: 4, bytesExpected: 12)
+        service.receiveProgress(episodeID: fixture.episode.id, task: task, bytesWritten: 4, bytesExpected: 12)
         XCTAssertEqual(service.items[fixture.episode.id]?.state, .downloading(progress: 1.0 / 3.0))
 
-        await service.receiveFinished(episodeID: fixture.episode.id, stagedURL: staged, bytesExpected: 12)
+        await service.receiveFinished(episodeID: fixture.episode.id, task: task, stagedURL: staged, bytesExpected: 12)
 
         let metadata = try XCTUnwrap(fixture.store.snapshot.downloads[fixture.episode.id])
         let localURL = try XCTUnwrap(service.localURL(for: fixture.episode.id))
@@ -51,6 +52,7 @@ final class DownloadServiceTests: XCTestCase {
         try audio.write(to: temporaryURL)
         let task = session.downloadTask(with: fixture.episode.enclosureURL)
         task.taskDescription = DownloadService.taskDescription(for: fixture.episode.id)
+        service.restore(tasks: [task])
 
         service.delegate.urlSession(session, downloadTask: task, didFinishDownloadingTo: temporaryURL)
 
@@ -73,6 +75,7 @@ final class DownloadServiceTests: XCTestCase {
         try audio.write(to: temporaryURL)
         let task = session.downloadTask(with: fixture.episode.enclosureURL)
         task.taskDescription = DownloadService.taskDescription(for: fixture.episode.id)
+        service.restore(tasks: [task])
         let completion = expectation(description: "background completion")
         var completionCount = 0
 
@@ -99,6 +102,7 @@ final class DownloadServiceTests: XCTestCase {
         try audio.write(to: temporaryURL)
         let task = session.downloadTask(with: fixture.episode.enclosureURL)
         task.taskDescription = DownloadService.taskDescription(for: fixture.episode.id)
+        service.restore(tasks: [task])
         let completion = expectation(description: "background completion")
         var completionCount = 0
 
@@ -126,11 +130,12 @@ final class DownloadServiceTests: XCTestCase {
         try Data("old".utf8).write(to: oldURL)
         try await fixture.store.recordDownload(episodeID: fixture.episode.id, relativePath: "files/old.mp3", byteCount: 3)
         let service = try makeService(library: fixture.store)
+        let task = makeRestoredTask(for: fixture.episode, service: service)
         let staged = downloadsDirectory.appendingPathComponent("staging/new.part")
         try Data("new".utf8).write(to: staged)
         saveControl.setFailing(true)
 
-        await service.receiveFinished(episodeID: fixture.episode.id, stagedURL: staged, bytesExpected: 3)
+        await service.receiveFinished(episodeID: fixture.episode.id, task: task, stagedURL: staged, bytesExpected: 3)
 
         let reloadedStore = try await LibraryStore.open(storeURL: storeURL)
         XCTAssertEqual(
@@ -216,8 +221,9 @@ final class DownloadServiceTests: XCTestCase {
     func testTransportCancelAndStorageFullUseDistinctStates() async throws {
         let fixture = try await makeFixture()
         let service = try makeService(library: fixture.store)
+        let task = makeRestoredTask(for: fixture.episode, service: service)
 
-        service.receiveCompletion(episodeID: fixture.episode.id, errorDescription: "offline", cancelled: false)
+        service.receiveCompletion(episodeID: fixture.episode.id, task: task, errorDescription: "offline", cancelled: false)
         XCTAssertEqual(service.items[fixture.episode.id]?.state, .failed(.transport(message: "offline")))
         service.cancel(fixture.episode.id)
         XCTAssertEqual(service.items[fixture.episode.id]?.state, .cancelled)
@@ -253,6 +259,63 @@ final class DownloadServiceTests: XCTestCase {
     }
 
     @MainActor
+    func testStartKeepsRestoredActiveTransferIdentity() async throws {
+        let fixture = try await makeFixture()
+        let service = try makeService(library: fixture.store)
+        let task = makeRestoredTask(for: fixture.episode, service: service)
+
+        service.start(fixture.episode)
+        service.receiveProgress(episodeID: fixture.episode.id, task: task, bytesWritten: 5, bytesExpected: 10)
+
+        XCTAssertEqual(service.items[fixture.episode.id]?.state, .downloading(progress: 0.5))
+    }
+
+    @MainActor
+    func testCancelledTransferCannotFinishOrFailRetriedTransfer() async throws {
+        let fixture = try await makeFixture()
+        let service = try makeService(library: fixture.store)
+        let oldTask = makeRestoredTask(for: fixture.episode, service: service)
+        service.cancel(fixture.episode.id)
+        service.retry(fixture.episode.id)
+        service.start(fixture.episode)
+        let staged = downloadsDirectory.appendingPathComponent("staging/obsolete.part")
+        try Data("obsolete".utf8).write(to: staged)
+
+        service.receiveProgress(episodeID: fixture.episode.id, task: oldTask, bytesWritten: 100, bytesExpected: 100)
+        service.receiveCompletion(episodeID: fixture.episode.id, task: oldTask, errorDescription: "cancelled", cancelled: true)
+        await service.receiveFinished(episodeID: fixture.episode.id, task: oldTask, stagedURL: staged, bytesExpected: 8)
+
+        XCTAssertEqual(service.items[fixture.episode.id]?.state, .downloading(progress: 0))
+        XCTAssertNil(fixture.store.snapshot.downloads[fixture.episode.id])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staged.path))
+    }
+
+    @MainActor
+    func testHTTPErrorBodyFromURLSessionIsNotCommitted() async throws {
+        let fixture = try await makeFixture()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [DownloadErrorURLProtocol.self]
+        let service = try DownloadService(
+            library: fixture.store, directory: downloadsDirectory,
+            sessionConfiguration: configuration, freeBytes: { 1_000_000 }
+        )
+        service.start(fixture.episode)
+
+        let deadline = Date().addingTimeInterval(3)
+        while service.items[fixture.episode.id]?.state != .failed(.httpStatus(code: 503)),
+              Date() < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(service.items[fixture.episode.id]?.state, .failed(.httpStatus(code: 503)))
+        XCTAssertNil(fixture.store.snapshot.downloads[fixture.episode.id])
+        XCTAssertNil(service.localURL(for: fixture.episode.id))
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(
+            at: downloadsDirectory.appendingPathComponent("files"), includingPropertiesForKeys: nil
+        ).isEmpty)
+    }
+
+
+    @MainActor
     private func makeFixture(
         secondEpisode: Bool = false,
         saveHook: (@Sendable () throws -> Void)? = nil
@@ -278,6 +341,14 @@ final class DownloadServiceTests: XCTestCase {
     }
 
     @MainActor
+    private func makeRestoredTask(for episode: StoredEpisode, service: DownloadService) -> URLSessionDownloadTask {
+        let task = URLSession(configuration: .ephemeral).downloadTask(with: episode.enclosureURL)
+        task.taskDescription = DownloadService.taskDescription(for: episode.id)
+        service.restore(tasks: [task])
+        return task
+    }
+
+    @MainActor
     private func makeService(library: LibraryStore) throws -> DownloadService {
         try DownloadService(
             library: library,
@@ -294,6 +365,21 @@ final class DownloadServiceTests: XCTestCase {
     private var downloadsDirectory: URL {
         directory.appendingPathComponent("downloads", isDirectory: true)
     }
+}
+
+private final class DownloadErrorURLProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let response = HTTPURLResponse(url: request.url!, statusCode: 503,
+                                       httpVersion: "HTTP/1.1", headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data("Service unavailable".utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }
 
 private final class SaveHookControl: @unchecked Sendable {

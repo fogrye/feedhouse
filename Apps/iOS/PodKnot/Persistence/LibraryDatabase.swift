@@ -23,6 +23,11 @@ actor LibraryDatabase {
     private var publishedLibraryList: LibraryListProjection?
     private var syncRequests: [LibrarySyncRequest] = []
     private var listeningChanges: [EpisodeListeningChange] = []
+    // Each submitted operation owns one commit; repository methods only request publication.
+    private var pendingSave = false
+    private var pendingSnapshot = false
+    private var pendingLibraryList = false
+    private var pendingUpdatedSnapshot: LibrarySnapshot?
 
     func open(
         storeURL: URL? = nil,
@@ -174,7 +179,7 @@ actor LibraryDatabase {
             throw error
         }
         let initialSnapshot = try Self.makeSnapshot(context)
-        let initialList = Self.makeLibraryList(initialSnapshot)
+        let initialList = LibraryListProjection.make(initialSnapshot)
         self.container = container
         openedContext = context
         self.saveHook = saveHook
@@ -200,6 +205,26 @@ actor LibraryDatabase {
         listeningChanges.removeAll(keepingCapacity: true)
         do {
             let value = try operation(self)
+            if pendingSave {
+                let preparedSnapshot = try pendingSnapshot
+                    ? pendingUpdatedSnapshot ?? Self.makeSnapshot(context) : nil
+                let preparedList = pendingLibraryList
+                    ? preparedSnapshot.map(LibraryListProjection.make) : nil
+                do {
+                    try saveHook?()
+                    try context.save()
+                } catch {
+                    throw LibraryStoreError.saveFailed
+                }
+                if let preparedSnapshot {
+                    snapshot = preparedSnapshot
+                    publishedSnapshot = preparedSnapshot
+                }
+                if let preparedList, preparedList != libraryList {
+                    libraryList = preparedList
+                    publishedLibraryList = preparedList
+                }
+            }
             let result = LibraryDatabaseResult(
                 value: value,
                 snapshot: publishedSnapshot,
@@ -208,6 +233,10 @@ actor LibraryDatabase {
                 listeningChanges: listeningChanges
             )
             publishedSnapshot = nil
+            pendingSave = false
+            pendingSnapshot = false
+            pendingLibraryList = false
+            pendingUpdatedSnapshot = nil
             publishedLibraryList = nil
             syncRequests.removeAll(keepingCapacity: true)
             listeningChanges.removeAll(keepingCapacity: true)
@@ -215,6 +244,10 @@ actor LibraryDatabase {
         } catch {
             context.rollback()
             publishedSnapshot = nil
+            pendingSave = false
+            pendingSnapshot = false
+            pendingLibraryList = false
+            pendingUpdatedSnapshot = nil
             publishedLibraryList = nil
             syncRequests.removeAll(keepingCapacity: true)
             listeningChanges.removeAll(keepingCapacity: true)
@@ -786,7 +819,10 @@ actor LibraryDatabase {
         if valid && [.pause, .background, .switchEpisode, .ended].contains(checkpoint.reason),
            let account = try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first,
            let generation = UUID(uuidString: account.generation) {
-            _ = try applyRemoteActions([], generation: generation, serverTime: nil, activeEpisodeID: nil)
+            _ = try applyRemoteActions(
+                [], generation: generation, serverTime: nil, activeEpisodeID: nil,
+                releasingPlaybackBoundaryFor: checkpoint.token.episodeID
+            )
         }
         try saveAndPublish(publishLibraryList: valid)
     }
@@ -860,7 +896,9 @@ actor LibraryDatabase {
         record.downloadByteCount = metadata?.byteCount
         var downloads = snapshot.downloads
         downloads[episodeID] = metadata
-        try saveAndPublish(updatedSnapshot: snapshotReplacingEpisode(record, downloads: downloads))
+        try saveAndPublish(updatedSnapshot: snapshot.replacingEpisode(
+            Self.storedEpisodes(from: [record])[0], downloads: downloads
+        ))
     }
 
     func setPlayed(_ episodeID: EpisodeID, isPlayed: Bool) throws {
@@ -1181,53 +1219,15 @@ actor LibraryDatabase {
         return value >= TimeInterval(Int.max) ? Int.max : Int(value)
     }
 
-    private func snapshotReplacingEpisode(
-        _ record: StoredEpisodeRecord,
-        downloads: [EpisodeID: DownloadMetadata]? = nil
-    ) -> LibrarySnapshot? {
-        var episodes = snapshot.episodes
-        guard let index = episodes.firstIndex(where: { $0.id == Self.episodeID(record) }) else {
-            return nil
-        }
-        episodes[index] = Self.storedEpisodes(from: [record])[0]
-        return LibrarySnapshot(
-            podcasts: snapshot.podcasts,
-            episodes: episodes,
-            current: snapshot.current,
-            position: snapshot.position,
-            queue: snapshot.queue,
-            downloads: downloads ?? snapshot.downloads,
-            rate: snapshot.rate,
-            sleepDeadline: snapshot.sleepDeadline,
-            sleepEndEpisode: snapshot.sleepEndEpisode,
-            sessionRevision: snapshot.sessionRevision,
-            didReachEnd: snapshot.didReachEnd
-        )
-    }
     private func saveAndPublish(
         publishSnapshot: Bool = true,
         updatedSnapshot: LibrarySnapshot? = nil,
         publishLibraryList: Bool = false
     ) throws {
-        let preparedSnapshot: LibrarySnapshot?
-        let preparedList: LibraryListProjection?
-        do {
-            preparedSnapshot = publishSnapshot ? try updatedSnapshot ?? Self.makeSnapshot(context) : nil
-            preparedList = publishLibraryList ? preparedSnapshot.map(Self.makeLibraryList) : nil
-            try saveHook?()
-            try context.save()
-        } catch {
-            context.rollback()
-            throw LibraryStoreError.saveFailed
-        }
-        if let preparedSnapshot {
-            snapshot = preparedSnapshot
-            publishedSnapshot = preparedSnapshot
-        }
-        if let preparedList, preparedList != libraryList {
-            libraryList = preparedList
-            publishedLibraryList = preparedList
-        }
+        pendingUpdatedSnapshot = pendingSave ? nil : updatedSnapshot
+        pendingSave = true
+        pendingSnapshot = pendingSnapshot || publishSnapshot || publishLibraryList
+        pendingLibraryList = pendingLibraryList || publishLibraryList
     }
 
     private static func episodeIDString(_ episodeID: EpisodeID) -> String {
@@ -1262,38 +1262,6 @@ actor LibraryDatabase {
         )
     }
 
-    private static func makeLibraryList(_ snapshot: LibrarySnapshot) -> LibraryListProjection {
-        let followedFeeds = Set(snapshot.podcasts.map(\.feedID))
-        let episodes = RecentEpisodeRules.newestFirst(snapshot.episodes)
-        var latest: [FeedID: (date: Date, id: EpisodeID)] = [:]
-        var recentUnplayedCountByFeed: [FeedID: Int] = [:]
-        var reachedPlayedEpisode: Set<FeedID> = []
-        for (_, episode) in episodes where followedFeeds.contains(episode.id.feedID) {
-            let feedID = episode.id.feedID
-            if latest[feedID] == nil {
-                latest[feedID] = (episode.publicationDate ?? .distantPast, episode.id)
-            }
-            guard !reachedPlayedEpisode.contains(feedID) else { continue }
-            if RecentEpisodeRules.isListened(episode) {
-                reachedPlayedEpisode.insert(feedID)
-            } else {
-                recentUnplayedCountByFeed[feedID, default: 0] += 1
-            }
-        }
-        for feedID in recentUnplayedCountByFeed.keys where !reachedPlayedEpisode.contains(feedID) {
-            recentUnplayedCountByFeed.removeValue(forKey: feedID)
-        }
-        let podcasts = snapshot.podcasts.enumerated().sorted { lhs, rhs in
-            let leftDate = latest[lhs.element.feedID]?.date ?? .distantPast
-            let rightDate = latest[rhs.element.feedID]?.date ?? .distantPast
-            return leftDate == rightDate ? lhs.offset < rhs.offset : leftDate > rightDate
-        }.map(\.element)
-        return LibraryListProjection(
-            podcasts: podcasts,
-            latestEpisodeByFeed: latest.mapValues { $0.id },
-            recentUnplayedCountByFeed: recentUnplayedCountByFeed
-        )
-    }
 
     private static func makeSnapshot(_ context: ModelContext) throws -> LibrarySnapshot {
         let podcastRecords = try context.fetch(FetchDescriptor<StoredPodcastRecord>()).filter(\.isSubscribed)
@@ -1311,7 +1279,7 @@ actor LibraryDatabase {
             .compactMap { record in record.queuePosition.map { ($0, record.stableID) } }
             .sorted { $0.0 < $1.0 }
             .compactMap { episodeIDs[$0.1] }
-        let downloads = downloadMetadata(from: episodes)
+        let downloads = LibrarySnapshot.downloadMetadata(from: episodes)
 
         return LibrarySnapshot(
             podcasts: podcasts,
@@ -1328,13 +1296,6 @@ actor LibraryDatabase {
         )
     }
 
-    private static func downloadMetadata(
-        from episodes: [StoredEpisode]
-    ) -> [EpisodeID: DownloadMetadata] {
-        Dictionary(uniqueKeysWithValues: episodes.compactMap { episode in
-            episode.download.map { (episode.id, $0) }
-        })
-    }
 
     private static func storedEpisodes(from records: [StoredEpisodeRecord]) -> [StoredEpisode] {
         return records
@@ -1655,6 +1616,7 @@ actor LibraryDatabase {
         guard captured.count == claimed.count && claimed.allSatisfy({ row in
             captured.contains { $0.id == row.markerIdentifier && $0.revision == row.localRevision }
         }) else { throw LibraryStoreError.saveFailed }
+        var changedURL = false
         for row in claimed {
             guard let data = row.payloadData else { throw LibraryStoreError.saveFailed }
             let event = try JSONDecoder().decode(SyncOutboxEvent.self, from: data)
@@ -1690,10 +1652,12 @@ actor LibraryDatabase {
                     if let podcast = try context.fetch(FetchDescriptor<StoredPodcastRecord>())
                         .first(where: { $0.feedID == row.entityID }) {
                         podcast.effectiveURL = normalized.absoluteString
+                        changedURL = true
                     }
                 } else if let episode = try context.fetch(FetchDescriptor<StoredEpisodeRecord>())
                     .first(where: { $0.stableID == row.entityID }) {
                     episode.enclosureURL = normalized.absoluteString
+                    changedURL = true
                 }
             }
             if row.blockedReason == "durationUnavailable" {
@@ -1707,28 +1671,20 @@ actor LibraryDatabase {
             }
         }
         context.delete(batch)
-        try saveAndPublish(publishSnapshot: false)
+        try saveAndPublish(publishSnapshot: changedURL, publishLibraryList: changedURL)
     }
     private func applyRemoteActions(
         _ actions: [GPodderEpisodeAction], generation: UUID,
-        serverTime: Date?, activeEpisodeID: EpisodeID?
+        serverTime: Date?, activeEpisodeID: EpisodeID?,
+        releasingPlaybackBoundaryFor boundaryEpisodeID: EpisodeID? = nil
     ) throws -> Bool {
         let lookup = try remoteEpisodeActionLookup()
         let inbox = try context.fetch(FetchDescriptor<SchemaV6.StoredRemoteActionRecord>())
+        var seen = Set(inbox.map { $0[keyPath: \.key] })
         var changed = false
         for action in actions where action.action == "new" || action.action == "play" {
-            let identity = [
-                action.podcast, action.episode, action.guid ?? "<absent>",
-                action.device ?? "<absent>", action.action,
-                action.timestamp.map(String.init) ?? "<absent>",
-                action.position.map(String.init) ?? "<absent>",
-                action.started.map(String.init) ?? "<absent>",
-                action.total.map(String.init) ?? "<absent>"
-            ].joined(separator: "\u{1F}")
-            let fingerprint = SHA256.hash(data: Data(identity.utf8))
-                .map { String(format: "%02x", $0) }.joined()
-            let identifier = generation.uuidString + "|" + fingerprint
-            if inbox.contains(where: { $0[keyPath: \.key] == identifier }) { continue }
+            let identifier = generation.uuidString + "|" + GPodderReconciler.fingerprint(for: action)
+            guard seen.insert(identifier).inserted else { continue }
             let row = SchemaV6.StoredRemoteActionRecord()
             row[keyPath: \.key] = identifier
             row.generation = generation.uuidString
@@ -1744,25 +1700,31 @@ actor LibraryDatabase {
         }
         let rows = try context.fetch(FetchDescriptor<SchemaV6.StoredRemoteActionRecord>())
             .filter { $0.generation == generation.uuidString }
-            .sorted { ($0.eventTime ?? .distantPast, $0[keyPath: \.key])
-                < ($1.eventTime ?? .distantPast, $1[keyPath: \.key]) }
+            .map { row -> (row: SchemaV6.StoredRemoteActionRecord, action: GPodderEpisodeAction,
+                           event: ListeningEvent) in
+                let action = try JSONDecoder().decode(GPodderEpisodeAction.self, from: row.encodedAction)
+                guard let event = GPodderReconciler.listeningEvent(
+                    for: action, responseServerTime: row.responseServerTime
+                ) else { throw LibraryStoreError.saveFailed }
+                return (row, action, event)
+            }
+            .sorted { ListeningRules.remoteEventPrecedes($0.event, $1.event) }
         var headRows = try context.fetch(FetchDescriptor<SchemaV6.StoredRemoteActionHeadRecord>())
-        for row in rows {
-            let action = try JSONDecoder().decode(GPodderEpisodeAction.self, from: row.encodedAction)
+        var deferredEpisodes = Set<EpisodeID>()
+        for (row, action, event) in rows {
             guard let url = URL(string: row.podcastURL),
                   let podcast = try podcastRecord(matching: url),
                   let episode = remoteEpisodeRecord(for: action, podcast: podcast, lookup: lookup)
             else { continue }
             let episodeID = Self.episodeID(episode)
-            let event = ListeningEvent(
-                fingerprint: String(row[keyPath: \.key].split(separator: "|").last ?? ""),
-                timestamp: row.eventTime, responseServerTime: row.responseServerTime,
-                device: action.device,
-                action: action.action == "new" ? .new : .play,
-                position: action.position.map(TimeInterval.init),
-                started: action.started.map(TimeInterval.init),
-                total: action.total.map(TimeInterval.init)
-            )
+            if row.waitingReason == "activePlaybackBoundary" && boundaryEpisodeID != episodeID {
+                deferredEpisodes.insert(episodeID)
+                continue
+            }
+            if deferredEpisodes.contains(episodeID) {
+                row.waitingReason = "activePlaybackBoundary"
+                continue
+            }
             let headID = generation.uuidString + "|" + episode.stableID
             let headRow = headRows.first { $0[keyPath: \.key] == headID }
             let head = headRow.map { row in
@@ -1776,6 +1738,7 @@ actor LibraryDatabase {
             let reduced = ListeningRules.remote(old, event: event, head: head)
             if reduced.didStartPass && activeEpisodeID == episodeID {
                 row.waitingReason = "activePlaybackBoundary"
+                deferredEpisodes.insert(episodeID)
                 continue
             }
             if reduced.didApply {
@@ -1845,10 +1808,12 @@ actor LibraryDatabase {
             .min()
     }
 
-    func beginFeedAttempt(feedID: FeedID, at date: Date) throws -> Bool {
+    func beginFeedAttempt(feedID: FeedID, at date: Date, force: Bool) throws -> Bool {
         guard let record = try context.fetch(FetchDescriptor<StoredPodcastRecord>())
             .first(where: { $0.feedID == feedID.rawValue }),
-              record.isSubscribed && (record.retryAfter == nil || record.retryAfter! <= date)
+              record.isSubscribed,
+              record.retryAfter == nil || record.retryAfter! <= date,
+              force || record.nextFeedAttemptAt == nil || record.nextFeedAttemptAt! <= date
         else { return false }
         record.lastFeedAttemptAt = date
         try saveAndPublish(publishSnapshot: false)

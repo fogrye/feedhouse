@@ -67,7 +67,8 @@ enum UITestFixtureCatalog {
     @MainActor
     static func makeGPodderSyncService(
         for scenario: Scenario,
-        libraryStore: LibraryStore
+        libraryStore: LibraryStore,
+        playbackController: PlaybackController
     ) throws -> GPodderSyncService {
         let defaultsSuiteName = "xyz.kuvshynov.PodKnot.UITests.\(scenario.rawValue).gpodder"
         let secretSuiteName = "\(defaultsSuiteName).secrets"
@@ -97,10 +98,14 @@ enum UITestFixtureCatalog {
             directory: directory
         )
         if requestServerURL != nil {
-            return GPodderSyncService(libraryStore: libraryStore, stateStore: stateStore)
+            return GPodderSyncService(
+                libraryStore: libraryStore, playbackController: playbackController, stateStore: stateStore
+            )
         }
         guard usesConnectedGPodderFixture else {
-            return GPodderSyncService(libraryStore: libraryStore, stateStore: stateStore)
+            return GPodderSyncService(
+                libraryStore: libraryStore, playbackController: playbackController, stateStore: stateStore
+            )
         }
         return GPodderSyncService(
             fixtureConfiguration: GPodderConfiguration(
@@ -110,6 +115,7 @@ enum UITestFixtureCatalog {
             ),
             lastSuccessfulSync: Date(timeIntervalSince1970: 1_789_992_000),
             libraryStore: libraryStore,
+            playbackController: playbackController,
             stateStore: stateStore
         )
     }

@@ -7,11 +7,10 @@ struct NowPlayingView: View {
     let onOpenEpisode: (EpisodeID, Bool) -> Void
     let onOpenPodcast: (FeedID) -> Void
     @Environment(LibraryStore.self) private var libraryStore
+    @Environment(PlayerMorphCoordinator.self) private var morph
+    @Environment(EpisodeActions.self) private var episodeActions
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @State private var presentingQueue = false
-    @State private var presentingChapters = false
-    @State private var markingPlayedFailed = false
-    @State private var pendingPlayedMutations: Set<EpisodeID> = []
+    @State private var viewModel = NowPlayingViewModel()
     @AppStorage("playback.customRate") private var customRate = 0.0
     @AppStorage(DurationDisplayStyle.storageKey)
     private var durationDisplayStyleRawValue = DurationDisplayStyle.hoursMinutesSeconds.rawValue
@@ -38,10 +37,10 @@ struct NowPlayingView: View {
         }
         .ignoresSafeArea()
         .onChange(of: player.prepared?.identity) { _, _ in
-            presentingChapters = false
+            viewModel.presentingChapters = false
         }
         .interactiveDismissDisabled()
-        .alert("Couldn’t Update Episode Status", isPresented: $markingPlayedFailed) {
+        .alert("Couldn’t Update Episode Status", isPresented: $viewModel.markingPlayedFailed) {
             Button("OK", role: .cancel) {}
         } message: {
             Text("Try again.")
@@ -50,7 +49,7 @@ struct NowPlayingView: View {
 }
 private extension NowPlayingView {
     private func playerView(_ prepared: PreparedSnapshot, in viewport: CGSize) -> some View {
-        let safeArea = PlayerMorphCoordinator.shared.fullscreenSafeAreaInsets
+        let safeArea = morph.fullscreenSafeAreaInsets
         let contentWidth = max(0, viewport.width - safeArea.leading - safeArea.trailing)
         return ZStack {
             Color.clear
@@ -59,12 +58,12 @@ private extension NowPlayingView {
                 .accessibilityIdentifier("player.nowPlaying")
             ambient(for: prepared)
             VStack(spacing: 0) {
-                if presentingQueue {
+                if viewModel.presentingQueue {
                     PlayerQueueView(
                         player: player,
                         prepared: prepared,
                         onMinimize: onMinimize,
-                        onCollapseQueue: { presentingQueue = false },
+                        onCollapseQueue: { viewModel.presentingQueue = false },
                         onOpenEpisode: onOpenEpisode,
                         onOpenPodcast: onOpenPodcast
                     )
@@ -73,7 +72,7 @@ private extension NowPlayingView {
                     expandedListBoundary(width: contentWidth)
                     expandedPlaybackFooter(prepared, width: contentWidth)
                         .fixedSize(horizontal: false, vertical: true)
-                } else if presentingChapters,
+                } else if viewModel.presentingChapters,
                           player.playback.identity == prepared.identity,
                           let chapters = PlaybackProgressView.availableChapters(
                             prepared.chapters, duration: player.playback.duration
@@ -83,7 +82,7 @@ private extension NowPlayingView {
                         prepared: prepared,
                         chapters: chapters,
                         onMinimize: onMinimize,
-                        onCollapse: { presentingChapters = false }
+                        onCollapse: { viewModel.presentingChapters = false }
                     )
                     .frame(width: contentWidth)
                     .frame(maxHeight: .infinity)
@@ -103,7 +102,7 @@ private extension NowPlayingView {
             }
             .padding(safeArea)
             .frame(width: viewport.width, height: viewport.height)
-            .opacity(PlayerMorphCoordinator.shared.chromeVisible ? 1 : 0)
+            .opacity(morph.chromeVisible ? 1 : 0)
             .transaction { $0.animation = nil }
         }
         .overlay(alignment: .bottomLeading) {
@@ -174,7 +173,7 @@ private extension NowPlayingView {
     private func playerArtwork(_ prepared: PreparedSnapshot) -> some View {
         PreparedArtworkView(prepared: prepared, cornerRadius: 24)
             .shadow(color: .black.opacity(0.18), radius: 18, y: 10)
-            .opacity(PlayerMorphCoordinator.shared.realArtworkVisible ? 1 : 0)
+            .opacity(morph.realArtworkVisible ? 1 : 0)
             .background {
                 PlayerMorphEndpointProbe(endpoint: .expandedArtwork)
             }
@@ -215,8 +214,7 @@ private extension NowPlayingView {
             chapters: prepared.chapters,
             showsChapterHeading: showsChapterHeading
         ) {
-            guard player.playback.identity == prepared.identity else { return }
-            presentingChapters = true
+            viewModel.showChapters(ifCurrent: prepared.identity, on: player)
         }
         .frame(width: width, alignment: .leading)
         .padding(.horizontal, 16)
@@ -263,7 +261,7 @@ private extension NowPlayingView {
         .accessibilityLabel("Minimize player")
         .frame(maxWidth: .infinity, alignment: .center)
         .frame(height: 26, alignment: .bottom)
-        .opacity(PlayerMorphCoordinator.shared.grabberOpacity)
+        .opacity(morph.grabberOpacity)
         .transaction { $0.animation = nil }
     }
 }
@@ -281,7 +279,7 @@ private extension NowPlayingView {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .foregroundStyle(.primary)
                 } else {
-                    Text(transportLabel)
+                    Text(viewModel.transportLabel(for: player))
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -318,8 +316,7 @@ private extension NowPlayingView {
     }
     private var queueDockControl: some View {
         Button {
-            presentingChapters = false
-            presentingQueue.toggle()
+            viewModel.toggleQueue()
         } label: {
             VStack(spacing: 4) {
                 Image(systemName: "list.bullet")
@@ -356,13 +353,13 @@ private extension NowPlayingView {
     }
     @ViewBuilder
     private func moreMenuActions(for episodeID: EpisodeID) -> some View {
-        let isPlayed = isPlayed(episodeID)
+        let isPlayed = viewModel.isPlayed(episodeID, in: libraryStore)
         Button(isPlayed ? "Mark as Unplayed" : "Mark as Played",
             systemImage: isPlayed ? "arrow.counterclockwise" : "checkmark.circle") {
-            setPlayed(episodeID, isPlayed: !isPlayed)
+            viewModel.setPlayed(episodeID, isPlayed: !isPlayed, actions: episodeActions)
         }
         .accessibilityIdentifier(isPlayed ? "player.markUnplayed" : "player.markPlayed")
-        .disabled(pendingPlayedMutations.contains(episodeID))
+        .disabled(episodeActions.pendingPlayedMutations.contains(episodeID))
         Button("Episode Info", systemImage: "info.circle") {
             onOpenEpisode(episodeID, false)
         }
@@ -371,37 +368,6 @@ private extension NowPlayingView {
             onOpenPodcast(episodeID.feedID)
         }
         .accessibilityIdentifier("player.viewPodcast")
-    }
-    private func isPlayed(_ episodeID: EpisodeID) -> Bool {
-        guard let episode = libraryStore.episode(id: episodeID) else { return false }
-        return episode.isPlayed
-    }
-    private func setPlayed(_ episodeID: EpisodeID, isPlayed: Bool) {
-        guard pendingPlayedMutations.insert(episodeID).inserted else { return }
-        Task { @MainActor in
-            defer { pendingPlayedMutations.remove(episodeID) }
-            do {
-                try await libraryStore.setPlayed(episodeID, isPlayed: isPlayed)
-            } catch {
-                markingPlayedFailed = true
-            }
-        }
-    }
-    private var transportLabel: String {
-        switch player.playback.state {
-        case .idle:
-            "Idle"
-        case .loading:
-            "Loading"
-        case .playing:
-            "Playing"
-        case .paused:
-            "Paused"
-        case .buffering:
-            "Buffering"
-        case .failed:
-            "Unable to play this episode"
-        }
     }
     private var speedControl: some View {
         PlaybackSpeedButton(

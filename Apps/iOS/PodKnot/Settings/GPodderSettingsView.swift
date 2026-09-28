@@ -5,17 +5,11 @@ struct GPodderSettingsView: View {
     @Environment(GPodderSyncService.self) private var sync
     @Environment(LibraryStore.self) private var library
 
-    @State private var serverURL = ""
-    @State private var username = ""
-    @State private var showingError = false
-    @State private var secret = ""
-    @State private var domainStatuses: [SyncDomainStatus] = []
-    @State private var statusLoadError: String?
-    @State private var isEditingConnection = false
+    @State private var viewModel = GPodderSettingsViewModel()
 
     var body: some View {
         Group {
-            if sync.isConfigured, let configuration = sync.configuration, !isEditingConnection {
+            if sync.isConfigured, let configuration = sync.configuration, !viewModel.isEditingConnection {
                 connectedView(configuration)
             } else {
                 setupView
@@ -23,42 +17,20 @@ struct GPodderSettingsView: View {
         }
         .navigationTitle("gPodder Server")
         .navigationBarTitleDisplayMode(.large)
-        .alert("gPodder Sync", isPresented: $showingError, presenting: sync.errorMessage) { _ in
+        .alert("gPodder Sync", isPresented: $viewModel.showingError, presenting: sync.errorMessage) { _ in
             Button("OK", role: .cancel) {}
         } message: { message in
             Text(message)
         }
         .task(id: sync.isSyncingSubscriptions || sync.isSyncingPlayback) {
-            await refreshStatuses()
+            await viewModel.refreshStatuses(from: library)
         }
     }
 
-    private func refreshStatuses() async {
-        do {
-            domainStatuses = try await library.syncDomainStatuses()
-            statusLoadError = nil
-        } catch {
-            statusLoadError = error.localizedDescription
-        }
-    }
-
-    private func connect() {
-        guard let url = validServerURL else { return }
-        let enteredUsername = username
-        let enteredSecret = secret
-        Task {
-            await sync.connect(serverURL: url, username: enteredUsername, secret: enteredSecret)
-            await refreshStatuses()
-            showingError = sync.errorMessage != nil
-            if sync.errorMessage == nil {
-                isEditingConnection = false
-            }
-        }
-    }
 
     private var setupView: some View {
         Form {
-            if isEditingConnection, let current = sync.configuration {
+            if viewModel.isEditingConnection, let current = sync.configuration {
                 Section {
                     Text("Current server: \(current.username) at \(current.serverURL.host ?? current.serverURL.absoluteString)")
                         .accessibilityIdentifier("sync.currentServer")
@@ -76,25 +48,25 @@ struct GPodderSettingsView: View {
                     Text("Server URL")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
-                    TextField("", text: $serverURL, prompt: Text("https://podcasts.example.net"))
+                    TextField("", text: $viewModel.serverURL, prompt: Text("https://podcasts.example.net"))
                         .textContentType(.URL)
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .accessibilityIdentifier("sync.serverURL")
-                        .disabled(isSetupBusy)
+                        .disabled(viewModel.isSetupBusy(sync: sync))
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Username")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
-                    TextField("", text: $username, prompt: Text("Your username"))
+                    TextField("", text: $viewModel.username, prompt: Text("Your username"))
                         .textContentType(.username)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .accessibilityIdentifier("sync.username")
-                        .disabled(isSetupBusy)
+                        .disabled(viewModel.isSetupBusy(sync: sync))
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
@@ -114,28 +86,24 @@ struct GPodderSettingsView: View {
                 }
 
                 Button("Test Connection") {
-                    guard let url = validServerURL else { return }
-                    let enteredUsername = username
-                    let enteredSecret = secret
-                    Task {
-                        await sync.testConnection(serverURL: url, username: enteredUsername, secret: enteredSecret)
-                        showingError = sync.errorMessage != nil
-                    }
+                    viewModel.testConnection(sync: sync)
                 }
                 .accessibilityIdentifier("sync.test")
                 .buttonStyle(.bordered)
-                .disabled(!hasValidCredentials || isSetupBusy)
+                .disabled(!viewModel.hasValidCredentials || viewModel.isSetupBusy(sync: sync))
 
-                Button(action: connect) {
+                Button {
+                    viewModel.connect(sync: sync, library: library)
+                } label: {
                     Text("Connect to gPodder")
                         .frame(maxWidth: .infinity)
                 }
                 .accessibilityIdentifier("sync.connect")
                 .buttonStyle(.borderedProminent)
-                .disabled(!hasValidCredentials || isSetupBusy)
-                if isEditingConnection {
+                .disabled(!viewModel.hasValidCredentials || viewModel.isSetupBusy(sync: sync))
+                if viewModel.isEditingConnection {
                     Button("Keep Current Server") {
-                        isEditingConnection = false
+                        viewModel.isEditingConnection = false
                     }
                     .accessibilityIdentifier("sync.keepCurrent")
                 }
@@ -148,9 +116,9 @@ struct GPodderSettingsView: View {
     private var secretField: some View {
 #if DEBUG
         if UITestFixtureCatalog.currentScenario != nil {
-            TextField("", text: $secret, prompt: Text("Stored securely"))
+            TextField("", text: $viewModel.secret, prompt: Text("Stored securely"))
                 .accessibilityIdentifier("sync.secret")
-                .disabled(isSetupBusy)
+                .disabled(viewModel.isSetupBusy(sync: sync))
         } else {
             secureSecretField
         }
@@ -160,10 +128,10 @@ struct GPodderSettingsView: View {
     }
 
     private var secureSecretField: some View {
-        SecureField("", text: $secret, prompt: Text("Stored securely"))
+        SecureField("", text: $viewModel.secret, prompt: Text("Stored securely"))
             .textContentType(.password)
             .accessibilityIdentifier("sync.secret")
-            .disabled(isSetupBusy)
+            .disabled(viewModel.isSetupBusy(sync: sync))
     }
 
     private func connectedView(_ configuration: GPodderConfiguration) -> some View {
@@ -178,16 +146,13 @@ struct GPodderSettingsView: View {
                 )
                     .foregroundStyle(.secondary)
                 syncHealth
-                Text(lastSuccessfulSyncStatus)
+                Text(viewModel.lastSuccessfulSyncStatus)
                     .foregroundStyle(.secondary)
             }
 
             Section {
                 Button("Sync Now") {
-                    Task {
-                        await sync.syncNow()
-                        await refreshStatuses()
-                    }
+                    viewModel.syncNow(sync: sync, library: library)
                 }
                 .accessibilityIdentifier("sync.now")
                 .buttonStyle(.bordered)
@@ -197,10 +162,7 @@ struct GPodderSettingsView: View {
                     .foregroundStyle(.secondary)
 
                 Button("Full Repair") {
-                    Task {
-                        await sync.repairNow()
-                        await refreshStatuses()
-                    }
+                    viewModel.repairNow(sync: sync, library: library)
                 }
                 .accessibilityIdentifier("sync.repair")
                 .buttonStyle(.bordered)
@@ -213,7 +175,7 @@ struct GPodderSettingsView: View {
             Section("SYNC STATUS") {
                 domainStatus(.subscriptions, title: "Subscriptions")
                 domainStatus(.playback, title: "Listening")
-                if let statusLoadError {
+                if let statusLoadError = viewModel.statusLoadError {
                     Text("Could not load sync status: \(statusLoadError)")
                         .foregroundStyle(.red)
                 }
@@ -226,20 +188,13 @@ struct GPodderSettingsView: View {
 
             Section {
                 Button("Change Server") {
-                    serverURL = configuration.serverURL.absoluteString
-                    username = configuration.username
-                    secret = ""
-                    isEditingConnection = true
+                    viewModel.changeServer(configuration)
                 }
                 .accessibilityIdentifier("sync.changeServer")
             }
             Section {
                 Button("Disconnect", role: .destructive) {
-                    Task {
-                        await sync.disconnect()
-                        domainStatuses = []
-                        secret = ""
-                    }
+                    viewModel.disconnect(sync: sync)
                 }
                 .accessibilityIdentifier("sync.disconnect")
                 .disabled(sync.isSyncingSubscriptions || sync.isSyncingPlayback)
@@ -249,7 +204,7 @@ struct GPodderSettingsView: View {
     }
 
     private func domainStatus(_ domain: GPodderSyncDomain, title: String) -> some View {
-        let status = domainStatuses.first { $0.domain == domain }
+        let status = viewModel.status(for: domain)
         return VStack(alignment: .leading, spacing: 4) {
             Text(title)
                 .font(.headline)
@@ -279,23 +234,6 @@ struct GPodderSettingsView: View {
         }
     }
 
-    private var isSetupBusy: Bool {
-        sync.isConnecting || sync.isSyncingSubscriptions || sync.isSyncingPlayback
-    }
-
-    private var hasValidCredentials: Bool {
-        validServerURL != nil && !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-            !secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    private var validServerURL: URL? {
-        guard let url = URL(string: serverURL), let scheme = url.scheme?.lowercased(),
-              ["http", "https"].contains(scheme), url.host != nil,
-              url.user == nil, url.password == nil else {
-            return nil
-        }
-        return url
-    }
 
     @ViewBuilder
     private var syncHealth: some View {
@@ -308,7 +246,7 @@ struct GPodderSettingsView: View {
                 if sync.isSyncingPlayback { Text("Syncing listening progress…") }
             }
             .accessibilityIdentifier("sync.syncing")
-        } else if let message = sync.errorMessage ?? domainStatuses.compactMap(\.errorMessage).first {
+        } else if let message = viewModel.healthError(sync: sync) {
             Text("Configured; sync unavailable: \(message)")
                 .foregroundStyle(.red)
                 .accessibilityIdentifier("sync.configured.offline")
@@ -319,14 +257,5 @@ struct GPodderSettingsView: View {
         }
     }
 
-    private var lastSuccessfulSyncStatus: String {
-        guard domainStatuses.count == 2,
-              let subscription = domainStatuses.first(where: { $0.domain == .subscriptions })?.lastSuccessfulAt,
-              let playback = domainStatuses.first(where: { $0.domain == .playback })?.lastSuccessfulAt else {
-            return "Last successful exchange of both domains: Never"
-        }
-        let date = min(subscription, playback)
-        return "Last successful exchange of both domains: \(date.formatted(date: .abbreviated, time: .shortened))"
-    }
 
 }

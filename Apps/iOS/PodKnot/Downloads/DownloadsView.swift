@@ -2,14 +2,7 @@ import Foundation
 import PodKnotCore
 import SwiftUI
 
-// swiftlint:disable:next type_body_length
 struct DownloadsView: View {
-    private enum Filter: String, CaseIterable, Identifiable {
-        case all = "All"
-        case unplayed = "Unplayed"
-
-        var id: Self { self }
-    }
 
     @Environment(DownloadService.self) private var downloads
     @Environment(LibraryStore.self) private var libraryStore
@@ -21,38 +14,11 @@ struct DownloadsView: View {
         self.onPlaybackDockScroll = onPlaybackDockScroll
     }
 
-    @State private var filter: Filter = .all
-    @State private var pendingRemovals: Set<EpisodeID> = []
-
-    private var items: [DownloadSnapshot] {
-        downloads.items.values.sorted {
-            if $0.episodeID.feedID.rawValue == $1.episodeID.feedID.rawValue {
-                return $0.episodeID.guid < $1.episodeID.guid
-            }
-            return $0.episodeID.feedID.rawValue < $1.episodeID.feedID.rawValue
-        }
-    }
-
-    private var filteredItems: [DownloadSnapshot] {
-        guard filter == .unplayed else {
-            return items
-        }
-        return items.filter { item in
-            guard let episode = libraryStore.episode(id: item.episodeID) else { return true }
-            return !episode.isPlayed
-        }
-    }
-
-    private var storageProgress: Double {
-        let downloaded = downloads.storageSummary.downloadedBytes
-        let total = downloaded + downloads.storageSummary.freeBytes
-        guard total > 0 else {
-            return 0
-        }
-        return Double(downloaded) / Double(total)
-    }
+    @State private var viewModel = DownloadsViewModel()
 
     var body: some View {
+        let items = viewModel.items(in: downloads)
+        let filteredItems = viewModel.filteredItems(items, libraryStore: libraryStore)
         Group {
             if items.isEmpty {
                 ContentUnavailableView(
@@ -64,10 +30,10 @@ struct DownloadsView: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
-                        storageCard
+                        storageCard(items: items)
 
-                        Picker("Downloads", selection: $filter) {
-                            ForEach(Filter.allCases) { filter in
+                        Picker("Downloads", selection: $viewModel.filter) {
+                            ForEach(DownloadsViewModel.Filter.allCases) { filter in
                                 Text(filter.rawValue).tag(filter)
                             }
                         }
@@ -113,13 +79,13 @@ struct DownloadsView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    ForEach(Filter.allCases) { filter in
+                    ForEach(DownloadsViewModel.Filter.allCases) { filter in
                         Button {
-                            self.filter = filter
+                            viewModel.filter = filter
                         } label: {
                             Label(
                                 filter.rawValue,
-                                systemImage: self.filter == filter
+                                systemImage: viewModel.filter == filter
                                     ? "checkmark"
                                     : "line.3.horizontal.decrease"
                             )
@@ -132,14 +98,15 @@ struct DownloadsView: View {
         }
     }
 
-    private var storageCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private func storageCard(items: [DownloadSnapshot]) -> some View {
+        let storageProgress = viewModel.storageProgress(for: downloads)
+        return VStack(alignment: .leading, spacing: 8) {
             Text(
                 "\(items.count) \(items.count == 1 ? "episode" : "episodes") · " +
-                    bytes(downloads.storageSummary.downloadedBytes)
+                    viewModel.bytes(downloads.storageSummary.downloadedBytes)
             )
                 .font(.headline)
-            Text("\(bytes(downloads.storageSummary.freeBytes)) available")
+            Text("\(viewModel.bytes(downloads.storageSummary.freeBytes)) available")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             ProgressView(value: storageProgress)
@@ -163,9 +130,9 @@ struct DownloadsView: View {
         return HStack(spacing: 0) {
             EpisodeRow(
                 title: title,
-                subtitle: downloadSubtitle(for: item),
+                subtitle: viewModel.downloadSubtitle(for: item),
                 artworkURL: episode?.artworkURL ?? podcast?.artworkURL,
-                state: episodeRowState(for: item),
+                state: viewModel.episodeRowState(for: item),
                 showsAction: false,
                 layout: .compact
             )
@@ -177,43 +144,11 @@ struct DownloadsView: View {
                     .labelStyle(.iconOnly)
                     .frame(width: 44, height: 44)
             }
-            .disabled(pendingRemovals.contains(item.episodeID))
+            .disabled(viewModel.pendingRemovals.contains(item.episodeID))
         }
-        .accessibilityIdentifier(rowIdentifier(for: item.episodeID))
+        .accessibilityIdentifier(viewModel.rowIdentifier(for: item.episodeID))
     }
 
-    private func episodeRowState(for item: DownloadSnapshot) -> EpisodeRowState {
-        switch item.state {
-        case .queued:
-            .downloading(progress: 0)
-        case let .downloading(progress):
-            .downloading(progress: normalized(progress))
-        case .downloaded:
-            item.localURL == nil ? .failed : .downloaded
-        case .failed(.storageFull):
-            .storageBlocked
-        case .failed, .cancelled:
-            .failed
-        }
-    }
-
-    private func downloadSubtitle(for item: DownloadSnapshot) -> String {
-        switch item.state {
-        case .queued:
-            return "Waiting to download"
-        case let .downloading(progress):
-            let percentage = normalized(progress)
-                .formatted(.percent.precision(.fractionLength(0)))
-            let expected = item.bytesExpected > 0 ? bytes(item.bytesExpected) : "unknown size"
-            return "Downloading \(percentage) · \(bytes(item.bytesWritten)) of \(expected)"
-        case .downloaded:
-            return item.localURL == nil ? "Offline" : "Available offline"
-        case let .failed(failure):
-            return failureMessage(failure)
-        case .cancelled:
-            return "Download cancelled"
-        }
-    }
 
     @ViewBuilder
     private func actionButtons(for item: DownloadSnapshot, episode: StoredEpisode?) -> some View {
@@ -233,7 +168,7 @@ struct DownloadsView: View {
                 .accessibilityLabel("Download \(title) again")
             }
             Button("Remove", role: .destructive) {
-                removeDownload(item.episodeID)
+                viewModel.removeDownload(item.episodeID, downloads: downloads)
             }
             .accessibilityLabel("Remove download for \(title)")
         case .failed, .cancelled:
@@ -245,44 +180,10 @@ struct DownloadsView: View {
                 .accessibilityLabel("Retry download for \(title)")
             }
             Button("Remove", role: .destructive) {
-                removeDownload(item.episodeID)
+                viewModel.removeDownload(item.episodeID, downloads: downloads)
             }
             .accessibilityLabel("Remove download for \(title)")
         }
     }
 
-    private func removeDownload(_ episodeID: EpisodeID) {
-        guard pendingRemovals.insert(episodeID).inserted else { return }
-        Task { @MainActor in
-            defer { pendingRemovals.remove(episodeID) }
-            await downloads.remove(episodeID)
-        }
-    }
-
-    private func bytes(_ count: Int64) -> String {
-        ByteCountFormatter.string(fromByteCount: max(0, count), countStyle: .file)
-    }
-
-    private func normalized(_ value: Double) -> Double {
-        value.isFinite ? min(max(value, 0), 1) : 0
-    }
-
-    private func failureMessage(_ failure: DownloadFailure) -> String {
-        switch failure {
-        case let .transport(message: message):
-            message.isEmpty ? "Download failed" : message
-        case .storageFull:
-            "Storage full"
-        case .missingFile:
-            "Saved audio unavailable"
-        case .invalidTaskIdentity:
-            "Download needs to restart"
-        case .persistence:
-            "Couldn’t save download"
-        }
-    }
-
-    private func rowIdentifier(for episodeID: EpisodeID) -> String {
-        "download.row.\(episodeID.feedID.rawValue):\(episodeID.guid)"
-    }
 }

@@ -3,6 +3,7 @@ import PodKnotCore
 
 enum DownloadFailure: Equatable, Sendable {
     case transport(message: String)
+    case httpStatus(code: Int)
     case storageFull
     case missingFile
     case invalidTaskIdentity

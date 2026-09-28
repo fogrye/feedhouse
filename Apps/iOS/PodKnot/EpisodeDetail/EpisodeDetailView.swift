@@ -7,13 +7,13 @@ struct EpisodeDetailView: View {
     @Environment(LibraryStore.self) private var libraryStore
     @Environment(PlayerProxy.self) private var player
     @Environment(StudioDirectory.self) private var studioDirectory
+    @Environment(EpisodeActions.self) private var episodeActions
 
     let episodeID: EpisodeID
     let initiallyShowsNotes: Bool
     let onPlaybackDockScroll: @MainActor @Sendable (PlaybackDockScrollDirection) -> Void
 
-    @State private var markingPlayedFailed = false
-    @State private var pendingPlayedMutations: Set<EpisodeID> = []
+    @State private var viewModel = EpisodeDetailViewModel()
     @AppStorage(DurationDisplayStyle.storageKey)
     private var durationDisplayStyleRawValue = DurationDisplayStyle.hoursMinutesSeconds.rawValue
 
@@ -29,15 +29,15 @@ struct EpisodeDetailView: View {
 
     var body: some View {
         Group {
-            if let episode {
+            if let episode = libraryStore.episode(id: episodeID) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
                         episodeHeader(episode)
-                        let time = primaryTime(for: episode)
-                        let playing = isPlaying(episode)
+                        let time = viewModel.primaryTime(for: episode, player: player)
+                        let playing = viewModel.isPlaying(episode, player: player)
 
                         Button {
-                            primaryAction(for: episode)
+                            viewModel.primaryAction(for: episode, player: player)
                         } label: {
                             HStack(spacing: 12) {
                                 Text(time)
@@ -45,7 +45,7 @@ struct EpisodeDetailView: View {
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.8)
                                 Spacer(minLength: 8)
-                                Text(primaryButtonTitle(for: episode))
+                                Text(viewModel.primaryButtonTitle(for: episode, player: player))
                                     .font(.body.weight(.semibold))
                                     .foregroundStyle(playing ? Color.primary : .white)
                                     .frame(minWidth: 108)
@@ -64,7 +64,7 @@ struct EpisodeDetailView: View {
                             )
                             .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                         }
-                        .accessibilityLabel(primaryLabel(for: episode))
+                        .accessibilityLabel(viewModel.primaryLabel(for: episode, player: player))
                         .accessibilityValue(time)
                         .accessibilityIdentifier("episode.play")
                         .buttonStyle(.plain)
@@ -111,13 +111,13 @@ struct EpisodeDetailView: View {
                 .navigationTitle("")
             }
         }
-        .alert("Couldn’t Update Episode", isPresented: $markingPlayedFailed) {
+        .alert("Couldn’t Update Episode", isPresented: $viewModel.markingPlayedFailed) {
             Button("OK", role: .cancel) {}
         } message: {
             Text("Try again.")
         }
-        .task(id: podcast?.author ?? episode?.author) {
-            if let author = podcast?.author ?? episode?.author {
+        .task(id: podcast?.author ?? libraryStore.episode(id: episodeID)?.author) {
+            if let author = podcast?.author ?? libraryStore.episode(id: episodeID)?.author {
                 studioDirectory.load(author: author)
             }
         }
@@ -128,22 +128,15 @@ private extension EpisodeDetailView {
     var chapterTimestampWidth: CGFloat {
         durationDisplayStyleRawValue == DurationDisplayStyle.minutes.rawValue ? 58 : 70
     }
-
-    var episode: StoredEpisode? {
-        libraryStore.episode(id: episodeID)
-    }
-
     var podcast: StoredPodcast? {
         libraryStore.podcast(feedID: episodeID.feedID)
     }
-    func hasStudio(_ author: String) -> Bool {
-        studioDirectory.podcasts(for: author, library: libraryStore.snapshot.podcasts).count > 1
-    }
+
 
     func episodeHeader(_ episode: StoredEpisode) -> some View {
         EpisodeDetailHeader(
             title: episode.title,
-            metadata: metadata(for: episode).joined(separator: " · ")
+            metadata: viewModel.metadata(for: episode).joined(separator: " · ")
         ) {
             NavigationLink {
                 PodcastDetailView(
@@ -173,7 +166,7 @@ private extension EpisodeDetailView {
             }
         } publisher: {
             if let author = podcast?.author ?? episode.author, !author.isEmpty {
-                if hasStudio(author) {
+                if viewModel.hasStudio(author, directory: studioDirectory, library: libraryStore) {
                     NavigationLink {
                         StudioView(name: author, onPlaybackDockScroll: onPlaybackDockScroll)
                     } label: {
@@ -200,9 +193,9 @@ private extension EpisodeDetailView {
 
             VStack(spacing: 0) {
                 ForEach(Array(episode.chapters.enumerated()), id: \.offset) { index, chapter in
-                    let active = activeChapterIndex(for: episode) == index
+                    let active = viewModel.activeChapterIndex(for: episode, player: player) == index
                     Button {
-                        play(episode, from: chapter)
+                        viewModel.play(episode, from: chapter, player: player)
                     } label: {
                         ChapterRowContent(
                             chapter: chapter,
@@ -229,78 +222,11 @@ private extension EpisodeDetailView {
     }
 
 
-    func isPlaying(_ episode: StoredEpisode) -> Bool {
-        isCurrent(episode) && player.playback.state == .playing
-    }
-    func hasProgress(_ episode: StoredEpisode) -> Bool {
-        episode.progress > 0
-            || (player.clock.identity?.episodeID == episode.id && player.clock.position > 0)
-    }
-
-    func primaryButtonTitle(for episode: StoredEpisode) -> String {
-        if isPlaying(episode) {
-            "Pause"
-        } else if isPlayed(episode) {
-            "Play again"
-        } else if hasProgress(episode) {
-            "Resume"
-        } else {
-            "Play"
-        }
-    }
-
-    func primaryTime(for episode: StoredEpisode) -> String {
-        let displayedDuration = isCurrent(episode) ? (player.playback.duration ?? episode.duration) : episode.duration
-        guard let duration = displayedDuration, duration.isFinite, duration > 0 else { return "—" }
-        if !isPlaying(episode) && (isPlayed(episode) || !hasProgress(episode)) {
-            return "\(Int(ceil(duration / 60))) min"
-        }
-        let position = player.clock.identity?.episodeID == episode.id
-            ? player.clock.position : episode.progress
-        let remaining = max(0, duration - (position.isFinite ? position : 0))
-        return "\(Int(ceil(remaining / 60))) min left"
-    }
-
-    func primaryLabel(for episode: StoredEpisode) -> String {
-        if isCurrent(episode), player.playback.state == .playing {
-            "Pause Episode"
-        } else if isPlayed(episode) {
-            "Play Again"
-        } else if hasProgress(episode) {
-            "Resume Episode"
-        } else {
-            "Play Episode"
-        }
-    }
-
-    func primaryAction(for episode: StoredEpisode) {
-        if isPlaying(episode) {
-            player.togglePlayPause()
-            return
-        }
-        if isPlayed(episode) {
-            player.playEpisode(episode.id)
-            return
-        }
-        guard isCurrent(episode) else {
-            player.playEpisode(episode.id)
-            return
-        }
-
-        switch player.playback.state {
-        case .playing:
-            player.togglePlayPause()
-        case .paused, .buffering:
-            player.resumePlayback()
-        case .idle, .loading, .failed:
-            player.playEpisode(episode.id)
-        }
-    }
     @ViewBuilder
     func episodeActions(for episode: StoredEpisode) -> some View {
         let isQueued = player.queue.contains { $0.episodeID == episode.id }
 
-        if !isCurrent(episode) {
+        if !viewModel.isCurrent(episode, player: player) {
             Button {
                 player.playNext(episode.id)
             } label: {
@@ -320,7 +246,7 @@ private extension EpisodeDetailView {
 
         let played = episode.isPlayed
         Button {
-            setPlayed(episode.id, isPlayed: !played)
+            viewModel.setPlayed(episode.id, isPlayed: !played, actions: episodeActions)
         } label: {
             Label(
                 played ? "Mark as Unplayed" : "Mark as Played",
@@ -328,7 +254,7 @@ private extension EpisodeDetailView {
             )
         }
         .accessibilityIdentifier(played ? "episode.markUnplayed" : "episode.markPlayed")
-        .disabled(pendingPlayedMutations.contains(episode.id))
+        .disabled(episodeActions.pendingPlayedMutations.contains(episode.id))
 
         NavigationLink {
             PodcastDetailView(
@@ -339,7 +265,8 @@ private extension EpisodeDetailView {
             Label("View Podcast", systemImage: "mic")
         }
 
-        if let author = podcast?.author ?? episode.author, hasStudio(author) {
+        if let author = podcast?.author ?? episode.author,
+           viewModel.hasStudio(author, directory: studioDirectory, library: libraryStore) {
             NavigationLink {
                 StudioView(name: author, onPlaybackDockScroll: onPlaybackDockScroll)
             } label: {
@@ -347,7 +274,7 @@ private extension EpisodeDetailView {
             }
             .accessibilityIdentifier("episode.viewStudio")
         }
-        if !isCurrent(episode), isQueued {
+        if !viewModel.isCurrent(episode, player: player), isQueued {
             Divider()
 
             Button(role: .destructive) {
@@ -360,52 +287,6 @@ private extension EpisodeDetailView {
         }
     }
 
-    func setPlayed(_ episodeID: EpisodeID, isPlayed: Bool) {
-        guard pendingPlayedMutations.insert(episodeID).inserted else { return }
-        Task { @MainActor in
-            defer { pendingPlayedMutations.remove(episodeID) }
-            do {
-                try await libraryStore.setPlayed(episodeID, isPlayed: isPlayed)
-                if isPlayed {
-                    player.removeQueue(episodeID)
-                }
-            } catch {
-                markingPlayedFailed = true
-            }
-        }
-    }
-
-    func play(_ episode: StoredEpisode, from chapter: Chapter) {
-        if player.prepared?.identity.episodeID == episode.id {
-            player.seek(to: chapter.startTime)
-        } else {
-            player.playEpisode(episode.id)
-        }
-    }
-
-    func activeChapterIndex(for episode: StoredEpisode) -> Int? {
-        guard player.prepared?.identity.episodeID == episode.id,
-              player.clock.identity?.episodeID == episode.id
-        else {
-            return nil
-        }
-        return episode.chapters.lastIndex { $0.startTime <= player.clock.position }
-    }
-
-    func isPlayed(_ episode: StoredEpisode) -> Bool {
-        episode.isPlayed
-    }
-
-    func isCurrent(_ episode: StoredEpisode) -> Bool {
-        player.playback.identity?.episodeID == episode.id
-    }
-
-    func metadata(for episode: StoredEpisode) -> [String] {
-        [
-            episode.publicationDate?.formatted(date: .abbreviated, time: .omitted),
-            episode.duration.map(PlaybackProgressFormat.time)
-        ].compactMap { $0 }
-    }
 }
 
 struct EpisodeDetailHeader<Artwork: View, PodcastName: View, Publisher: View>: View {

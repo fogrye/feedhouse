@@ -77,7 +77,7 @@ final class LibraryStoreIntegrationTests: XCTestCase {
     }
 
     @MainActor
-    func testCapturedV1ThroughV5LibrariesMigrateAndReopenWithoutReset() async throws {
+    func testDeclaredV1ThroughV5SchemasMigrateAndReopenWithoutReset() async throws {
         for version in 1...5 {
             let path = directory.appendingPathComponent("v\(version).store")
             try seedLegacyStore(version: version, url: path)
@@ -106,6 +106,27 @@ final class LibraryStoreIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testHistoricalV5StoreMigratesFromPreV6BinaryFixture() async throws {
+        let fixture = try XCTUnwrap(
+            Bundle(for: LibraryStoreIntegrationTests.self)
+                .url(forResource: "baseline-v5", withExtension: "store", subdirectory: "Fixtures")
+        )
+        try FileManager.default.copyItem(at: fixture, to: storeURL)
+        let library = try await LibraryStore.open(storeURL: storeURL)
+        let episode = try XCTUnwrap(library.snapshot.episodes.first)
+        XCTAssertEqual(episode.title, "Historical episode")
+        XCTAssertEqual(episode.progress, 19)
+        XCTAssertEqual(library.snapshot.current, episode.id)
+        XCTAssertEqual(library.snapshot.queue, [episode.id])
+        XCTAssertEqual(library.snapshot.downloads[episode.id]?.byteCount, 5)
+        let account = try await library.syncAccount()
+        XCTAssertEqual(account?.actionCursor, 42)
+        let reopened = try await LibraryStore.open(storeURL: storeURL)
+        XCTAssertEqual(reopened.episode(id: episode.id)?.listening.passID, episode.listening.passID)
+        XCTAssertEqual(reopened.snapshot.queue, [episode.id])
+    }
+
+    @MainActor
     func testFailedLocalCheckpointRollsBackAndPublishesNoListeningChange() async throws {
         let fail = Mutex(false)
         let store = try await LibraryStore.open(storeURL: storeURL, saveHook: {
@@ -131,6 +152,23 @@ final class LibraryStoreIntegrationTests: XCTestCase {
         XCTAssertEqual(store.episode(id: id)?.progress, 0)
         let reopened = try await LibraryStore.open(storeURL: storeURL)
         XCTAssertEqual(reopened.episode(id: id)?.progress, 0)
+    }
+
+    @MainActor
+    func testComposedTransactionFailureDoesNotPersistEarlierRepositoryMutation() async throws {
+        let database = LibraryDatabase()
+        _ = try await database.open(storeURL: storeURL)
+        let value = podcast
+        do {
+            let _: LibraryDatabaseResult<Void> = try await database.perform { database in
+                _ = try database.follow(value)
+                throw IntegrationSaveFailure.requested
+            }
+            XCTFail("The composed operation must fail")
+        } catch IntegrationSaveFailure.requested { }
+        let reopened = try await LibraryStore.open(storeURL: storeURL)
+        XCTAssertTrue(reopened.snapshot.podcasts.isEmpty)
+        XCTAssertTrue(reopened.snapshot.episodes.isEmpty)
     }
 
     private func seedLegacyStore(version: Int, url: URL) throws {

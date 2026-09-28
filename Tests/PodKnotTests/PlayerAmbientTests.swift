@@ -29,4 +29,25 @@ final class PlayerAmbientTests: XCTestCase {
         XCTAssertGreaterThan(accent.red, accent.blue)
         XCTAssertGreaterThan(accent.green, accent.blue)
     }
+
+    @MainActor
+    func testSeparatePlayerPresentationsDoNotHideEachOthersMiniEndpoint() {
+        let first = PlayerMorphCoordinator()
+        let second = PlayerMorphCoordinator()
+        let miniFrame = CGRect(x: 0, y: 700, width: 320, height: 58)
+        let artworkFrame = CGRect(x: 12, y: 710, width: 38, height: 38)
+        for morph in [first, second] {
+            morph.register(.miniSurface, frame: miniFrame, renderView: nil, placement: .expanded)
+            morph.register(.miniArtwork, frame: artworkFrame, renderView: nil, placement: .expanded)
+            morph.register(.miniChromeRow, frame: miniFrame, renderView: nil, placement: .expanded)
+        }
+
+        first.prepareForPresentation()
+        first.hideMiniRenderEndpoint()
+        XCTAssertTrue(first.miniRenderEndpointHidden)
+        XCTAssertFalse(first.chromeVisible)
+        XCTAssertFalse(second.miniRenderEndpointHidden)
+        XCTAssertTrue(second.chromeVisible)
+        XCTAssertEqual(second.activeMiniEndpoint()?.artworkFrame, artworkFrame)
+    }
 }

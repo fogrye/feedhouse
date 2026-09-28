@@ -198,6 +198,131 @@ final class LibraryStoreSyncTests: XCTestCase {
         XCTAssertFalse(eligible)
     }
 
+    @MainActor
+    func testRemoteOrderingSurvivesInboxHydrationAndPersistsLatestPlayback() async throws {
+        let library = try await LibraryStore.open(storeURL: storeURL)
+        let generation = UUID()
+        let now = Date()
+        let second = Int(now.timeIntervalSince1970) - 120
+        let actions = [
+            GPodderEpisodeAction(podcast: remoteURL.absoluteString,
+                                 episode: "https://example.net/episode.mp3", guid: "remote",
+                                 action: "play", timestamp: second + 10, position: 42,
+                                 started: 0, total: 600),
+            GPodderEpisodeAction(podcast: remoteURL.absoluteString,
+                                 episode: "https://example.net/episode.mp3", guid: "remote",
+                                 action: "play", timestamp: second, position: 18,
+                                 started: 0, total: 600)
+        ]
+        _ = try await library.commitSyncBaseline(
+            configuration: configuration, generation: generation, credentialKey: "ordering",
+            serverKindRaw: "standard", actionCursorSupported: true,
+            subscriptions: GPodderSubscriptionPullResult(add: [remoteURL.absoluteString],
+                                                          remove: [], timestamp: 1),
+            actions: GPodderEpisodeActionPullResult(actions: actions + [actions[0]], serverTimestamp: 2,
+                                                    responseServerTime: now),
+            activeEpisodeID: nil, at: now
+        )
+        let feedID = try XCTUnwrap(library.snapshot.podcasts.first?.feedID)
+        try await library.commitFeedRefresh(
+            feedID: feedID,
+            outcome: .modified(Podcast(
+                requestedURL: remoteURL, effectiveURL: remoteURL, title: "Remote",
+                episodes: [Episode(guid: "remote", title: "Episode",
+                                   enclosureURL: URL(string: "https://example.net/episode.mp3")!, duration: 600)]
+            ), FeedResponseMetadata()), at: now, alertsAuthorized: false
+        )
+        let id = EpisodeID(feedID: feedID, guid: "remote")
+        XCTAssertEqual(library.episode(id: id)?.progress, 42)
+        let reopened = try await LibraryStore.open(storeURL: storeURL)
+        XCTAssertEqual(reopened.episode(id: id)?.progress, 42)
+    }
+
+    @MainActor
+    func testCanonicalRewritePublishesEpisodeAndFeedURLsImmediately() async throws {
+        let library = try await LibraryStore.open(storeURL: storeURL)
+        let outcome = try await library.follow(localPodcast)
+        let feedID = try XCTUnwrap(followID(outcome))
+        let generation = UUID()
+        _ = try await library.commitSyncBaseline(
+            configuration: configuration, generation: generation, credentialKey: "rewrite",
+            serverKindRaw: "standard", actionCursorSupported: true,
+            subscriptions: GPodderSubscriptionPullResult(add: [], remove: [], timestamp: 1),
+            actions: GPodderEpisodeActionPullResult(actions: [], serverTimestamp: 1),
+            activeEpisodeID: nil, at: Date()
+        )
+        let captured = try await library.captureSyncBatch(
+            domain: .subscriptions, limit: 100, expectedGeneration: generation
+        )
+        let batch = try XCTUnwrap(captured)
+        let rewrittenFeed = "https://example.com/canonical.xml"
+        try await library.acknowledgeSyncBatch(
+            batchID: batch.id, rewrites: [feedURL.absoluteString: rewrittenFeed],
+            expectedGeneration: generation
+        )
+        XCTAssertEqual(library.podcast(feedID: feedID)?.effectiveURL.absoluteString, rewrittenFeed)
+        XCTAssertEqual(library.libraryList.podcasts.first?.effectiveURL.absoluteString, rewrittenFeed)
+        let episodeID = EpisodeID(feedID: feedID, guid: "local")
+        try await library.setPlayed(episodeID, isPlayed: true)
+        let capturedPlayback = try await library.captureSyncBatch(
+            domain: .playback, limit: 100, expectedGeneration: generation
+        )
+        let playback = try XCTUnwrap(capturedPlayback)
+        let rewrittenEpisode = "https://example.com/canonical.mp3"
+        try await library.acknowledgeSyncBatch(
+            batchID: playback.id, rewrites: ["https://example.com/local.mp3": rewrittenEpisode],
+            expectedGeneration: generation
+        )
+        XCTAssertEqual(library.episode(id: episodeID)?.enclosureURL.absoluteString, rewrittenEpisode)
+        let reopened = try await LibraryStore.open(storeURL: storeURL)
+        XCTAssertEqual(reopened.episode(id: episodeID)?.enclosureURL.absoluteString, rewrittenEpisode)
+    }
+
+    @MainActor
+    func testModifiedFeedKeepsActivePassDeferredUntilPlaybackBoundary() async throws {
+        let library = try await LibraryStore.open(storeURL: storeURL)
+        let outcome = try await library.follow(localPodcast)
+        let feedID = try XCTUnwrap(followID(outcome))
+        let id = EpisodeID(feedID: feedID, guid: "local")
+        let selected = try await library.selectPlaybackEpisode(id)
+        let selection = try XCTUnwrap(selected)
+        let now = Date()
+        let metadata = PlaybackSessionMetadata(queue: [], rate: 1, sleepDeadline: nil, sleepEndEpisode: nil)
+        try await library.enqueuePlaybackCheckpoint(PlaybackCheckpoint(
+            token: selection.token, position: 35, mediaDuration: 80, occurredAt: now,
+            reason: .periodic
+        ), metadata: metadata).value
+        let originalPass = try XCTUnwrap(library.episode(id: id)).listening.passID
+        let generation = UUID()
+        let action = GPodderEpisodeAction(
+            podcast: feedURL.absoluteString, episode: "https://example.com/local.mp3",
+            guid: "local", action: "play", timestamp: Int(now.timeIntervalSince1970) + 60,
+            position: 0, started: 0, total: 80
+        )
+        _ = try await library.commitSyncBaseline(
+            configuration: configuration, generation: generation, credentialKey: "boundary",
+            serverKindRaw: "standard", actionCursorSupported: true,
+            subscriptions: GPodderSubscriptionPullResult(add: [feedURL.absoluteString],
+                                                          remove: [], timestamp: 1),
+            actions: GPodderEpisodeActionPullResult(actions: [action], serverTimestamp: 2,
+                                                    responseServerTime: now.addingTimeInterval(60)),
+            activeEpisodeID: id, at: now
+        )
+        XCTAssertEqual(library.episode(id: id)?.listening.passID, originalPass)
+        try await library.commitFeedRefresh(
+            feedID: feedID, outcome: .modified(localPodcast, FeedResponseMetadata()),
+            at: now.addingTimeInterval(1), alertsAuthorized: false
+        )
+        XCTAssertEqual(library.episode(id: id)?.progress, 35)
+        XCTAssertEqual(library.episode(id: id)?.listening.passID, originalPass)
+        try await library.enqueuePlaybackCheckpoint(PlaybackCheckpoint(
+            token: selection.token, position: 35, mediaDuration: 80, occurredAt: now.addingTimeInterval(2),
+            reason: .pause
+        ), metadata: metadata).value
+        XCTAssertEqual(library.episode(id: id)?.progress, 0)
+        XCTAssertNotEqual(library.episode(id: id)?.listening.passID, originalPass)
+    }
+
     private var configuration: GPodderConfiguration {
         GPodderConfiguration(serverURL: serverURL, username: "listener", deviceID: "phone")
     }

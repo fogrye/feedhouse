@@ -11,11 +11,9 @@ struct QueueView: View {
 
     @Environment(LibraryStore.self) private var libraryStore
     @Environment(PlayerProxy.self) private var player
+    @Environment(EpisodeActions.self) private var episodeActions
 
-    @State private var editMode: EditMode = .inactive
-    @State private var confirmingClear = false
-    @State private var markingPlayedFailed = false
-    @State private var pendingPlayedMutations: Set<EpisodeID> = []
+    @State private var viewModel = QueueViewModel()
     var body: some View {
         Group {
             if player.queue.isEmpty {
@@ -27,7 +25,10 @@ struct QueueView: View {
                 .accessibilityIdentifier("queue.empty")
             } else {
                 List {
-                    Text(editMode.isEditing ? "Drag items to reorder" : queueCount)
+                    Text(
+                        viewModel.editMode.isEditing
+                            ? "Drag items to reorder" : viewModel.queueCount(for: player)
+                    )
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .listRowBackground(Color.clear)
@@ -37,7 +38,7 @@ struct QueueView: View {
                         Array(player.queue.enumerated()),
                         id: \.element.episodeID
                     ) { index, row in
-                        let isPlayed = isPlayed(row.episodeID)
+                        let isPlayed = viewModel.isPlayed(row.episodeID, libraryStore: libraryStore)
 
                         HStack(spacing: 0) {
                             Button {
@@ -45,18 +46,20 @@ struct QueueView: View {
                             } label: {
                                 EpisodeRow(
                                     title: row.title,
-                                    subtitle: queueSubtitle(for: row.episodeID),
+                                    subtitle: viewModel.queueSubtitle(
+                                        for: row.episodeID, libraryStore: libraryStore
+                                    ),
                                     artworkURL: row.artworkURL,
                                     state: .queued,
                                     showsAction: false
                                 )
                             }
                             .buttonStyle(.plain)
-                            .accessibilityIdentifier(queueIdentifier(for: row.episodeID))
+                            .accessibilityIdentifier(viewModel.queueIdentifier(for: row.episodeID))
                             .accessibilityLabel("\(row.title), \(row.podcastTitle)")
                             .accessibilityValue("Position \(index + 1) of \(player.queue.count)")
                             .accessibilityHint("Plays this episode now.")
-                            if !editMode.isEditing {
+                            if !viewModel.editMode.isEditing {
                                 Button {
                                     player.playQueued(row.episodeID)
                                 } label: {
@@ -91,10 +94,10 @@ struct QueueView: View {
                                 }
                             }
                             Button(isPlayed ? "Mark as Unplayed" : "Mark as Played") {
-                                setPlayed(row.episodeID, isPlayed: !isPlayed)
+                                viewModel.setPlayed(row.episodeID, isPlayed: !isPlayed, actions: episodeActions)
                             }
                             .accessibilityIdentifier(isPlayed ? "queue.markUnplayed" : "queue.markPlayed")
-                            .disabled(pendingPlayedMutations.contains(row.episodeID))
+                            .disabled(episodeActions.pendingPlayedMutations.contains(row.episodeID))
                             Button("Remove from Queue") {
                                 player.removeQueue(row.episodeID)
                             }
@@ -115,7 +118,7 @@ struct QueueView: View {
                                 .accessibilityIdentifier("queue.moveToTop")
                             }
                             Button {
-                                setPlayed(row.episodeID, isPlayed: !isPlayed)
+                                viewModel.setPlayed(row.episodeID, isPlayed: !isPlayed, actions: episodeActions)
                             } label: {
                                 Label(
                                     isPlayed ? "Mark as Unplayed" : "Mark as Played",
@@ -123,7 +126,7 @@ struct QueueView: View {
                                 )
                             }
                             .accessibilityIdentifier(isPlayed ? "queue.markUnplayed" : "queue.markPlayed")
-                            .disabled(pendingPlayedMutations.contains(row.episodeID))
+                            .disabled(episodeActions.pendingPlayedMutations.contains(row.episodeID))
                             NavigationLink {
                                 EpisodeDetailView(
                                     episodeID: row.episodeID,
@@ -153,7 +156,7 @@ struct QueueView: View {
                         }
                         .swipeActions(edge: .leading, allowsFullSwipe: true) {
                             Button {
-                                setPlayed(row.episodeID, isPlayed: !isPlayed)
+                                viewModel.setPlayed(row.episodeID, isPlayed: !isPlayed, actions: episodeActions)
                             } label: {
                                 Label(
                                     isPlayed ? "Mark as Unplayed" : "Mark as Played",
@@ -161,7 +164,7 @@ struct QueueView: View {
                                 )
                             }
                             .accessibilityIdentifier(isPlayed ? "queue.markUnplayed" : "queue.markPlayed")
-                            .disabled(pendingPlayedMutations.contains(row.episodeID))
+                            .disabled(episodeActions.pendingPlayedMutations.contains(row.episodeID))
                             .tint(isPlayed ? .orange : .green)
                         }
                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
@@ -176,9 +179,11 @@ struct QueueView: View {
                         .listRowInsets(EdgeInsets())
                         .listRowBackground(Color(uiColor: .secondarySystemGroupedBackground))
                     }
-                    .onMove(perform: moveQueue)
+                    .onMove { source, destination in
+                        viewModel.moveQueue(from: source, to: destination, player: player)
+                    }
                 }
-                .environment(\.editMode, $editMode)
+                .environment(\.editMode, $viewModel.editMode)
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
                 .background(Color(uiColor: .systemGroupedBackground))
@@ -186,19 +191,19 @@ struct QueueView: View {
                 .playbackDockScrollBehavior(onDirection: onPlaybackDockScroll)
             }
         }
-        .navigationTitle(editMode.isEditing ? "Edit Up Next" : "Up Next")
-        .navigationBarTitleDisplayMode(editMode.isEditing ? .inline : .large)
+        .navigationTitle(viewModel.editMode.isEditing ? "Edit Up Next" : "Up Next")
+        .navigationBarTitleDisplayMode(viewModel.editMode.isEditing ? .inline : .large)
         .toolbar {
-            if editMode.isEditing {
+            if viewModel.editMode.isEditing {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Cancel") {
-                        editMode = .inactive
+                        viewModel.editMode = .inactive
                     }
                     .accessibilityIdentifier("queue.edit.cancel")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") {
-                        editMode = .inactive
+                        viewModel.editMode = .inactive
                     }
                     .accessibilityIdentifier("queue.edit.done")
                 }
@@ -206,7 +211,7 @@ struct QueueView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     HStack(spacing: 16) {
                         Button {
-                            editMode = .active
+                            viewModel.editMode = .active
                         } label: {
                             Image(systemName: "arrow.up.arrow.down")
                         }
@@ -214,7 +219,7 @@ struct QueueView: View {
 
                         Menu {
                             Button(role: .destructive) {
-                                confirmingClear = true
+                                viewModel.confirmingClear = true
                             } label: {
                                 Label("Clear Up Next", systemImage: "trash")
                             }
@@ -230,7 +235,7 @@ struct QueueView: View {
         }
         .confirmationDialog(
             "Clear Up Next?",
-            isPresented: $confirmingClear,
+            isPresented: $viewModel.confirmingClear,
             titleVisibility: .visible
         ) {
             Button(role: .destructive) {
@@ -243,7 +248,7 @@ struct QueueView: View {
         } message: {
             Text("This removes every episode from Up Next but keeps the current one.")
         }
-        .alert("Couldn’t Update Episode", isPresented: $markingPlayedFailed) {
+        .alert("Couldn’t Update Episode", isPresented: $viewModel.markingPlayedFailed) {
             Button("OK", role: .cancel) {}
         } message: {
             Text("Try again.")
@@ -251,50 +256,3 @@ struct QueueView: View {
     }
 }
 
-private extension QueueView {
-    var queueCount: String {
-        "\(player.queue.count) \(player.queue.count == 1 ? "episode" : "episodes") in Up Next"
-    }
-
-    func queueSubtitle(for episodeID: EpisodeID) -> String? {
-        guard let episode = libraryStore.episode(id: episodeID) else { return nil }
-        return EpisodeRowPresentation.dateAndDuration(episode, episode.duration)
-    }
-
-    func isPlayed(_ episodeID: EpisodeID) -> Bool {
-        guard let episode = libraryStore.episode(id: episodeID) else {
-            return false
-        }
-        return episode.isPlayed
-    }
-
-    func setPlayed(_ episodeID: EpisodeID, isPlayed: Bool) {
-        guard pendingPlayedMutations.insert(episodeID).inserted else { return }
-        Task { @MainActor in
-            defer { pendingPlayedMutations.remove(episodeID) }
-            do {
-                try await libraryStore.setPlayed(episodeID, isPlayed: isPlayed)
-                if isPlayed {
-                    player.removeQueue(episodeID)
-                }
-            } catch {
-                markingPlayedFailed = true
-            }
-        }
-    }
-
-    func moveQueue(from source: IndexSet, to destination: Int) {
-        guard let index = source.first else {
-            return
-        }
-        let target = destination > index ? destination - 1 : destination
-        guard target != index else {
-            return
-        }
-        player.moveQueue(from: index, to: target)
-    }
-
-    func queueIdentifier(for episodeID: EpisodeID) -> String {
-        "queue.row.\(episodeID.feedID.rawValue):\(episodeID.guid)"
-    }
-}

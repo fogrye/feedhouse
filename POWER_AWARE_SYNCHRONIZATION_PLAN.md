@@ -299,11 +299,11 @@ That iPhone 18 Pro / iOS 27 simulator was available during planning; if unavaila
 
 ## Critical implementation anchors
 
-1. `Apps/iOS/PodKnot/Library/LibraryDatabase.swift` — transaction ownership, canonical mutations, inbox/outbox and migration bootstrap.
-2. `Apps/iOS/PodKnot/Library/LibraryModels.swift` — frozen historical schemas, V6 records and immutable snapshots.
+1. `Apps/iOS/PodKnot/Persistence/LibraryDatabase.swift` — transaction ownership, canonical mutations, inbox/outbox and migration bootstrap.
+2. `Apps/iOS/PodKnot/Persistence/LibraryModels.swift` and `Persistence/Schema/` — immutable projections, frozen historical schemas and V6 records.
 3. `Apps/iOS/PodKnot/Playback/PlaybackController.swift` — checkpoint/session split, actual duration, pass-boundary handling.
 4. `Apps/iOS/PodKnot/Sync/GPodderSyncService.swift` — account replacement, serialized exchange and per-domain health.
-5. `Apps/iOS/PodKnot/PodKnotApp.swift` — runtime composition, notification delegate, energy-aware foreground/audio/BG lifecycle.
+5. `Apps/iOS/PodKnot/App/` — runtime composition, notification delegate, energy-aware foreground/audio/BG lifecycle.
 
 ## Assumptions & contingencies
 - Confirmed user choice: furthest progress wins within a listening pass; a newer identifiable reset or restart after completion starts a new pass. An unexplained lower remote position on an unfinished episode does not rewind it.

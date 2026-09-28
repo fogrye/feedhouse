@@ -1,5 +1,7 @@
+import Foundation
 import XCTest
 @testable import PodKnot
+import PodKnotCore
 
 final class AppMaintenanceCoordinatorTests: XCTestCase {
     func testBatteryAndUnknownPowerNeverAuthorizeRoutineRepair() {
@@ -38,5 +40,150 @@ final class AppMaintenanceCoordinatorTests: XCTestCase {
         XCTAssertTrue(environment.mayRepairAutomatically)
         environment.networkSatisfied = false
         XCTAssertFalse(environment.mayExchange)
+    }
+    @MainActor
+    func testBackgroundRepairGrantRespectsPowerAndNetworkTransitions() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let library = try await LibraryStore.open(inMemory: true)
+        let suite = "MaintenanceCoordinator.\(UUID().uuidString)"
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let transport = MaintenanceTransport()
+        let controller = PlaybackController(library: library, engine: ManualPlaybackEngine())
+        let sync = GPodderSyncService(
+            libraryStore: library, playbackController: controller,
+            stateStore: GPodderStateStore(defaultsSuiteName: suite, secrets: MaintenanceSecrets(),
+                                          directory: directory),
+            transportFactory: { _, _, _ in transport }
+        )
+        await sync.connect(serverURL: URL(string: "https://sync.example.com")!,
+                           username: "alice", secret: "secret")
+        let feeds = FeedRefreshService(libraryStore: library)
+        let environment = MaintenanceEnvironment(monitorSystem: false)
+        environment.updateNetwork(satisfied: true, constrained: false, expensive: false)
+        environment.updatePower(.battery, lowPowerMode: false)
+        let future = Date().addingTimeInterval(25 * 3600)
+        let coordinator = AppMaintenanceCoordinator(library: library, sync: sync, feeds: feeds,
+                                                     environment: environment, now: { future })
+        addTeardownBlock { await coordinator.stop() }
+        coordinator.start()
+        _ = await coordinator.runBackground(.repair, deadline: future.addingTimeInterval(10))
+        let onBattery = await transport.fullActionPulls
+        environment.updatePower(.charging, lowPowerMode: false)
+        environment.updateNetwork(satisfied: true, constrained: false, expensive: true)
+        _ = await coordinator.runBackground(.repair, deadline: future.addingTimeInterval(10))
+        let onExpensive = await transport.fullActionPulls
+        XCTAssertEqual(onExpensive, onBattery)
+        environment.updateNetwork(satisfied: true, constrained: false, expensive: false)
+        _ = await coordinator.runBackground(.repair, deadline: future.addingTimeInterval(10))
+        let onCharging = await transport.fullActionPulls
+        XCTAssertGreaterThan(onCharging, onBattery)
+    }
+    @MainActor
+    func testCursorlessExchangeAdvancesCadenceWithoutRecordingImportSuccess() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let library = try await LibraryStore.open(inMemory: true)
+        let feedURL = URL(string: "https://example.com/feed.xml")!
+        let podcast = Podcast(requestedURL: feedURL, effectiveURL: feedURL, title: "Boundary", episodes: [
+            Episode(guid: "one", title: "One", enclosureURL: URL(string: "https://example.com/one.mp3")!, duration: 100),
+        ])
+        guard case let .followed(feedID) = try await library.follow(podcast) else {
+            return XCTFail("Expected followed podcast")
+        }
+        let episodeID = EpisodeID(feedID: feedID, guid: "one")
+        let suite = "MaintenanceCoordinator.\(UUID().uuidString)"
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let transport = MaintenanceTransport(cursorless: true)
+        let sync = GPodderSyncService(
+            libraryStore: library,
+            playbackController: PlaybackController(library: library, engine: ManualPlaybackEngine()),
+            stateStore: GPodderStateStore(defaultsSuiteName: suite, secrets: MaintenanceSecrets(),
+                                          directory: directory),
+            transportFactory: { _, _, _ in transport }
+        )
+        await sync.connect(serverURL: URL(string: "https://sync.example.com")!,
+                           username: "alice", secret: "secret")
+        let future = Date().addingTimeInterval(25 * 3600)
+        var currentDate = future
+        let environment = MaintenanceEnvironment(monitorSystem: false)
+        environment.updatePower(.battery, lowPowerMode: false)
+        environment.updateNetwork(satisfied: true, constrained: false, expensive: false)
+        let feeds = FeedRefreshService(libraryStore: library, now: { future }, fetch: { _, _, _ in
+            .notModified(FeedResponseMetadata())
+        })
+        let coordinator = AppMaintenanceCoordinator(library: library, sync: sync,
+            feeds: feeds, environment: environment, now: { currentDate })
+        addTeardownBlock { await coordinator.stop() }
+        coordinator.start()
+        _ = await coordinator.runBackground(.short, deadline: future.addingTimeInterval(10))
+        let firstCount = await transport.subscriptionPulls
+        XCTAssertGreaterThan(firstCount, 0)
+        let statuses = try await library.syncDomainStatuses()
+        let playback = try XCTUnwrap(statuses.first { $0.domain == .playback })
+        XCTAssertNil(playback.lastSuccessfulAt)
+        _ = await coordinator.runBackground(.short, deadline: future.addingTimeInterval(10))
+        let secondCount = await transport.subscriptionPulls
+        XCTAssertEqual(secondCount, firstCount)
+
+        let actionsBeforeBoundary = await transport.actionUploads
+        try await library.setPlayed(episodeID, isPlayed: true)
+        coordinator.playbackBoundary()
+        currentDate = future.addingTimeInterval(11)
+        _ = await coordinator.runBackground(.short, deadline: currentDate.addingTimeInterval(10))
+        let actionsAfterBoundary = await transport.actionUploads
+        XCTAssertEqual(actionsAfterBoundary, actionsBeforeBoundary + 1,
+                       "A local played action must upload before the routine exchange cadence")
+        let subscriptionsAfterBoundary = await transport.subscriptionPulls
+        XCTAssertEqual(subscriptionsAfterBoundary, firstCount)
+    }
+
+}
+
+private actor MaintenanceTransport: GPodderTransport {
+    private(set) var fullActionPulls = 0
+    private(set) var subscriptionPulls = 0
+    private(set) var actionUploads = 0
+    private let cursorless: Bool
+    init(cursorless: Bool = false) { self.cursorless = cursorless }
+    func testConnection() async throws -> GPodderServerCapabilities { .init(kind: .standard) }
+    func pullCurrentSubscriptions() async throws -> GPodderSubscriptionPullResult {
+        .init(add: [], remove: [], timestamp: 1)
+    }
+    func pullSubscriptions(since: Int) async throws -> GPodderSubscriptionPullResult {
+        subscriptionPulls += 1
+        return .init(add: [], remove: [], timestamp: max(1, since))
+    }
+    func pushSubscriptions(body: Data) async throws -> GPodderSubscriptionPushResult {
+        .init(rewrites: [], serverTimestamp: 1)
+    }
+    func pullEpisodeActions(query: GPodderEpisodeActionQuery) async throws -> GPodderEpisodeActionPullResult {
+        if query == .full { fullActionPulls += 1 }
+        return .init(actions: [], serverTimestamp: cursorless ? nil : 1)
+    }
+    func pushEpisodeActions(body: Data) async throws -> GPodderEpisodeActionPushResult {
+        actionUploads += 1
+        return .init(rewrites: [], serverTimestamp: 1)
+    }
+}
+
+private final class MaintenanceSecrets: GPodderSecretStoring, @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [String: String] = [:]
+    func value(for key: String) throws -> String? {
+        lock.lock(); defer { lock.unlock() }
+        return values[key]
+    }
+    func set(_ value: String, for key: String) throws {
+        lock.lock(); defer { lock.unlock() }
+        values[key] = value
+    }
+    func removeValue(for key: String) throws {
+        lock.lock(); defer { lock.unlock() }
+        values.removeValue(forKey: key)
+    }
+    func keys(withPrefix prefix: String) throws -> [String] {
+        lock.lock(); defer { lock.unlock() }
+        return values.keys.filter { $0.hasPrefix(prefix) }
     }
 }

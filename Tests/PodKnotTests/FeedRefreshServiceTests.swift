@@ -88,6 +88,59 @@ final class FeedRefreshServiceTests: XCTestCase {
         XCTAssertEqual(fetchCount, 1)
     }
 
+    @MainActor
+    func testTimeoutCommitsFailureAndDefersNextAutomaticAttempt() async throws {
+        let store = try await LibraryStore.open(storeURL: directory.appendingPathComponent("library.store"))
+        guard case let .followed(feedID) = try await store.follow(podcast(episodes: [episode("original")])) else {
+            return XCTFail("Expected follow")
+        }
+        let date = self.date
+        let service = FeedRefreshService(libraryStore: store, now: { date }, requestTimeout: 0.01,
+                                         fetch: { _, _, _ in
+            try await Task.sleep(for: .seconds(30))
+            return .notModified(FeedResponseMetadata())
+        })
+        let first = await service.refreshDueFeeds()
+        XCTAssertEqual(first.failed, 1)
+        XCTAssertEqual(first.attempted, 1)
+        XCTAssertFalse(first.cancelled)
+        XCTAssertGreaterThan(try XCTUnwrap(store.podcast(feedID: feedID)?.nextFeedAttemptAt), date)
+        let second = await service.refreshDueFeeds()
+        XCTAssertEqual(second.attempted, 0)
+    }
+
+    @MainActor
+    func testDetailRefreshInterleavesWithLaterScheduledBatchWithoutDuplicateFetch() async throws {
+        let store = try await LibraryStore.open(storeURL: directory.appendingPathComponent("library.store"))
+        let firstFeed = podcast(episodes: [episode("first")])
+        let otherURL = URL(string: "https://example.com/other.xml")!
+        let secondFeed = Podcast(requestedURL: otherURL, effectiveURL: otherURL,
+                                 title: "Other", episodes: [episode("second")])
+        _ = try await store.follow(firstFeed)
+        _ = try await store.follow(secondFeed)
+        let date = self.date
+        let candidates = try await store.feedRefreshCandidates(now: date)
+        XCTAssertEqual(candidates.count, 2)
+        let firstURL = candidates[0].url
+        let secondID = candidates[1].feedID
+        let gate = FeedFetchGate()
+        let recorder = FeedRequestRecorder()
+        let service = FeedRefreshService(libraryStore: store, now: { date },
+                                         isLowPowerMode: { true }, fetch: { url, validators, _ in
+            await recorder.record(validators)
+            if url == firstURL { await gate.fetchStarted() }
+            return .notModified(FeedResponseMetadata())
+        })
+        let scheduled = Task { await service.refreshDueFeeds() }
+        await gate.waitForStart()
+        let detail = await service.refresh(feedID: secondID, reason: .detail)
+        XCTAssertEqual(detail.succeeded, 1)
+        await gate.release()
+        _ = await scheduled.value
+        let count = await recorder.count
+        XCTAssertEqual(count, 2)
+    }
+
     private func episode(_ guid: String) -> Episode {
         Episode(guid: guid, title: guid, enclosureURL: URL(string: "https://example.com/\(guid).mp3")!)
     }

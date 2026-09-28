@@ -12,23 +12,12 @@ struct LibraryView: View {
     @Environment(LibraryStore.self) private var libraryStore
     @Environment(PlayerProxy.self) private var player
     @Environment(StudioDirectory.self) private var studioDirectory
+    @Environment(DiscoveryClients.self) private var discoveryClients
 
-    @State private var searchText = ""
-    @State private var presentingAddPodcast = false
-    @State private var unfollowFailed = false
-    @State private var pendingUnfollows: Set<FeedID> = []
-    @State private var selectedStudio: StudioRoute?
-    private var podcasts: [StoredPodcast] {
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return libraryStore.libraryList.podcasts }
-        return libraryStore.libraryList.podcasts.filter {
-            $0.title.localizedCaseInsensitiveContains(query)
-                || ($0.author?.localizedCaseInsensitiveContains(query) ?? false)
-        }
-    }
+    @State private var viewModel = LibraryViewModel()
 
     var body: some View {
-        let visiblePodcasts = podcasts
+        let visiblePodcasts = viewModel.podcasts(in: libraryStore)
         Group {
             if libraryStore.libraryList.podcasts.isEmpty {
                 ContentUnavailableView {
@@ -37,12 +26,12 @@ struct LibraryView: View {
                     Text("Add a podcast to start your library.")
                 } actions: {
                     Button("Add Podcast") {
-                        presentingAddPodcast = true
+                        viewModel.presentingAddPodcast = true
                     }
                     .accessibilityIdentifier("library.addPodcast")
                 }
             } else if visiblePodcasts.isEmpty {
-                ContentUnavailableView.search(text: searchText)
+                ContentUnavailableView.search(text: viewModel.searchText)
             } else {
                 List(visiblePodcasts, id: \.feedID) { podcast in
                     NavigationLink(value: podcast.feedID) {
@@ -63,15 +52,13 @@ struct LibraryView: View {
                             episodes: libraryStore.snapshot.episodes.filter { $0.id.feedID == podcast.feedID },
                             current: player.playback.identity?.episodeID ?? libraryStore.snapshot.current,
                             player: player,
-                            isUnfollowing: pendingUnfollows.contains(podcast.feedID),
+                            isUnfollowing: viewModel.pendingUnfollows.contains(podcast.feedID),
                             identifierPrefix: "library.podcast",
-                            studioName: studioName(for: podcast),
-                            openStudio: {
-                                if let author = podcast.author {
-                                    selectedStudio = StudioRoute(name: author)
-                                }
-                            },
-                            unfollow: { unfollow(podcast) }
+                            studioName: viewModel.studioName(
+                                for: podcast, directory: studioDirectory, libraryStore: libraryStore
+                            ),
+                            openStudio: { viewModel.openStudio(for: podcast) },
+                            unfollow: { viewModel.unfollow(podcast, libraryStore: libraryStore) }
                         )
                     }
                     .overlay(alignment: .bottom) {
@@ -98,7 +85,7 @@ struct LibraryView: View {
         .navigationTitle("Library")
         .toolbarTitleDisplayMode(.large)
         .searchable(
-            text: $searchText,
+            text: $viewModel.searchText,
             placement: .navigationBarDrawer(displayMode: .always),
             prompt: "Search Library"
         )
@@ -106,7 +93,7 @@ struct LibraryView: View {
             if !libraryStore.libraryList.podcasts.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        presentingAddPodcast = true
+                        viewModel.presentingAddPodcast = true
                     } label: {
                         Image(systemName: "plus")
                     }
@@ -115,10 +102,10 @@ struct LibraryView: View {
                 }
             }
         }
-        .navigationDestination(isPresented: $presentingAddPodcast) {
-            AddPodcastView(onPlaybackDockScroll: onPlaybackDockScroll)
+        .navigationDestination(isPresented: $viewModel.presentingAddPodcast) {
+            AddPodcastView(clients: discoveryClients, onPlaybackDockScroll: onPlaybackDockScroll)
         }
-        .alert("Couldn’t Unfollow Podcast", isPresented: $unfollowFailed) {
+        .alert("Couldn’t Unfollow Podcast", isPresented: $viewModel.unfollowFailed) {
             Button("OK", role: .cancel) {}
         } message: {
             Text("Try again.")
@@ -126,26 +113,9 @@ struct LibraryView: View {
         .navigationDestination(for: FeedID.self) { feedID in
             PodcastDetailView(feedID: feedID, onPlaybackDockScroll: onPlaybackDockScroll)
         }
-        .navigationDestination(item: $selectedStudio) { studio in
+        .navigationDestination(item: $viewModel.selectedStudio) { studio in
             StudioView(name: studio.name, onPlaybackDockScroll: onPlaybackDockScroll)
         }
     }
 
-    private func studioName(for podcast: StoredPodcast) -> String? {
-        guard let author = podcast.author, !author.isEmpty else { return nil }
-        return studioDirectory.podcasts(for: author, library: libraryStore.snapshot.podcasts).count > 1
-            ? author : nil
-    }
-
-    private func unfollow(_ podcast: StoredPodcast) {
-        guard pendingUnfollows.insert(podcast.feedID).inserted else { return }
-        Task { @MainActor in
-            defer { pendingUnfollows.remove(podcast.feedID) }
-            do {
-                try await libraryStore.unfollow(feedID: podcast.feedID)
-            } catch {
-                unfollowFailed = true
-            }
-        }
-    }
 }

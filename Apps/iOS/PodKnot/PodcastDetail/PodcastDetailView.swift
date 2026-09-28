@@ -15,6 +15,7 @@ struct PodcastDetailView: View {
     let onFollow: ((FeedID) -> Void)?
     let scrollToLatestEpisodes: Bool
     let onPlaybackDockScroll: @MainActor @Sendable (PlaybackDockScrollDirection) -> Void
+    @State private var viewModel = PodcastDetailViewModel()
 
     init(
         feedID: FeedID,
@@ -43,38 +44,22 @@ struct PodcastDetailView: View {
         self.onPlaybackDockScroll = onPlaybackDockScroll
     }
 
-    @State private var unfollowFailed = false
-    @State private var isUnfollowing = false
-    @State private var followFailed = false
-    @State private var isFollowing = false
     @State private var titleMinY = CGFloat.infinity
     @State private var toolbarBottomY: CGFloat = 0
-    @State private var showsStudio = false
-    @State private var showsAbout = false
-
-    @State private var notificationChangeFailed = false
-    @State private var notificationPermissionDenied = false
-    @State private var isChangingNotifications = false
     private var podcast: StoredPodcast? {
         guard let feedID else { return nil }
         return libraryStore.podcast(feedID: feedID)
     }
 
-    private var episodes: [StoredEpisode] {
-        guard let feedID else { return [] }
-        return libraryStore.snapshot.episodes.filter { $0.id.feedID == feedID }
-    }
 
     var body: some View {
         Group {
             if let previewPodcast {
                 previewDetail(previewPodcast)
             } else if let podcast {
-                let podcastEpisodes = episodes
+                let podcastEpisodes = viewModel.episodes(for: podcast.feedID, in: libraryStore)
                 let hasEpisodeArchive = podcastEpisodes.count > 5
-                let displayedEpisodes = RecentEpisodeRules.newestFirst(podcastEpisodes)
-                    .prefix(5)
-                    .map(\.element)
+                let displayedEpisodes = viewModel.recentEpisodes(podcastEpisodes)
 
                 ScrollViewReader { proxy in
                 ScrollView {
@@ -103,8 +88,7 @@ struct PodcastDetailView: View {
                         if hasEpisodeArchive {
                             NavigationLink {
                                 PodcastEpisodesView(
-                                    podcast: podcast,
-                                    episodes: podcastEpisodes,
+                                    feedID: podcast.feedID,
                                     onPlaybackDockScroll: onPlaybackDockScroll
                                 )
                             } label: {
@@ -160,7 +144,7 @@ struct PodcastDetailView: View {
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu {
                             Button("About this podcast", systemImage: "info.circle") {
-                                showsAbout = true
+                                viewModel.showsAbout = true
                             }
                             .accessibilityIdentifier("podcast.detail.about")
                             if let feedID {
@@ -168,9 +152,10 @@ struct PodcastDetailView: View {
                                     "New Episode Notifications",
                                     systemImage: podcast.notificationsEnabled ? "bell.fill" : "bell.slash"
                                 ) {
-                                    toggleNotifications(for: feedID, enabled: !podcast.notificationsEnabled)
+                                    viewModel.toggleNotifications(for: feedID, enabled: !podcast.notificationsEnabled,
+                                                                  notifications: notifications, refresh: feedRefresh)
                                 }
-                                .disabled(isChangingNotifications)
+                                .disabled(viewModel.isChangingNotifications)
                                 .accessibilityValue(podcast.notificationsEnabled ? "On" : "Off")
                                 .accessibilityIdentifier("podcast.notifications.toggle")
                                 if let checked = podcast.lastFeedCheckedAt {
@@ -179,7 +164,7 @@ struct PodcastDetailView: View {
                                 if let next = podcast.nextFeedAttemptAt {
                                     Text("Next feed attempt: \(next.formatted(date: .abbreviated, time: .shortened))")
                                 }
-                                Text(notificationStatusDescription)
+                                Text(viewModel.notificationStatusDescription(notifications))
                                 Divider()
                             }
                             Divider()
@@ -187,11 +172,16 @@ struct PodcastDetailView: View {
                                 episodes: podcastEpisodes,
                                 current: player.playback.identity?.episodeID ?? libraryStore.snapshot.current,
                                 player: player,
-                                isUnfollowing: isUnfollowing,
+                                isUnfollowing: viewModel.isUnfollowing,
                                 identifierPrefix: "podcast",
-                                studioName: studioName(for: podcast),
-                                openStudio: { showsStudio = true },
-                                unfollow: unfollow
+                                studioName: viewModel.studioName(for: podcast, directory: studioDirectory, library: libraryStore),
+                                openStudio: { viewModel.showsStudio = true },
+                                unfollow: {
+                                    if let feedID {
+                                        viewModel.unfollow(feedID, library: libraryStore,
+                                                           notifications: notifications, onSuccess: { dismiss() })
+                                    }
+                                }
                             )
                         } label: {
                             Image(systemName: "ellipsis")
@@ -200,7 +190,7 @@ struct PodcastDetailView: View {
                         .accessibilityIdentifier("podcast.more")
                     }
                 }
-                .navigationDestination(isPresented: $showsStudio) {
+                .navigationDestination(isPresented: $viewModel.showsStudio) {
                     if let author = podcast.author {
                         StudioView(name: author, onPlaybackDockScroll: onPlaybackDockScroll)
                     }
@@ -211,7 +201,7 @@ struct PodcastDetailView: View {
                         onPlaybackDockScroll: onPlaybackDockScroll
                     )
                 }
-                .navigationDestination(isPresented: $showsAbout) {
+                .navigationDestination(isPresented: $viewModel.showsAbout) {
                     PodcastAboutView(
                         title: podcast.title, description: podcast.description,
                         categories: podcast.categories, websiteURL: podcast.websiteURL,
@@ -227,17 +217,17 @@ struct PodcastDetailView: View {
                 .navigationTitle("Podcast")
             }
         }
-        .alert("Couldn’t Unfollow Podcast", isPresented: $unfollowFailed) {
+        .alert("Couldn’t Unfollow Podcast", isPresented: $viewModel.unfollowFailed) {
             Button("OK", role: .cancel) {}
         } message: {
             Text("Try again before leaving this podcast.")
         }
-        .alert("Couldn’t Change Notifications", isPresented: $notificationChangeFailed) {
+        .alert("Couldn’t Change Notifications", isPresented: $viewModel.notificationChangeFailed) {
             Button("OK", role: .cancel) {}
         } message: {
             Text("Please try again.")
         }
-        .alert("Notifications blocked in iOS Settings", isPresented: $notificationPermissionDenied) {
+        .alert("Notifications blocked in iOS Settings", isPresented: $viewModel.notificationPermissionDenied) {
             Button("Open Settings") {
                 if let url = URL(string: UIApplication.openSettingsURLString) {
                     UIApplication.shared.open(url)
@@ -251,8 +241,7 @@ struct PodcastDetailView: View {
         }
         .task(id: feedID) {
             if let feedID {
-                _ = await notifications.authorizationStatus()
-                _ = await feedRefresh.refresh(feedID: feedID, reason: .detail)
+                await viewModel.load(feedID: feedID, notifications: notifications, refresh: feedRefresh)
             }
         }
         .task(id: podcast?.author) {
@@ -273,9 +262,11 @@ struct PodcastDetailView: View {
                     categories: podcast.categories.isEmpty ? previewCategories : podcast.categories,
                     websiteURL: podcast.websiteURL
                 ) {
-                    Button("Follow", action: follow)
+                    Button("Follow") {
+                        viewModel.follow(podcast, library: libraryStore, onFollow: onFollow)
+                    }
                         .buttonStyle(.bordered)
-                        .disabled(isFollowing)
+                        .disabled(viewModel.isFollowing)
                         .accessibilityIdentifier("podcast.follow")
                         .accessibilityLabel("Follow \(podcast.title)")
                 } extra: {
@@ -294,10 +285,7 @@ struct PodcastDetailView: View {
                     ContentUnavailableView("No Episodes", systemImage: "rectangle.stack",
                                            description: Text("This podcast has no episodes yet."))
                 } else {
-                    ForEach(podcast.episodes.sorted {
-                        ($0.publicationDate ?? .distantPast, $0.guid)
-                            > ($1.publicationDate ?? .distantPast, $1.guid)
-                    }, id: \.guid) { episode in
+                    ForEach(viewModel.previewEpisodes(podcast), id: \.guid) { episode in
                         NavigationLink {
                             PodcastPreviewEpisodeDetailView(podcast: podcast, episode: episode)
                         } label: {
@@ -320,30 +308,13 @@ struct PodcastDetailView: View {
         .accessibilityIdentifier("podcast.preview")
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
-        .alert("Couldn’t Follow Podcast", isPresented: $followFailed) {
+        .alert("Couldn’t Follow Podcast", isPresented: $viewModel.followFailed) {
             Button("OK", role: .cancel) {}
         } message: {
             Text("Try again before leaving this preview.")
         }
     }
 
-    private func follow() {
-        guard let previewPodcast, !isFollowing else { return }
-        isFollowing = true
-        Task { @MainActor in
-            defer { isFollowing = false }
-            do {
-                let feedID: FeedID
-                switch try await libraryStore.follow(previewPodcast) {
-                case .followed(let id), .alreadyFollowing(let id):
-                    feedID = id
-                }
-                onFollow?(feedID)
-            } catch {
-                followFailed = true
-            }
-        }
-    }
 
     private func episodeSectionTitle(_ title: String) -> some View {
         Text(title)
@@ -360,7 +331,8 @@ struct PodcastDetailView: View {
             artworkURL: podcast.artworkURL,
             episodeSummary: episodeSummary(for: episodes),
             categories: podcast.categories,
-            onAuthorTap: studioName(for: podcast) == nil ? nil : { showsStudio = true },
+            onAuthorTap: viewModel.studioName(for: podcast, directory: studioDirectory, library: libraryStore) == nil
+                ? nil : { viewModel.showsStudio = true },
             onTitleMinY: { minY in
                 withAnimation(.easeInOut(duration: 0.2)) {
                     titleMinY = minY
@@ -382,55 +354,11 @@ struct PodcastDetailView: View {
         )
     }
 
-    private func studioName(for podcast: StoredPodcast) -> String? {
-        guard let author = podcast.author, !author.isEmpty else { return nil }
-        return studioDirectory.podcasts(for: author, library: libraryStore.snapshot.podcasts).count > 1
-            ? author : nil
-    }
 
     private func episodeSummary(for episodes: [StoredEpisode]) -> String {
         "\(episodes.count) \(episodes.count == 1 ? "episode" : "episodes")"
     }
 
-    private var notificationStatusDescription: String {
-        switch notifications.permissionStatus {
-        case .authorized, .provisional, .ephemeral: "Alerts allowed"
-        case .denied: "Alerts blocked in iOS Settings"
-        default: "Notification permission not requested"
-        }
-    }
-
-    private func toggleNotifications(for feedID: FeedID, enabled: Bool) {
-        guard !isChangingNotifications else { return }
-        isChangingNotifications = true
-        Task { @MainActor in
-            defer { isChangingNotifications = false }
-            do {
-                let permission = try await notifications.setEnabled(enabled, for: feedID)
-                if enabled {
-                    if permission == .denied { notificationPermissionDenied = true }
-                    _ = await feedRefresh.refresh(feedID: feedID, reason: .notificationBaseline)
-                }
-            } catch {
-                notificationChangeFailed = true
-            }
-        }
-    }
-
-    private func unfollow() {
-        guard let feedID, !isUnfollowing else { return }
-        isUnfollowing = true
-        Task { @MainActor in
-            defer { isUnfollowing = false }
-            do {
-                try await libraryStore.unfollow(feedID: feedID)
-                await notifications.suppressPending(for: feedID)
-                dismiss()
-            } catch {
-                unfollowFailed = true
-            }
-        }
-    }
 }
 
 struct PodcastOverviewHeader<Status: View, Extra: View>: View {

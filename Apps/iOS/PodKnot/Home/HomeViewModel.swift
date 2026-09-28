@@ -1,0 +1,87 @@
+import Observation
+import PodKnotCore
+
+@MainActor @Observable
+final class HomeViewModel {
+    enum ReleaseRoute: Hashable, Identifiable {
+        case episode(EpisodeID)
+        case podcast(FeedID)
+
+        var id: Self { self }
+    }
+
+    struct Release: Identifiable {
+        let podcast: StoredPodcast
+        let episode: StoredEpisode
+        var count: Int
+        var id: EpisodeID { episode.id }
+    }
+
+    var markingPlayedFailed = false
+    var selectedRelease: ReleaseRoute?
+
+    private func followedEpisodes(in libraryStore: LibraryStore) -> [StoredEpisode] {
+        let followedFeedIDs = Set(libraryStore.snapshot.podcasts.map(\.feedID))
+        return libraryStore.snapshot.episodes.filter { followedFeedIDs.contains($0.id.feedID) }
+    }
+
+    func continueListening(in libraryStore: LibraryStore) -> [StoredEpisode] {
+        followedEpisodes(in: libraryStore)
+            .filter {
+                ($0.id == libraryStore.snapshot.current || $0.isListened)
+                    && !$0.isPlayed
+            }
+            .sorted {
+                ($0.lastListenedAt ?? .distantPast, $0.publicationDate ?? .distantPast, $0.id.guid)
+                    > ($1.lastListenedAt ?? .distantPast, $1.publicationDate ?? .distantPast, $1.id.guid)
+            }
+            .prefix(3)
+            .map { $0 }
+    }
+
+    func newReleases(in libraryStore: LibraryStore) -> [Release] {
+        let podcastsByFeed = Dictionary(
+            uniqueKeysWithValues: libraryStore.snapshot.podcasts.map { ($0.feedID, $0) }
+        )
+        var indicesByFeed = [FeedID: Int]()
+        var releases = [Release]()
+        for episode in RecentEpisodeRules.newEpisodes(
+            followedEpisodes(in: libraryStore), excluding: libraryStore.snapshot.current
+        ) {
+            if let index = indicesByFeed[episode.id.feedID] {
+                releases[index].count += 1
+            } else if let podcast = podcastsByFeed[episode.id.feedID] {
+                indicesByFeed[episode.id.feedID] = releases.count
+                releases.append(Release(podcast: podcast, episode: episode, count: 1))
+            }
+        }
+        return releases
+    }
+
+    func select(_ release: Release) {
+        selectedRelease = release.count == 1
+            ? .episode(release.episode.id) : .podcast(release.podcast.feedID)
+    }
+
+    func play(_ episodeID: EpisodeID, player: PlayerProxy) {
+        if player.playback.identity?.episodeID == episodeID {
+            switch player.playback.state {
+            case .playing: player.togglePlayPause()
+            case .paused, .buffering: player.resumePlayback()
+            default: player.playEpisode(episodeID)
+            }
+        } else {
+            player.playEpisode(episodeID)
+        }
+    }
+
+    func markPlayed(_ episodeID: EpisodeID, actions: EpisodeActions) {
+        Task {
+            do {
+                try await actions.setPlayed(episodeID, isPlayed: true)
+            } catch {
+                markingPlayedFailed = true
+            }
+        }
+    }
+}

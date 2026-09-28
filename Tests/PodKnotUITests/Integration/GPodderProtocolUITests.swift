@@ -105,7 +105,10 @@ final class GPodderProtocolUITests: PodKnotUITestCase, @unchecked Sendable {
         XCTAssertEqual(playPause.label, "Pause")
         playPause.tap()
 
-        let actionRequest = try XCTUnwrap(server.waitForAction(timeout: 10))
+        // Allow the ten-second boundary coalescing window plus the network exchange.
+        let actionRequest = try XCTUnwrap(
+            server.waitForAction(timeout: 20), "Requests: \(server.requestPaths)"
+        )
         XCTAssertEqual(actionRequest.method, "POST")
         XCTAssertEqual(actionRequest.path, "/index.php/apps/gpoddersync/episode_action/create")
     }
@@ -291,7 +294,7 @@ final class GPodderProtocolUITests: PodKnotUITestCase, @unchecked Sendable {
             .matching(NSPredicate(format: "label CONTAINS %@", "repair-only"))
             .firstMatch
         XCTAssertFalse(remoteFeed.exists, "A device delta cannot reveal an account-wide change it did not return")
-        XCTAssertTrue(app.descendants(matching: .any)["Atlas Signals, PodKnot"].exists)
+        XCTAssertTrue(app.staticTexts["Atlas Signals"].exists)
 
         openGPodderSettings()
         let repair = app.buttons["sync.repair"]
@@ -300,7 +303,7 @@ final class GPodderProtocolUITests: PodKnotUITestCase, @unchecked Sendable {
         repair.tap()
         tab("Library").tap()
         XCTAssertTrue(remoteFeed.waitForExistence(timeout: 20))
-        XCTAssertTrue(app.descendants(matching: .any)["Atlas Signals, PodKnot"].exists)
+        XCTAssertTrue(app.staticTexts["Atlas Signals"].exists)
         XCTAssertTrue(server.orderedRequests.dropFirst(repairStart).contains {
             $0.method == "GET" && $0.path == "/subscriptions/\(username).json"
         })
@@ -475,7 +478,7 @@ final class GPodderProtocolUITests: PodKnotUITestCase, @unchecked Sendable {
         XCTAssertTrue(libraryTab.isHittable)
         libraryTab.tap()
         XCTAssertTrue(app.navigationBars["Library"].waitForExistence(timeout: 5))
-        let podcast = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
+        let podcast = app.cells.containing(.staticText, identifier: "Atlas Signals").firstMatch
         XCTAssertTrue(podcast.waitForExistence(timeout: 5))
         podcast.tap()
         XCTAssertTrue(app.staticTexts["podcast.detail.title"].waitForExistence(timeout: 5))

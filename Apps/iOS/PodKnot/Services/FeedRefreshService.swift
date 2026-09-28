@@ -29,6 +29,7 @@ final class FeedRefreshService {
     @ObservationIgnored private let fetch: Fetch
     @ObservationIgnored private let now: @Sendable () -> Date
     @ObservationIgnored private let isLowPowerMode: @Sendable () -> Bool
+    @ObservationIgnored private let requestTimeout: TimeInterval
     @ObservationIgnored private var activeFeeds = Set<FeedID>()
     @ObservationIgnored private var notificationService: EpisodeNotificationService?
 
@@ -37,11 +38,13 @@ final class FeedRefreshService {
         rssClient: RSSClient = RSSClient(),
         now: @escaping @Sendable () -> Date = Date.init,
         isLowPowerMode: @escaping @Sendable () -> Bool = { ProcessInfo.processInfo.isLowPowerModeEnabled },
+        requestTimeout: TimeInterval = 20,
         fetch: Fetch? = nil
     ) {
         self.libraryStore = libraryStore
         self.now = now
         self.isLowPowerMode = isLowPowerMode
+        self.requestTimeout = requestTimeout
         self.fetch = fetch ?? { url, validators, date in
             try await rssClient.fetch(
                 url: url, validators: validators, now: date,
@@ -79,17 +82,18 @@ final class FeedRefreshService {
                     break
                 }
                 let end = min(start + concurrency, candidates.count)
-                let batch = candidates[start..<end].filter { !activeFeeds.contains($0.feedID) }
+                let batch = candidates[start..<end]
                 var started: [FeedRefreshCandidate] = []
                 for candidate in batch {
                     guard !Task.isCancelled, deadline.map({ now() < $0 }) ?? true else {
                         summary.cancelled = true
                         break
                     }
-                    // Reserve before the actor hop so concurrent refreshes cannot start the same feed.
-                    activeFeeds.insert(candidate.feedID)
+                    guard activeFeeds.insert(candidate.feedID).inserted else { continue }
                     do {
-                        if try await libraryStore.beginFeedAttempt(feedID: candidate.feedID, at: now()) {
+                        if try await libraryStore.beginFeedAttempt(
+                            feedID: candidate.feedID, at: now(), force: reason.forcesRevalidation
+                        ) {
                             started.append(candidate)
                         } else {
                             activeFeeds.remove(candidate.feedID)
@@ -102,12 +106,13 @@ final class FeedRefreshService {
                 }
                 guard !started.isEmpty else { continue }
                 let fetch = self.fetch
+                let timeout = requestTimeout
                 let date = now()
                 let outcomes = await withTaskGroup(of: (FeedID, FeedRefreshCommitOutcome?).self) { group in
                     for candidate in started {
                         group.addTask {
-                            let remaining = deadline.map { $0.timeIntervalSince(date) } ?? 20
-                            let requestDeadline = Date().addingTimeInterval(min(20, remaining))
+                            let remaining = deadline.map { $0.timeIntervalSince(date) } ?? timeout
+                            let requestDeadline = Date().addingTimeInterval(min(timeout, remaining))
                             do {
                                 let outcome = try await Self.fetchUntil(
                                     requestDeadline, url: candidate.url, validators: candidate.validators,
@@ -122,7 +127,7 @@ final class FeedRefreshService {
                                     return (candidate.feedID, .failed(metadata?.retryAfter))
                                 }
                             } catch is CancellationError {
-                                return (candidate.feedID, nil)
+                                return (candidate.feedID, Task.isCancelled ? nil : .failed(nil))
                             } catch {
                                 return (candidate.feedID, .failed(nil))
                             }
@@ -175,9 +180,9 @@ final class FeedRefreshService {
             group.addTask { try await fetch(url, validators, date) }
             group.addTask {
                 let interval = deadline.timeIntervalSinceNow
-                guard interval > 0 else { throw CancellationError() }
+                guard interval > 0 else { throw FeedRequestTimeout() }
                 try await Task.sleep(for: .seconds(interval))
-                throw CancellationError()
+                throw FeedRequestTimeout()
             }
             defer { group.cancelAll() }
             guard let result = try await group.next() else { throw CancellationError() }
@@ -185,3 +190,5 @@ final class FeedRefreshService {
         }
     }
 }
+
+private struct FeedRequestTimeout: Error {}

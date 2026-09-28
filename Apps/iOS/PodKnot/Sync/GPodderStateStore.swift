@@ -300,6 +300,10 @@ actor GPodderStateStore {
         for orphan in try secrets.keys(withPrefix: Self.credentialPrefix) where orphan != key {
             try secrets.removeValue(for: orphan)
         }
+        if key == nil {
+            try secrets.removeValue(for: Key.password)
+            try secrets.removeValue(for: Key.appToken)
+        }
     }
 
     /// Copies the selected legacy secret; the caller must durably commit the returned pointer.

@@ -111,6 +111,41 @@ final class PlaybackControllerTests: XCTestCase {
     }
 
     @MainActor
+    func testChapterStartOnNoncurrentEpisodeWinsSelectionAndSurvivesRelaunch() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let storeURL = directory.appendingPathComponent("library.store")
+        let fixture = try await makeFixture(storeURL: storeURL)
+        try await seedPlayback(fixture.firstEpisode, position: 12, in: fixture.store)
+        try await seedPlayback(fixture.secondEpisode, position: 12, in: fixture.store)
+
+        let engine = ManualPlaybackEngine(automaticallyPrepare: false)
+        let controller = PlaybackController(library: fixture.store, engine: engine)
+        let proxy = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
+        proxy.playEpisode(fixture.firstEpisode, startingAt: 46)
+        let identity = try XCTUnwrap(proxy.playback.identity)
+        XCTAssertEqual(proxy.clock.position, 46)
+        try await controller.flushPersistence()
+        XCTAssertEqual(fixture.store.snapshot.current, fixture.firstEpisode)
+        XCTAssertEqual(fixture.store.snapshot.position, 46)
+        XCTAssertFalse(engine.commands.contains {
+            if case .seek(identity, position: 12, seekGeneration: _) = $0 { return true }
+            return false
+        })
+
+        let reopened = try await LibraryStore.open(storeURL: storeURL)
+        let restoredEngine = ManualPlaybackEngine(automaticallyPrepare: false)
+        let restored = PlaybackController(library: reopened, engine: restoredEngine)
+        XCTAssertEqual(restored.projection.playback.identity?.episodeID, identity.episodeID)
+        XCTAssertEqual(restored.projection.clock.position, 46)
+        XCTAssertTrue(restoredEngine.commands.contains {
+            if case .replace(_, position: 46, rate: _, shouldPlay: false) = $0 { return true }
+            return false
+        })
+    }
+
+    @MainActor
     func testActiveEpisodeIDOnlyDuringActiveTransportStates() async throws {
         let fixture = try await makeFixture()
         let engine = ManualPlaybackEngine(automaticallyPrepare: false)
@@ -658,6 +693,28 @@ final class PlaybackControllerTests: XCTestCase {
             if case .replace = $0 { return true }
             return false
         })
+        XCTAssertFalse(fixture.store.episode(id: fixture.firstEpisode)?.isPlayed == true)
+    }
+
+    @MainActor
+    func testChapterStartDuringPlayedReplaySurvivesDeferredItemReplacement() async throws {
+        let fixture = try await makeFixture()
+        try await fixture.store.setPlayed(fixture.firstEpisode, isPlayed: true)
+        let engine = ManualPlaybackEngine(automaticallyPrepare: false)
+        let controller = PlaybackController(library: fixture.store, engine: engine)
+        controller.playEpisode(fixture.firstEpisode, startingAt: 64)
+
+        XCTAssertEqual(controller.projection.clock.position, 64)
+        XCTAssertFalse(engine.commands.contains {
+            if case .replace = $0 { return true }
+            return false
+        })
+        try await controller.flushPersistence()
+        XCTAssertTrue(engine.commands.contains {
+            if case .replace(_, position: 64, rate: _, shouldPlay: true) = $0 { return true }
+            return false
+        })
+        XCTAssertEqual(fixture.store.snapshot.position, 64)
         XCTAssertFalse(fixture.store.episode(id: fixture.firstEpisode)?.isPlayed == true)
     }
 

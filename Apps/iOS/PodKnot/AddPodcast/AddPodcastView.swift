@@ -3,65 +3,38 @@ import SwiftUI
 
 struct AddPodcastView: View {
 
-    private enum Destination: Hashable {
-        case preview(Podcast, [PodcastCategory])
-        case detail(FeedID)
-    }
-
     @Environment(LibraryStore.self) private var libraryStore
 
-    private let directoryClient: PodcastDirectoryClient
-    private let rssClient: RSSClient
     private let onPlaybackDockScroll: @MainActor @Sendable (PlaybackDockScrollDirection) -> Void
 
-    @State private var destination: Destination?
-    @State private var query = ""
-    @State private var rssPodcast: Podcast?
-    @State private var selectedRSSResult = false
-    @State private var directoryOutcome: DirectorySearchOutcome?
-    @State private var feedFailure: LoadingFailure?
-    @State private var loading = false
-    @State private var requestID = UUID()
-    @State private var requestTask: Task<Void, Never>?
-    @State private var selectedFeedURL: URL?
-    @State private var loadingFeed = false
+    @State private var viewModel: AddPodcastViewModel
 
-    init(onPlaybackDockScroll: @escaping @MainActor @Sendable (PlaybackDockScrollDirection) -> Void = { _ in }) {
+    init(
+        clients: DiscoveryClients,
+        onPlaybackDockScroll: @escaping @MainActor @Sendable (PlaybackDockScrollDirection) -> Void = { _ in }
+    ) {
+        _viewModel = State(initialValue: AddPodcastViewModel(directoryClient: clients.directory, rssClient: clients.rss))
         self.onPlaybackDockScroll = onPlaybackDockScroll
-#if DEBUG
-        if let scenario = UITestFixtureCatalog.currentScenario {
-            directoryClient = UITestFixtureCatalog.directoryClient(for: scenario)
-            rssClient = UITestFixtureCatalog.rssClient(for: scenario)
-        } else {
-            directoryClient = PodcastDirectoryClient()
-            rssClient = RSSClient()
-        }
-#else
-        directoryClient = PodcastDirectoryClient()
-        rssClient = RSSClient()
-#endif
     }
 
     var body: some View {
         content
             .navigationTitle("Find Podcasts")
             .navigationBarTitleDisplayMode(.large)
-            .navigationDestination(item: $destination) { destination in
+            .navigationDestination(item: $viewModel.destination) { destination in
                 switch destination {
                 case .preview(let podcast, let categories):
                     PodcastDetailView(
                         podcast: podcast,
                         previewCategories: categories,
-                        onFollow: { feedID in self.destination = .detail(feedID) },
+                        onFollow: { feedID in viewModel.followed(feedID) },
                         onPlaybackDockScroll: onPlaybackDockScroll
                     )
                 case .detail(let feedID):
                     PodcastDetailView(feedID: feedID, onPlaybackDockScroll: onPlaybackDockScroll)
                 }
             }
-            .onDisappear {
-                requestTask?.cancel()
-            }
+            .onDisappear { viewModel.cancelSearch() }
     }
 
     private var content: some View {
@@ -70,21 +43,16 @@ struct AddPodcastView: View {
                 Text("Search by name. RSS links work too.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                if loading {
+                if viewModel.loading {
                     loadingStatusCard
-                } else if let directoryOutcome {
+                } else if let directoryOutcome = viewModel.directoryOutcome {
                     directoryContent(for: directoryOutcome)
-                } else if let rssPodcast {
+                } else if let rssPodcast = viewModel.rssPodcast {
                     Text("Podcast from RSS feed")
                         .font(.headline)
                         .accessibilityAddTraits(.isHeader)
                     Button {
-                        if let followed = libraryStore.podcast(url: rssPodcast.requestedURL)
-                            ?? libraryStore.podcast(url: rssPodcast.effectiveURL) {
-                            destination = .detail(followed.feedID)
-                        } else {
-                            destination = .preview(rssPodcast, [])
-                        }
+                        viewModel.selectRSSResult(in: libraryStore)
                     } label: {
                         podcastResultLabel(
                             title: rssPodcast.title,
@@ -95,7 +63,7 @@ struct AddPodcastView: View {
                     .buttonStyle(.plain)
                     .padding(.horizontal, -20)
                     .accessibilityIdentifier("rss.result")
-                } else if let feedFailure {
+                } else if let feedFailure = viewModel.feedFailure {
                     feedFailureCard(feedFailure)
                 } else {
                     VStack(alignment: .leading, spacing: 20) {
@@ -113,13 +81,13 @@ struct AddPodcastView: View {
         }
         .background(Color(uiColor: .systemGroupedBackground))
         .searchable(
-            text: $query,
+            text: $viewModel.query,
             placement: .navigationBarDrawer(displayMode: .always),
             prompt: "Podcast name or feed link"
         )
         .textInputAutocapitalization(.never)
         .submitLabel(.search)
-        .onSubmit(of: .search, search)
+        .onSubmit(of: .search) { viewModel.search(in: libraryStore) }
     }
 
     private var loadingStatusCard: some View {
@@ -128,9 +96,9 @@ struct AddPodcastView: View {
                 ProgressView()
                     .controlSize(.regular)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(loadingFeed ? "Loading Feed" : "Searching Podcasts")
+                    Text(viewModel.loadingFeed ? "Loading Feed" : "Searching Podcasts")
                         .font(.headline)
-                    Text(loadingFeed ? "Loading podcast from RSS feed." : "Looking for matching podcasts.")
+                    Text(viewModel.loadingFeed ? "Loading podcast from RSS feed." : "Looking for matching podcasts.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
@@ -158,7 +126,7 @@ struct AddPodcastView: View {
             .padding(.horizontal, -20)
             .background(Color(uiColor: .secondarySystemGroupedBackground))
 
-            if let feedFailure {
+            if let feedFailure = viewModel.feedFailure {
                 feedFailureCard(feedFailure)
             }
         case .noResults:
@@ -169,8 +137,7 @@ struct AddPodcastView: View {
                     Text("Try a different search.")
                         .foregroundStyle(.secondary)
                     Button("Change Search") {
-                        query = ""
-                        directoryOutcome = nil
+                        viewModel.changeSearch()
                     }
                     .buttonStyle(.bordered)
                 }
@@ -180,9 +147,9 @@ struct AddPodcastView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Label("Couldn’t Search Podcasts", systemImage: "wifi.exclamationmark")
                         .font(.title3.weight(.semibold))
-                    Text(directoryFailureDescription(for: failure))
+                    Text(viewModel.directoryFailureDescription(for: failure))
                         .foregroundStyle(.secondary)
-                    Button("Try Again", action: searchByName)
+                    Button("Try Again") { viewModel.searchByName() }
                         .buttonStyle(.bordered)
                 }
             }
@@ -191,7 +158,7 @@ struct AddPodcastView: View {
 
     private func directoryResultRow(_ podcast: DirectoryPodcast) -> some View {
         Button {
-            previewFeed(at: podcast.feedURL)
+            viewModel.previewFeed(at: podcast.feedURL, in: libraryStore)
         } label: {
             podcastResultLabel(
                 title: podcast.title,
@@ -200,7 +167,7 @@ struct AddPodcastView: View {
             )
         }
         .buttonStyle(.plain)
-        .accessibilityIdentifier(resultIdentifier(for: podcast))
+        .accessibilityIdentifier(viewModel.resultIdentifier(for: podcast))
         .accessibilityLabel([podcast.title, podcast.author].compactMap { $0 }.joined(separator: ", "))
         .accessibilityHint("Previews this podcast before following.")
     }
@@ -223,163 +190,16 @@ struct AddPodcastView: View {
         .contentShape(Rectangle())
     }
 
-    private var canRetryFeed: Bool {
-        guard let feedFailure = feedFailure, selectedFeedURL != nil else { return false }
-        if case .invalidInput = feedFailure {
-            return false
-        }
-        return true
-    }
-    private func search() {
-        let input = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !input.isEmpty else { return }
-        rssPodcast = nil
-        directoryOutcome = nil
-        feedFailure = nil
-        if input.contains("://") || input.lowercased().hasPrefix("www.") {
-            guard let url = FeedURLNormalizer.normalize(input) else {
-                feedFailure = .invalidInput
-                return
-            }
-            previewFeed(at: url, showRSSResult: true)
-        } else {
-            searchByName()
-        }
-    }
-    private func searchByName() {
-        let submittedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !submittedQuery.isEmpty else {
-            directoryOutcome = .failure(.invalidInput)
-            return
-        }
-        requestTask?.cancel()
-        let id = UUID()
-        requestID = id
-        loading = true
-        directoryOutcome = nil
-        feedFailure = nil
-        loadingFeed = false
-        let client = directoryClient
-
-        requestTask = Task {
-            do {
-                let outcome = try await client.search(query: submittedQuery)
-                guard requestID == id, !Task.isCancelled else { return }
-                directoryOutcome = outcome
-                loading = false
-            } catch is CancellationError {
-                return
-            } catch {
-                guard requestID == id, !Task.isCancelled else { return }
-                directoryOutcome = .failure(.transport(.unknown))
-                loading = false
-            }
-        }
-    }
-
-
-    private func previewFeed(at url: URL, showRSSResult: Bool = false) {
-        requestTask?.cancel()
-        let id = UUID()
-        requestID = id
-        feedFailure = nil
-        selectedRSSResult = showRSSResult
-        if !showRSSResult, let followed = libraryStore.podcast(url: url) {
-            loading = false
-            loadingFeed = false
-            destination = .detail(followed.feedID)
-            return
-        }
-        loading = true
-        loadingFeed = true
-        selectedFeedURL = url
-        let client = rssClient
-
-        let directoryCategories: [PodcastCategory]
-        if !showRSSResult, case .success(let results) = directoryOutcome {
-            directoryCategories = results.first { $0.feedURL == url }?.categories ?? []
-        } else {
-            directoryCategories = []
-        }
-
-        requestTask = Task {
-            do {
-                let outcome = try await client.preview(url: url)
-                guard requestID == id, !Task.isCancelled else { return }
-                loading = false
-                switch outcome {
-                case .success(let podcast):
-                    if showRSSResult {
-                        rssPodcast = podcast
-                    } else if let followed = libraryStore.podcast(url: podcast.requestedURL)
-                        ?? libraryStore.podcast(url: podcast.effectiveURL) {
-                        destination = .detail(followed.feedID)
-                    } else {
-                        destination = .preview(podcast, directoryCategories)
-                    }
-                case .failure(let failure):
-                    feedFailure = failure
-                }
-            } catch is CancellationError {
-                return
-            } catch {
-                guard requestID == id, !Task.isCancelled else { return }
-                loading = false
-                feedFailure = .transport(.unknown)
-            }
-        }
-    }
-
-    private func retryFeed() {
-        if let selectedFeedURL {
-            previewFeed(at: selectedFeedURL, showRSSResult: selectedRSSResult)
-        }
-    }
-
-    private func resultIdentifier(for podcast: DirectoryPodcast) -> String {
-        let firstWord = podcast.title
-            .lowercased()
-            .split(whereSeparator: { !$0.isLetter && !$0.isNumber })
-            .first
-            .map(String.init) ?? "podcast"
-        return "directory.result.\(firstWord)"
-    }
-
-    private func directoryFailureDescription(for failure: LoadingFailure) -> String {
-        switch failure {
-        case .invalidInput:
-            "Enter a podcast name to search."
-        case .httpStatus(let status):
-            "The directory returned HTTP \(status). Try again shortly."
-        case .transport, .decoding:
-            "Check your connection and try again."
-        case .invalidFeed:
-            "The directory returned an invalid response. Try again."
-        }
-    }
-
-    private func feedFailureDescription(for failure: LoadingFailure) -> String {
-        switch failure {
-        case .invalidInput:
-            "Enter a valid HTTP or HTTPS RSS address."
-        case .invalidFeed, .decoding:
-            "This address does not contain a usable podcast feed."
-        case .httpStatus(let status):
-            "The feed returned HTTP \(status). Check the address and try again."
-        case .transport:
-            "Check your connection and try again."
-        }
-    }
 
     private func feedFailureCard(_ failure: LoadingFailure) -> some View {
         AddPodcastCard {
             VStack(alignment: .leading, spacing: 12) {
                 Label("Couldn’t Load Feed", systemImage: "exclamationmark.triangle")
                     .font(.title3.weight(.semibold))
-                Text(feedFailureDescription(for: failure))
+                Text(viewModel.feedFailureDescription(for: failure))
                     .foregroundStyle(.secondary)
-                if canRetryFeed {
-                    Button("Try Again", action: retryFeed)
+                if viewModel.canRetryFeed {
+                    Button("Try Again") { viewModel.retryFeed(in: libraryStore) }
                         .buttonStyle(.bordered)
                 }
             }

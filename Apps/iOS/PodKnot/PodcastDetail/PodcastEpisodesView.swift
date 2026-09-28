@@ -2,54 +2,20 @@ import PodKnotCore
 import SwiftUI
 
 struct PodcastEpisodesView: View {
-    private enum SortOrder {
-        case newest, oldest
 
-        var title: String {
-            switch self {
-            case .newest: "Newest first"
-            case .oldest: "Oldest first"
-            }
-        }
-    }
-
-    let podcast: StoredPodcast
-    let episodes: [StoredEpisode]
+    @Environment(LibraryStore.self) private var libraryStore
+    let feedID: FeedID
     let onPlaybackDockScroll: @MainActor @Sendable (PlaybackDockScrollDirection) -> Void
 
-    @State private var searchText = ""
-    @State private var sortOrder = SortOrder.newest
-    @State private var hidesPlayed = false
-
-    private var displayedEpisodes: [StoredEpisode] {
-        let matchingEpisodes = episodes.filter { episode in
-            searchText.isEmpty
-                || episode.title.localizedCaseInsensitiveContains(searchText)
-                || (episode.description?.localizedCaseInsensitiveContains(searchText) ?? false)
-        }
-
-        let unplayedEpisodes = hidesPlayed
-            ? matchingEpisodes.filter {
-                !$0.isPlayed
-            }
-            : matchingEpisodes
-
-        return Array(unplayedEpisodes.enumerated())
-            .sorted { lhs, rhs in
-                let lhsDate = lhs.element.publicationDate ?? .distantPast
-                let rhsDate = rhs.element.publicationDate ?? .distantPast
-                guard lhsDate != rhsDate else {
-                    return sortOrder == .newest ? lhs.offset < rhs.offset : lhs.offset > rhs.offset
-                }
-                return sortOrder == .newest ? lhsDate > rhsDate : lhsDate < rhsDate
-            }
-            .map(\.element)
-    }
+    @State private var viewModel = PodcastEpisodesViewModel()
 
     var body: some View {
+        let podcast = libraryStore.podcast(feedID: feedID)
+        let episodes = viewModel.episodes(for: feedID, library: libraryStore)
+        let displayedEpisodes = viewModel.displayedEpisodes(episodes)
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                Text("\(podcast.title) · \(episodes.count) episodes")
+                Text("\(podcast?.title ?? "Podcast") · \(episodes.count) episodes")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 20)
@@ -58,7 +24,7 @@ struct PodcastEpisodesView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
                         .foregroundStyle(.secondary)
-                    TextField("Search episodes", text: $searchText)
+                    TextField("Search episodes", text: $viewModel.searchText)
                 }
                 .padding(.horizontal, 12)
                 .frame(maxWidth: .infinity)
@@ -73,27 +39,27 @@ struct PodcastEpisodesView: View {
                 HStack {
                     Menu {
                         Button("Newest first") {
-                            sortOrder = .newest
+                            viewModel.sortOrder = .newest
                         }
                         Button("Oldest first") {
-                            sortOrder = .oldest
+                            viewModel.sortOrder = .oldest
                         }
                     } label: {
                         HStack(spacing: 8) {
-                            Text(sortOrder.title)
+                            Text(viewModel.sortOrder.title)
                             Image(systemName: "chevron.down")
                                 .font(.caption.weight(.semibold))
                         }
                     }
                     .menuIndicator(.hidden)
                     .accessibilityIdentifier("podcast.episodes.sort")
-                    .accessibilityLabel(sortOrder.title)
+                    .accessibilityLabel(viewModel.sortOrder.title)
 
                     Spacer(minLength: 0)
 
                     HStack(spacing: 7) {
                         Text("Hide played")
-                        Toggle("", isOn: $hidesPlayed)
+                        Toggle("", isOn: $viewModel.hidesPlayed)
                             .labelsHidden()
                             .accessibilityIdentifier("podcast.episodes.hidePlayed")
                     }
@@ -112,7 +78,7 @@ struct PodcastEpisodesView: View {
                 } else {
                     PodcastEpisodeRows(
                         episodes: displayedEpisodes,
-                        podcastArtworkURL: podcast.artworkURL,
+                        podcastArtworkURL: podcast?.artworkURL,
                         onPlaybackDockScroll: onPlaybackDockScroll
                     )
                 }
@@ -129,13 +95,13 @@ struct PodcastEpisodeRows: View {
     @Environment(DownloadService.self) private var downloads
     @Environment(LibraryStore.self) private var libraryStore
     @Environment(PlayerProxy.self) private var player
+    @Environment(EpisodeActions.self) private var episodeActions
 
     let episodes: [StoredEpisode]
     let podcastArtworkURL: URL?
     let onPlaybackDockScroll: @MainActor @Sendable (PlaybackDockScrollDirection) -> Void
 
-    @State private var playedMutationFailed = false
-    @State private var pendingPlayedMutations: Set<EpisodeID> = []
+    @State private var viewModel = PodcastEpisodeRowsViewModel()
 
     var body: some View {
         LazyVStack(spacing: 0) {
@@ -164,7 +130,7 @@ struct PodcastEpisodeRows: View {
                     .accessibilityLabel(episode.title)
 
                     Button {
-                        primaryAction(for: episode)
+                        viewModel.primaryAction(for: episode, player: player)
                     } label: {
                         VStack(spacing: 3) {
                             Image(systemName: presentation.state.actionSymbol)
@@ -176,7 +142,7 @@ struct PodcastEpisodeRows: View {
                         .frame(width: 52, height: 52)
                     }
                     .accessibilityLabel(
-                        "\(primaryLabel(for: episode, state: presentation.state)) \(episode.title)"
+                        "\(viewModel.primaryLabel(for: episode, state: presentation.state, player: player)) \(episode.title)"
                     )
                     .accessibilityIdentifier("podcast.episode.primaryAction")
                 }
@@ -191,7 +157,7 @@ struct PodcastEpisodeRows: View {
                 }
             }
         }
-        .alert("Couldn’t Update Episode", isPresented: $playedMutationFailed) {
+        .alert("Couldn’t Update Episode", isPresented: $viewModel.playedMutationFailed) {
             Button("OK", role: .cancel) {}
         } message: {
             Text("Try again.")
@@ -200,11 +166,11 @@ struct PodcastEpisodeRows: View {
 
     @ViewBuilder
     private func episodeActions(for episode: StoredEpisode, isQueued: Bool) -> some View {
-        Button(playLabel(for: episode), systemImage: "play.fill") {
-            primaryAction(for: episode)
+        Button(viewModel.playLabel(for: episode, player: player), systemImage: "play.fill") {
+            viewModel.primaryAction(for: episode, player: player)
         }
 
-        if !isCurrent(episode) {
+        if !viewModel.isCurrent(episode, player: player) {
             Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
                 player.playNext(episode.id)
             }
@@ -218,25 +184,25 @@ struct PodcastEpisodeRows: View {
             }
         }
 
-        if isPlayed(episode) {
+        if episode.isPlayed {
             Button("Mark as Unplayed", systemImage: "arrow.counterclockwise") {
-                setPlayed(episode.id, isPlayed: false)
+                viewModel.setPlayed(episode.id, isPlayed: false, actions: episodeActions)
             }
             .accessibilityIdentifier("episode.markUnplayed")
-            .disabled(pendingPlayedMutations.contains(episode.id))
+            .disabled(episodeActions.pendingPlayedMutations.contains(episode.id))
         } else {
             Button("Mark as Played", systemImage: "checkmark.circle") {
-                setPlayed(episode.id, isPlayed: true)
+                viewModel.setPlayed(episode.id, isPlayed: true, actions: episodeActions)
             }
             .accessibilityIdentifier("episode.markPlayed")
-            .disabled(pendingPlayedMutations.contains(episode.id))
+            .disabled(episodeActions.pendingPlayedMutations.contains(episode.id))
         }
 
         NavigationLink(value: episode.id) {
             Label("Episode Info", systemImage: "info.circle")
         }
 
-        if !isCurrent(episode), isQueued {
+        if !viewModel.isCurrent(episode, player: player), isQueued {
             Divider()
 
             Button("Remove from Queue", systemImage: "text.badge.minus", role: .destructive) {
@@ -247,65 +213,4 @@ struct PodcastEpisodeRows: View {
         }
     }
 
-    private func primaryAction(for episode: StoredEpisode) {
-        if isPlayed(episode) {
-            player.playEpisode(episode.id)
-            return
-        }
-        guard isCurrent(episode) else {
-            player.playEpisode(episode.id)
-            return
-        }
-
-        switch player.playback.state {
-        case .playing:
-            player.togglePlayPause()
-        case .paused, .buffering:
-            player.resumePlayback()
-        case .idle, .loading, .failed:
-            player.playEpisode(episode.id)
-        }
-    }
-
-    private func primaryLabel(for episode: StoredEpisode, state: EpisodeRowState) -> String {
-        switch state {
-        case .queued: "Play Now"
-        case .playing: "Pause"
-        case .played: "Replay"
-        default: playLabel(for: episode)
-        }
-    }
-
-    private func playLabel(for episode: StoredEpisode) -> String {
-        if isPlayed(episode) {
-            "Play Again"
-        } else if episode.progress > 0
-            || (player.clock.identity?.episodeID == episode.id && player.clock.position > 0) {
-            "Resume"
-        } else {
-            "Play"
-        }
-    }
-
-    private func isCurrent(_ episode: StoredEpisode) -> Bool {
-        player.playback.identity?.episodeID == episode.id
-    }
-    private func isPlayed(_ episode: StoredEpisode) -> Bool {
-        episode.isPlayed
-    }
-
-    private func setPlayed(_ episodeID: EpisodeID, isPlayed: Bool) {
-        guard pendingPlayedMutations.insert(episodeID).inserted else { return }
-        Task { @MainActor in
-            defer { pendingPlayedMutations.remove(episodeID) }
-            do {
-                try await libraryStore.setPlayed(episodeID, isPlayed: isPlayed)
-                if isPlayed {
-                    player.removeQueue(episodeID)
-                }
-            } catch {
-                playedMutationFailed = true
-            }
-        }
-    }
 }

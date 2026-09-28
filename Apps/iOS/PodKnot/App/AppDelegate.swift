@@ -1,0 +1,176 @@
+import BackgroundTasks
+import UIKit
+import UserNotifications
+
+@MainActor
+final class AppDelegate: NSObject, UIApplicationDelegate, @preconcurrency UNUserNotificationCenterDelegate {
+    typealias RuntimeLoader = @MainActor () -> Task<AppRuntime, Error>
+
+    private var runtimeLoader: RuntimeLoader?
+    private var downloads: DownloadService?
+    private weak var playbackController: PlaybackController?
+    private weak var maintenance: AppMaintenanceCoordinator?
+    private weak var notifications: EpisodeNotificationService?
+    private var earlyResponses: [UNNotificationResponse] = []
+    private var backgroundEventsCompletion: (() -> Void)?
+    private var playbackTaskID = UIBackgroundTaskIdentifier.invalid
+    private var playbackTaskGeneration = 0
+    private var backgroundWork: [UUID: Task<Void, Never>] = [:]
+    private let backgroundScheduler = BackgroundRequestScheduler()
+    func setRuntimeLoader(_ loader: @escaping RuntimeLoader) {
+        runtimeLoader = loader
+    }
+
+    func connect(_ runtime: AppRuntime) {
+        downloads = runtime.downloadService
+        playbackController = runtime.playbackController
+        maintenance = runtime.maintenance
+        notifications = runtime.notificationService
+        for response in earlyResponses { runtime.notificationService.receive(response: response) }
+        earlyResponses.removeAll()
+        runtime.maintenance.onScheduleChanged = { [weak self] refresh, repair in
+            self?.backgroundScheduler.scheduleBackgroundRequests(refresh: refresh, repair: repair)
+        }
+        forwardBackgroundEventsCompletion()
+    }
+
+    func application(
+        _: UIApplication,
+        didFinishLaunchingWithOptions _: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: BackgroundRequestScheduler.syncTaskIdentifier, using: nil) { [weak self] task in
+            guard let refresh = task as? BGAppRefreshTask else {
+                task.setTaskCompleted(success: false)
+                return
+            }
+            Task { @MainActor [weak self] in
+                guard let self else { refresh.setTaskCompleted(success: false); return }
+                self.handleBackgroundTask(refresh, work: .short, budget: 25)
+            }
+        }
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: BackgroundRequestScheduler.repairTaskIdentifier, using: nil) { [weak self] task in
+            guard let processing = task as? BGProcessingTask else {
+                task.setTaskCompleted(success: false)
+                return
+            }
+            Task { @MainActor [weak self] in
+                guard let self else { processing.setTaskCompleted(success: false); return }
+                self.handleBackgroundTask(processing, work: .repair, budget: 60)
+            }
+        }
+        return true
+    }
+
+
+    func application(
+        _: UIApplication,
+        handleEventsForBackgroundURLSession identifier: String,
+        completionHandler: @escaping () -> Void
+    ) {
+        guard identifier == DownloadService.backgroundSessionIdentifier else {
+            completionHandler()
+            return
+        }
+        backgroundEventsCompletion = completionHandler
+        guard let runtimeTask = runtimeLoader?() else { return }
+        Task { @MainActor [weak self] in
+            guard let self, let runtime = try? await runtimeTask.value else { return }
+            self.connect(runtime)
+        }
+    }
+    func applicationProtectedDataDidBecomeAvailable(_ application: UIApplication) {
+        guard let runtimeTask = runtimeLoader?() else { return }
+        Task { @MainActor in
+            guard let runtime = try? await runtimeTask.value else { return }
+            await runtime.gPodderSyncService.restore()
+            await runtime.notificationService.deliverPending()
+            runtime.maintenance.sceneChanged(active: application.applicationState == .active)
+        }
+    }
+
+    private func forwardBackgroundEventsCompletion() {
+        guard let downloads, let completion = backgroundEventsCompletion else { return }
+        backgroundEventsCompletion = nil
+        downloads.completeBackgroundEvents(completion)
+    }
+
+    private func handleBackgroundTask(_ task: BGTask, work: AppMaintenanceCoordinator.GrantWork,
+                                      budget: TimeInterval) {
+        let id = UUID()
+        let deadline = Date().addingTimeInterval(budget)
+        task.expirationHandler = { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.backgroundWork[id]?.cancel()
+                await self.maintenance?.revokeBackgroundGrant(id)
+            }
+        }
+        backgroundWork[id] = Task { @MainActor [weak self] in
+            guard let self, let loader = self.runtimeLoader else {
+                task.setTaskCompleted(success: false)
+                return
+            }
+            let success: Bool
+            if let runtime = try? await loader().value, !Task.isCancelled {
+                self.connect(runtime)
+                await runtime.gPodderSyncService.restore()
+                success = await runtime.maintenance.runBackground(work, deadline: deadline, id: id)
+            } else {
+                success = false
+            }
+            task.setTaskCompleted(success: success && !Task.isCancelled)
+            self.backgroundWork.removeValue(forKey: id)
+        }
+    }
+
+    func saveAndSyncPlaybackForBackground(_ application: UIApplication) {
+        playbackTaskGeneration &+= 1
+        let generation = playbackTaskGeneration
+        let grantID = UUID()
+        endPlaybackTask(application)
+        playbackTaskID = application.beginBackgroundTask(withName: "PodKnot playback checkpoint") { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.playbackTaskGeneration == generation else { return }
+                self.endPlaybackTask(application)
+                self.playbackTaskGeneration &+= 1
+                await self.maintenance?.revokeBackgroundGrant(grantID)
+            }
+        }
+        let deadline = Date().addingTimeInterval(20)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            // Cancellation of optional network work never cancels the local checkpoint.
+            do {
+                try await self.playbackController?.saveAndFlushForBackground()
+            } catch {
+                self.endPlaybackTask(application)
+                return
+            }
+            guard self.playbackTaskGeneration == generation else { return }
+            self.maintenance?.flushBackgroundBoundary()
+            if let maintenance = self.maintenance, deadline > Date() {
+                _ = await maintenance.runBackground(.short, deadline: deadline, id: grantID)
+            }
+            guard self.playbackTaskGeneration == generation else { return }
+            self.endPlaybackTask(application)
+        }
+    }
+
+    private func endPlaybackTask(_ application: UIApplication) {
+        guard playbackTaskID != .invalid else { return }
+        application.endBackgroundTask(playbackTaskID)
+        playbackTaskID = .invalid
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        [.banner, .list, .sound]
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                didReceive response: UNNotificationResponse) async {
+        if let notifications { notifications.receive(response: response) }
+        else { earlyResponses.append(response) }
+    }
+}

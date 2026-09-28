@@ -32,6 +32,13 @@ final class DownloadsUITests: PodKnotUITestCase, @unchecked Sendable {
         tab("Settings").tap()
         let downloads = app.buttons["settings.downloads"]
         XCTAssertTrue(downloads.waitForExistence(timeout: 5))
+        // The expanded player dock can cover this row. Scroll it into the unobstructed area
+        // before tapping; XCTest otherwise hits the dock's Home tab instead.
+        let dockTop = app.descendants(matching: .any)["playback.dock.expanded"].frame.minY
+        for _ in 0 ..< 4 where downloads.frame.maxY >= dockTop {
+            app.swipeUp()
+        }
+        XCTAssertLessThan(downloads.frame.maxY, dockTop)
         downloads.tap()
         XCTAssertTrue(app.scrollViews["downloads.list"].waitForExistence(timeout: 5))
     }

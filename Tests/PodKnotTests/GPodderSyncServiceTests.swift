@@ -207,6 +207,65 @@ final class GPodderSyncServiceTests: XCTestCase {
     }
 
     @MainActor
+    func testRequestTimeoutPersistsBackoffAndManualRetryOverridesIt() async throws {
+        let library = try await openLibrary()
+        let transport = RecordingTransport(
+            current: .init(add: [], remove: [], timestamp: 4),
+            fullActions: .init(actions: [], serverTimestamp: 5)
+        )
+        let service = makeService(library, TransportFactoryBox(transport))
+        await connect(service)
+        let storedAccount = try await library.syncAccount()
+        let generation = try XCTUnwrap(storedAccount).generation
+        await transport.clearEvents()
+        await transport.delayNextSubscriptionPull()
+        let request = SyncExchangeRequest(
+            generation: generation, kind: .incremental, dueDomains: [.subscriptions],
+            deadline: Date().addingTimeInterval(5), requestTimeout: 0.01
+        )
+        _ = await service.exchange(request: request)
+        let statuses = try await library.syncDomainStatuses()
+        let subscription = try XCTUnwrap(statuses.first { $0.domain == .subscriptions })
+        XCTAssertEqual(subscription.failureCount, 1)
+        XCTAssertGreaterThan(try XCTUnwrap(subscription.retryAt), Date())
+        await transport.clearEvents()
+        _ = await service.exchange(request: request)
+        let skipped = await transport.events
+        XCTAssertTrue(skipped.isEmpty)
+        await service.syncNow()
+        let retried = await transport.events
+        XCTAssertTrue(retried.contains(.subscriptions(3)))
+        let afterRetry = try await library.syncDomainStatuses()
+        XCTAssertNil(afterRetry.first { $0.domain == .subscriptions }?.errorCode)
+    }
+
+    @MainActor
+    func testRestoreRetriesInterruptedLegacyCleanupWithoutRemovingScopedCredential() async throws {
+        let library = try await openLibrary()
+        let transport = RecordingTransport(
+            current: .init(add: [], remove: [], timestamp: 1),
+            fullActions: .init(actions: [], serverTimestamp: 1)
+        )
+        let factory = TransportFactoryBox(transport)
+        let service = makeService(library, factory)
+        await connect(service)
+        let accountSnapshot = try await library.syncAccount()
+        let account = try XCTUnwrap(accountSnapshot)
+        try secrets.set("legacy", for: "password")
+        try secrets.set("legacy-token", for: "appToken")
+        secrets.failNextRemove(for: "appToken")
+        await makeService(library, factory).restore()
+        XCTAssertEqual(try secrets.value(for: "appToken"), "legacy-token")
+        let restored = makeService(library, factory)
+        await restored.restore()
+        XCTAssertTrue(restored.isConfigured)
+        XCTAssertNil(try secrets.value(for: "password"))
+        XCTAssertNil(try secrets.value(for: "appToken"))
+        let scopedSecret = try await stateStore.credential(for: account)
+        XCTAssertEqual(scopedSecret, "secret")
+    }
+
+    @MainActor
     private func connect(_ service: GPodderSyncService) async {
         await service.connect(serverURL: syncURL, username: "alice", secret: "secret")
     }
@@ -218,10 +277,14 @@ final class GPodderSyncServiceTests: XCTestCase {
 
     @MainActor
     private func makeService(_ library: LibraryStore, _ factory: TransportFactoryBox) -> GPodderSyncService {
-        GPodderSyncService(libraryStore: library, stateStore: stateStore,
-                           transportFactory: { config, secret, capabilities in
-                               factory.make(configuration: config, secret: secret, persisted: capabilities)
-                           })
+        GPodderSyncService(
+            libraryStore: library,
+            playbackController: PlaybackController(library: library, engine: ManualPlaybackEngine()),
+            stateStore: stateStore,
+            transportFactory: { config, secret, capabilities in
+                factory.make(configuration: config, secret: secret, persisted: capabilities)
+            }
+        )
     }
 
     private var stateStore: GPodderStateStore {
@@ -251,6 +314,7 @@ private actor RecordingTransport: GPodderTransport {
     private var subscriptionPullFails = false
     private var actionPullFails = false
     private var subscriptionPushFails = false
+    private var delaySubscriptionPull = false
 
     init(current: GPodderSubscriptionPullResult,
          delta: GPodderSubscriptionPullResult? = nil,
@@ -263,6 +327,7 @@ private actor RecordingTransport: GPodderTransport {
     }
 
     func clearEvents() { events.removeAll() }
+    func delayNextSubscriptionPull() { delaySubscriptionPull = true }
     func failNextSubscriptionPull() { subscriptionPullFails = true }
     func failNextActionPull() { actionPullFails = true }
     func failNextSubscriptionPush() { subscriptionPushFails = true }
@@ -278,6 +343,10 @@ private actor RecordingTransport: GPodderTransport {
     func pullSubscriptions(since: Int) async throws -> GPodderSubscriptionPullResult {
         events.append(.subscriptions(since))
         if subscriptionPullFails { subscriptionPullFails = false; throw ServiceFailure.request }
+        if delaySubscriptionPull {
+            delaySubscriptionPull = false
+            try await Task.sleep(for: .seconds(30))
+        }
         return delta ?? .init(add: [], remove: [], timestamp: max(since, current.timestamp))
     }
     func pullEpisodeActions(query: GPodderEpisodeActionQuery) async throws -> GPodderEpisodeActionPullResult {
@@ -324,6 +393,11 @@ private final class ServiceSecrets: GPodderSecretStoring, @unchecked Sendable {
     private let lock = NSLock()
     private var values: [String: String] = [:]
     private var failedSetContaining: String?
+    private var failedRemoveKey: String?
+    func failNextRemove(for key: String) {
+        lock.lock(); defer { lock.unlock() }
+        failedRemoveKey = key
+    }
     func failNextSet(containing text: String) {
         lock.lock(); defer { lock.unlock() }
         failedSetContaining = text
@@ -342,6 +416,10 @@ private final class ServiceSecrets: GPodderSecretStoring, @unchecked Sendable {
     }
     func removeValue(for key: String) throws {
         lock.lock(); defer { lock.unlock() }
+        if failedRemoveKey == key {
+            failedRemoveKey = nil
+            throw ServiceFailure.request
+        }
         values.removeValue(forKey: key)
     }
     func keys(withPrefix prefix: String) throws -> [String] {

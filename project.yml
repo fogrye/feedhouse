@@ -69,6 +69,11 @@ targets:
     sources:
       - path: Tests/PodKnotTests
         type: group
+        excludes:
+          - Fixtures
+      - path: Tests/PodKnotTests/Fixtures
+        type: folder
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: xyz.kuvshynov.PodKnot.next.tests

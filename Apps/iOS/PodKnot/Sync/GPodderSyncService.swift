@@ -32,7 +32,7 @@ final class GPodderSyncService {
     @ObservationIgnored private var pumpID: UUID?
     @ObservationIgnored private var pendingRequests: [SyncExchangeRequest] = []
     @ObservationIgnored private var generationRevision = 0
-    @ObservationIgnored private weak var playbackController: PlaybackController?
+    @ObservationIgnored private let playbackController: PlaybackController
 
     private(set) var configuration: GPodderConfiguration?
     private(set) var lastSuccessfulSync: Date?
@@ -44,6 +44,7 @@ final class GPodderSyncService {
 
     init(
         libraryStore: LibraryStore,
+        playbackController: PlaybackController,
         stateStore: GPodderStateStore = GPodderStateStore(),
         transportFactory: @escaping GPodderTransportFactory = { configuration, secret, persisted in
             GPodderClient(configuration: configuration, password: secret, persistedCapabilities: persisted)
@@ -51,6 +52,7 @@ final class GPodderSyncService {
         now: @escaping GPodderClock = Date.init
     ) {
         self.libraryStore = libraryStore
+        self.playbackController = playbackController
         self.stateStore = stateStore
         self.transportFactory = transportFactory
         self.now = now
@@ -61,18 +63,16 @@ final class GPodderSyncService {
         fixtureConfiguration: GPodderConfiguration,
         lastSuccessfulSync: Date,
         libraryStore: LibraryStore,
+        playbackController: PlaybackController,
         stateStore: GPodderStateStore
     ) {
-        self.init(libraryStore: libraryStore, stateStore: stateStore)
+        self.init(libraryStore: libraryStore, playbackController: playbackController, stateStore: stateStore)
         configuration = fixtureConfiguration
         self.lastSuccessfulSync = lastSuccessfulSync
         isConfigured = true
     }
 #endif
 
-    func bindPlaybackController(_ controller: PlaybackController) {
-        playbackController = controller
-    }
 
     func restore() async {
         await serializeAccountOperation { service in
@@ -97,10 +97,10 @@ final class GPodderSyncService {
                    let staged = try await service.stateStore.migrateLegacyCredential(for: account) {
                     try await service.libraryStore.setCredentialKey(staged, expectedGeneration: account.generation)
                     account = try await service.libraryStore.syncAccount() ?? account
-                    try await service.stateStore.finishCredentialMigration(for: account)
                 }
                 let credential = try await service.stateStore.credential(for: account)
                 if let credential {
+                    try? await service.stateStore.finishCredentialMigration(for: account)
                     let known = account.serverKindRaw.flatMap(GPodderServerKind.init(rawValue:))
                         .map { GPodderServerCapabilities(kind: $0) }
                     service.capabilities = known
@@ -162,7 +162,7 @@ final class GPodderSyncService {
                     credentialKey: stagedCredential!, serverKindRaw: capability.kind.rawValue,
                     actionCursorSupported: actions.serverTimestamp != nil,
                     subscriptions: subscriptions, actions: actions,
-                    activeEpisodeID: service.playbackController?.activeEpisodeID, at: service.now()
+                    activeEpisodeID: service.playbackController.activeEpisodeID, at: service.now()
                 )
                 didCommit = true
                 service.generationRevision &+= 1
@@ -173,6 +173,7 @@ final class GPodderSyncService {
                 service.lastSuccessfulSync = account.lastSuccessfulSync
                 service.isConfigured = true
                 service.errorMessage = nil
+                try? await service.stateStore.finishCredentialMigration(for: account)
                 if let formerKey { try? await service.stateStore.removeCredential(for: formerKey) }
                 try? await service.stateStore.cleanupCredentials(keeping: stagedCredential)
                 await service.syncNow()
@@ -207,7 +208,7 @@ final class GPodderSyncService {
         _ = await exchange(request: SyncExchangeRequest(
             generation: account.generation, kind: .incremental,
             dueDomains: [.subscriptions, .playback], deadline: now().addingTimeInterval(60),
-            requestTimeout: 20
+            requestTimeout: 20, manual: true
         ))
     }
 
@@ -216,7 +217,7 @@ final class GPodderSyncService {
         _ = await exchange(request: SyncExchangeRequest(
             generation: account.generation, kind: .full,
             dueDomains: [.subscriptions, .playback], deadline: now().addingTimeInterval(120),
-            requestTimeout: 60
+            requestTimeout: 60, manual: true
         ))
     }
 
@@ -265,9 +266,14 @@ final class GPodderSyncService {
             var imported = Set<GPodderSyncDomain>()
             for domain in ordered where domains.contains(domain) {
                 guard !Task.isCancelled, now() < request.deadline else { break }
-                if let status = try? await libraryStore.syncDomainStatuses().first(where: { $0.domain == domain }),
-                   status.errorCode == "retryAfter", let retryAt = status.retryAt, retryAt > now() {
-                    continue
+                if let status = try? await libraryStore.syncDomainStatuses().first(where: { $0.domain == domain }) {
+                    if status.errorCode == "retryAfter", status.retryAt.map({ $0 > now() }) == true {
+                        continue
+                    }
+                    if !request.manual && (status.errorCode == "authentication"
+                        || status.retryAt.map({ $0 > now() }) == true) {
+                        continue
+                    }
                 }
                 do {
                     if try await pull(domain: domain, request: request, account: account) {
@@ -346,7 +352,7 @@ final class GPodderSyncService {
         domain: GPodderSyncDomain, request: SyncExchangeRequest, account: SyncAccountSnapshot
     ) async throws -> Bool {
         try Task.checkCancellation()
-        guard now() < request.deadline else { throw CancellationError() }
+        guard now() < request.deadline else { throw SyncFailure.timedOut }
         guard let transport else { throw SyncFailure.protocolRepairNeeded }
         if capabilities == nil {
             guard request.kind == .full else { throw SyncFailure.protocolRepairNeeded }
@@ -395,7 +401,7 @@ final class GPodderSyncService {
                 expectedGeneration: generation
             )
         case .playback:
-            try await playbackController?.flushPersistence()
+            try await playbackController.flushPersistence()
             isSyncingPlayback = true
             defer { isSyncingPlayback = false }
             let query: GPodderEpisodeActionQuery = full ? .full
@@ -412,7 +418,7 @@ final class GPodderSyncService {
             try await libraryStore.commitRemoteEpisodeActions(
                 result.actions, cursor: result.serverTimestamp,
                 responseServerTime: result.responseServerTime, pulledAt: now(),
-                isFullPull: full, activeEpisodeID: playbackController?.activeEpisodeID,
+                isFullPull: full, activeEpisodeID: playbackController.activeEpisodeID,
                 expectedGeneration: generation
             )
         }
@@ -423,7 +429,7 @@ final class GPodderSyncService {
         domain: GPodderSyncDomain, request: SyncExchangeRequest, account: SyncAccountSnapshot
     ) async throws {
         try Task.checkCancellation()
-        guard now() < request.deadline else { throw CancellationError() }
+        guard now() < request.deadline else { throw SyncFailure.timedOut }
         guard let transport, let capabilities else { throw SyncFailure.protocolRepairNeeded }
         switch domain {
         case .subscriptions: isSyncingSubscriptions = true
@@ -438,7 +444,7 @@ final class GPodderSyncService {
         let generation = account.generation
         let full = request.kind == .full
         let revision = generationRevision
-        if domain == .playback { try await playbackController?.flushPersistence() }
+        if domain == .playback { try await playbackController.flushPersistence() }
         let batches = try await libraryStore.syncBatches(expectedGeneration: generation)
         let uncertain = batches.filter { $0.domain == domain && $0.state == .uncertain }
         if !uncertain.isEmpty && (capabilities.kind == .nextcloud || account.actionCursorSupported == false)
@@ -478,9 +484,13 @@ final class GPodderSyncService {
         generation: UUID,
         revision: Int
     ) async throws {
-        guard !Task.isCancelled, now() < request.deadline else {
+        guard !Task.isCancelled else {
             try await libraryStore.releaseSyncBatch(batchID: batch.id, expectedGeneration: generation)
             throw CancellationError()
+        }
+        guard now() < request.deadline else {
+            try await libraryStore.releaseSyncBatch(batchID: batch.id, expectedGeneration: generation)
+            throw SyncFailure.timedOut
         }
         do {
             let rewrites: [GPodderURLRewrite]
@@ -516,7 +526,8 @@ final class GPodderSyncService {
         operation: @escaping @Sendable () async throws -> Value
     ) async throws -> Value {
         let available = min(timeout, deadline.timeIntervalSince(now()))
-        guard available > 0 else { throw CancellationError() }
+        try Task.checkCancellation()
+        guard available > 0 else { throw SyncFailure.timedOut }
         return try await withThrowingTaskGroup(of: Value.self) { group in
             group.addTask { try await operation() }
             group.addTask {

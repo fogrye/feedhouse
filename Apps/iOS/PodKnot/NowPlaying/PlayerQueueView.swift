@@ -3,6 +3,7 @@ import SwiftUI
 
 struct PlayerQueueView: View {
     @Environment(LibraryStore.self) private var libraryStore
+    @Environment(EpisodeActions.self) private var episodeActions
 
     let player: PlayerProxy
     let prepared: PreparedSnapshot
@@ -11,9 +12,7 @@ struct PlayerQueueView: View {
     let onOpenEpisode: (EpisodeID, Bool) -> Void
     let onOpenPodcast: (FeedID) -> Void
 
-    @State private var confirmingClear = false
-    @State private var markingPlayedFailed = false
-    @State private var pendingPlayedMutations: Set<EpisodeID> = []
+    @State private var viewModel = PlayerQueueViewModel()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -66,18 +65,18 @@ struct PlayerQueueView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .confirmationDialog(
             "Clear Up Next?",
-            isPresented: $confirmingClear,
+            isPresented: $viewModel.confirmingClear,
             titleVisibility: .visible
         ) {
             Button("Clear Up Next", systemImage: "trash", role: .destructive) {
-                player.clearQueue()
+                viewModel.clearQueue(on: player)
             }
             .accessibilityIdentifier("queue.clear.confirm")
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("This removes every upcoming episode but keeps the current one.")
         }
-        .alert("Couldn’t Update Episode Status", isPresented: $markingPlayedFailed) {
+        .alert("Couldn’t Update Episode Status", isPresented: $viewModel.markingPlayedFailed) {
             Button("OK", role: .cancel) {}
         } message: {
             Text("Try again.")
@@ -97,7 +96,7 @@ private extension PlayerQueueView {
             Spacer()
             if !player.queue.isEmpty {
                 Button("Clear", systemImage: "trash", role: .destructive) {
-                    confirmingClear = true
+                    viewModel.confirmingClear = true
                 }
                 .tint(.red)
                 .accessibilityIdentifier("player.queue.clear")
@@ -145,10 +144,10 @@ private extension PlayerQueueView {
     }
 
     private func queueRow(_ row: QueueRowProjection, at index: Int) -> some View {
-        let isPlayed = isPlayed(row.episodeID)
+        let isPlayed = viewModel.isPlayed(row.episodeID, in: libraryStore)
 
         return queueRowContent(row, at: index)
-            .accessibilityIdentifier(queueIdentifier(for: row.episodeID))
+            .accessibilityIdentifier(viewModel.queueIdentifier(for: row.episodeID))
             .accessibilityLabel("\(row.title), \(row.podcastTitle)")
             .accessibilityValue("Position \(index + 1) of \(player.queue.count)")
             .accessibilityHint("Plays this episode.")
@@ -176,27 +175,27 @@ private extension PlayerQueueView {
         isPlayed: Bool
     ) -> some View {
         Button("Play Now") {
-            player.playQueued(row.episodeID)
+            viewModel.playQueued(row.episodeID, on: player)
         }
         if index > 0 {
             Button("Move to Top") {
-                player.moveQueue(from: index, to: 0)
+                viewModel.moveQueue(from: index, to: 0, on: player)
             }
             .accessibilityIdentifier("queue.moveToTop")
             Button("Move Up") {
-                player.moveQueue(from: index, to: index - 1)
+                viewModel.moveQueue(from: index, to: index - 1, on: player)
             }
         }
         if index < player.queue.count - 1 {
             Button("Move Down") {
-                player.moveQueue(from: index, to: index + 1)
+                viewModel.moveQueue(from: index, to: index + 1, on: player)
             }
         }
         Button(isPlayed ? "Mark as Unplayed" : "Mark as Played") {
-            setPlayed(row.episodeID, isPlayed: !isPlayed)
+            viewModel.setPlayed(row.episodeID, isPlayed: !isPlayed, actions: episodeActions)
         }
         .accessibilityIdentifier(isPlayed ? "queue.markUnplayed" : "queue.markPlayed")
-        .disabled(pendingPlayedMutations.contains(row.episodeID))
+        .disabled(episodeActions.pendingPlayedMutations.contains(row.episodeID))
         Button("Episode Info") {
             onOpenEpisode(row.episodeID, false)
         }
@@ -206,7 +205,7 @@ private extension PlayerQueueView {
         }
         .accessibilityIdentifier("queue.viewPodcast")
         Button("Remove from Queue") {
-            player.removeQueue(row.episodeID)
+            viewModel.removeQueue(row.episodeID, on: player)
         }
         .accessibilityIdentifier("queue.remove")
     }
@@ -218,13 +217,13 @@ private extension PlayerQueueView {
         isPlayed: Bool
     ) -> some View {
         Button {
-            player.playQueued(row.episodeID)
+            viewModel.playQueued(row.episodeID, on: player)
         } label: {
             Label("Play Now", systemImage: "play.fill")
         }
         if index > 0 {
             Button {
-                player.moveQueue(from: index, to: 0)
+                viewModel.moveQueue(from: index, to: 0, on: player)
             } label: {
                 Label("Move to Top", systemImage: "arrow.up.to.line")
             }
@@ -233,7 +232,7 @@ private extension PlayerQueueView {
         queueEpisodeActions(for: row, isPlayed: isPlayed)
         Divider()
         Button(role: .destructive) {
-            player.removeQueue(row.episodeID)
+            viewModel.removeQueue(row.episodeID, on: player)
         } label: {
             Label("Remove from Queue", systemImage: "text.badge.minus")
         }
@@ -244,7 +243,7 @@ private extension PlayerQueueView {
     @ViewBuilder
     private func queueEpisodeActions(for row: QueueRowProjection, isPlayed: Bool) -> some View {
         Button {
-            setPlayed(row.episodeID, isPlayed: !isPlayed)
+            viewModel.setPlayed(row.episodeID, isPlayed: !isPlayed, actions: episodeActions)
         } label: {
             Label(
                 isPlayed ? "Mark as Unplayed" : "Mark as Played",
@@ -252,7 +251,7 @@ private extension PlayerQueueView {
             )
         }
         .accessibilityIdentifier(isPlayed ? "queue.markUnplayed" : "queue.markPlayed")
-        .disabled(pendingPlayedMutations.contains(row.episodeID))
+        .disabled(episodeActions.pendingPlayedMutations.contains(row.episodeID))
         Button {
             onOpenEpisode(row.episodeID, false)
         } label: {
@@ -269,7 +268,7 @@ private extension PlayerQueueView {
 
     private func queuePlayedSwipeAction(for row: QueueRowProjection, isPlayed: Bool) -> some View {
         Button {
-            setPlayed(row.episodeID, isPlayed: !isPlayed)
+            viewModel.setPlayed(row.episodeID, isPlayed: !isPlayed, actions: episodeActions)
         } label: {
             Label(
                 isPlayed ? "Mark as Unplayed" : "Mark as Played",
@@ -277,13 +276,13 @@ private extension PlayerQueueView {
             )
         }
         .accessibilityIdentifier(isPlayed ? "queue.markUnplayed" : "queue.markPlayed")
-        .disabled(pendingPlayedMutations.contains(row.episodeID))
+        .disabled(episodeActions.pendingPlayedMutations.contains(row.episodeID))
         .tint(isPlayed ? .orange : .green)
     }
 
     private func queueRemovalSwipeAction(for row: QueueRowProjection) -> some View {
         Button(role: .destructive) {
-            player.removeQueue(row.episodeID)
+            viewModel.removeQueue(row.episodeID, on: player)
         } label: {
             Label("Remove from Queue", systemImage: "text.badge.minus")
         }
@@ -294,11 +293,11 @@ private extension PlayerQueueView {
     private func queueRowContent(_ row: QueueRowProjection, at index: Int) -> some View {
         HStack(spacing: 0) {
             Button {
-                player.playQueued(row.episodeID)
+                viewModel.playQueued(row.episodeID, on: player)
             } label: {
                 EpisodeRow(
                     title: row.title,
-                    subtitle: queueSubtitle(for: row.episodeID),
+                    subtitle: viewModel.subtitle(for: row.episodeID, in: libraryStore),
                     artworkURL: row.artworkURL,
                     state: .queued,
                     showsAction: false
@@ -310,58 +309,14 @@ private extension PlayerQueueView {
             Image(systemName: "line.3.horizontal")
                 .foregroundStyle(.tertiary)
                 .frame(width: 44, height: 44)
-                .draggable(queueIdentifier(for: row.episodeID))
+                .draggable(viewModel.queueIdentifier(for: row.episodeID))
                 .dropDestination(for: String.self) { items, _ in
-                    return moveQueueItem(items.first, to: index)
+                    return viewModel.moveQueueItem(items.first, to: index, on: player)
                 }
         }
     }
 }
 
-private extension PlayerQueueView {
-
-    private func queueSubtitle(for episodeID: EpisodeID) -> String? {
-        guard let episode = libraryStore.episode(id: episodeID) else { return nil }
-        return EpisodeRowPresentation.dateAndDuration(episode, episode.duration)
-    }
-
-    private func isPlayed(_ episodeID: EpisodeID) -> Bool {
-        guard let episode = libraryStore.episode(id: episodeID) else { return false }
-        return episode.isPlayed
-    }
-
-    private func setPlayed(_ episodeID: EpisodeID, isPlayed: Bool) {
-        guard pendingPlayedMutations.insert(episodeID).inserted else { return }
-        Task { @MainActor in
-            defer { pendingPlayedMutations.remove(episodeID) }
-            do {
-                try await libraryStore.setPlayed(episodeID, isPlayed: isPlayed)
-                if isPlayed {
-                    player.removeQueue(episodeID)
-                }
-            } catch {
-                markingPlayedFailed = true
-            }
-        }
-    }
-
-    private func moveQueueItem(_ identifier: String?, to index: Int) -> Bool {
-        guard let identifier,
-              let source = player.queue.firstIndex(where: {
-                  queueIdentifier(for: $0.episodeID) == identifier
-              }),
-              source != index
-        else {
-            return false
-        }
-        player.moveQueue(from: source, to: index)
-        return true
-    }
-
-    private func queueIdentifier(for episodeID: EpisodeID) -> String {
-        "queue.row.\(episodeID.feedID.rawValue):\(episodeID.guid)"
-    }
-}
 
 struct PlayerChaptersView: View {
     let player: PlayerProxy

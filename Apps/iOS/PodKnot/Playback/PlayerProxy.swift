@@ -25,8 +25,8 @@ final class PlayerProxy {
         controller.bind(self)
     }
 
-    func playEpisode(_ episodeID: EpisodeID) {
-        controller.playEpisode(episodeID)
+    func playEpisode(_ episodeID: EpisodeID, startingAt: TimeInterval? = nil) {
+        controller.playEpisode(episodeID, startingAt: startingAt)
     }
 
     func togglePlayPause() {

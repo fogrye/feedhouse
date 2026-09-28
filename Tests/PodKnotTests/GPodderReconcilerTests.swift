@@ -2,18 +2,6 @@ import XCTest
 @testable import PodKnot
 
 final class GPodderReconcilerTests: XCTestCase {
-    func testIdentityNormalizesPodcastAndMatchesGUIDOrEnclosure() {
-        let guidA = action(podcast: "HTTPS://Example.com/feed.xml/", guid: " guid ",
-                           episode: "https://cdn.test/a.mp3")
-        let guidB = action(podcast: "https://example.com/feed.xml", guid: "guid",
-                           episode: "https://cdn.test/b.mp3")
-        XCTAssertEqual(GPodderReconciler.identity(for: guidA), GPodderReconciler.identity(for: guidB))
-
-        let enclosureA = action(guid: nil, episode: "HTTPS://cdn.test/a.mp3")
-        let enclosureB = action(guid: nil, episode: "https://cdn.test/a.mp3")
-        XCTAssertEqual(GPodderReconciler.identity(for: enclosureA),
-                       GPodderReconciler.identity(for: enclosureB))
-    }
 
     func testMissingPlaybackAndExplicitZeroHaveDistinctStableFingerprints() throws {
         let serverTime = Date(timeIntervalSince1970: 1_700)

@@ -12,65 +12,12 @@ struct HomeView: View {
     @Environment(DownloadService.self) private var downloads
     @Environment(LibraryStore.self) private var libraryStore
     @Environment(PlayerProxy.self) private var player
-    @State private var markingPlayedFailed = false
-    @State private var pendingPlayedMutations: Set<EpisodeID> = []
-    @State private var selectedRelease: ReleaseRoute?
-
-    private var followedEpisodes: [StoredEpisode] {
-        let followedFeedIDs = Set(libraryStore.snapshot.podcasts.map(\.feedID))
-        return libraryStore.snapshot.episodes.filter { followedFeedIDs.contains($0.id.feedID) }
-    }
-
-    private var continueListening: [StoredEpisode] {
-        followedEpisodes
-            .filter {
-                ($0.id == libraryStore.snapshot.current || $0.isListened)
-                    && !$0.isPlayed
-            }
-            .sorted {
-                ($0.lastListenedAt ?? .distantPast, $0.publicationDate ?? .distantPast, $0.id.guid)
-                    > ($1.lastListenedAt ?? .distantPast, $1.publicationDate ?? .distantPast, $1.id.guid)
-            }
-            .prefix(3)
-            .map { $0 }
-    }
-
-    private enum ReleaseRoute: Hashable, Identifiable {
-        case episode(EpisodeID)
-        case podcast(FeedID)
-
-        var id: Self { self }
-    }
-
-    private struct Release: Identifiable {
-        let podcast: StoredPodcast
-        let episode: StoredEpisode
-        var count: Int
-        var id: EpisodeID { episode.id }
-    }
-
-    private var newReleases: [Release] {
-        let podcastsByFeed = Dictionary(
-            uniqueKeysWithValues: libraryStore.snapshot.podcasts.map { ($0.feedID, $0) }
-        )
-        var indicesByFeed = [FeedID: Int]()
-        var releases = [Release]()
-        for episode in RecentEpisodeRules.newEpisodes(
-            followedEpisodes, excluding: libraryStore.snapshot.current
-        ) {
-            if let index = indicesByFeed[episode.id.feedID] {
-                releases[index].count += 1
-            } else if let podcast = podcastsByFeed[episode.id.feedID] {
-                indicesByFeed[episode.id.feedID] = releases.count
-                releases.append(Release(podcast: podcast, episode: episode, count: 1))
-            }
-        }
-        return releases
-    }
+    @Environment(EpisodeActions.self) private var episodeActions
+    @State private var viewModel = HomeViewModel()
 
     var body: some View {
-        let listening = continueListening
-        let releases = newReleases
+        let listening = viewModel.continueListening(in: libraryStore)
+        let releases = viewModel.newReleases(in: libraryStore)
         Group {
             if listening.isEmpty && releases.isEmpty {
                 ContentUnavailableView(
@@ -125,7 +72,7 @@ struct HomeView: View {
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle("Home")
         .navigationBarTitleDisplayMode(.large)
-        .navigationDestination(item: $selectedRelease) { route in
+        .navigationDestination(item: $viewModel.selectedRelease) { route in
             switch route {
             case .episode(let id):
                 EpisodeDetailView(episodeID: id, onPlaybackDockScroll: onPlaybackDockScroll)
@@ -137,20 +84,19 @@ struct HomeView: View {
                 )
             }
         }
-        .alert("Couldn’t Mark Episode as Played", isPresented: $markingPlayedFailed) {
+        .alert("Couldn’t Mark Episode as Played", isPresented: $viewModel.markingPlayedFailed) {
             Button("OK", role: .cancel) {}
         } message: {
             Text("Try again.")
         }
     }
 
-    private func releaseCard(_ release: Release) -> some View {
+    private func releaseCard(_ release: HomeViewModel.Release) -> some View {
         let podcast = release.podcast
         let episode = release.episode
         let count = release.count
         return Button {
-            selectedRelease = count == 1
-                ? .episode(episode.id) : .podcast(podcast.feedID)
+            viewModel.select(release)
         } label: {
             releaseCardContent(podcast: podcast, episode: episode, count: count)
                 .accessibilityElement(children: .combine)
@@ -167,18 +113,18 @@ struct HomeView: View {
                 player.addToQueue(episode.id)
             }
             Button("Mark as Played", systemImage: "checkmark.circle") {
-                markPlayed(episode.id)
+                viewModel.markPlayed(episode.id, actions: episodeActions)
             }
-            .disabled(pendingPlayedMutations.contains(episode.id))
+            .disabled(episodeActions.pendingPlayedMutations.contains(episode.id))
         }
         .accessibilityActions {
             Button("Add to Queue") {
                 player.addToQueue(episode.id)
             }
             Button("Mark as Played") {
-                markPlayed(episode.id)
+                viewModel.markPlayed(episode.id, actions: episodeActions)
             }
-            .disabled(pendingPlayedMutations.contains(episode.id))
+            .disabled(episodeActions.pendingPlayedMutations.contains(episode.id))
         }
     }
 
@@ -230,15 +176,7 @@ struct HomeView: View {
             .accessibilityIdentifier("\(identifier).\(episode.id.feedID.rawValue):\(episode.id.guid)")
 
             Button {
-                if player.playback.identity?.episodeID == episode.id {
-                    switch player.playback.state {
-                    case .playing: player.togglePlayPause()
-                    case .paused, .buffering: player.resumePlayback()
-                    default: player.playEpisode(episode.id)
-                    }
-                } else {
-                    player.playEpisode(episode.id)
-                }
+                viewModel.play(episode.id, player: player)
             } label: {
                 VStack(spacing: 3) {
                     Image(systemName: presentation.state.actionSymbol)
@@ -256,35 +194,23 @@ struct HomeView: View {
         }
         .contextMenu {
             Button("Mark as Played", systemImage: "checkmark.circle") {
-                markPlayed(episode.id)
+                viewModel.markPlayed(episode.id, actions: episodeActions)
             }
-            .disabled(pendingPlayedMutations.contains(episode.id))
+            .disabled(episodeActions.pendingPlayedMutations.contains(episode.id))
             Button("Add to Queue", systemImage: "text.badge.plus") {
                 player.addToQueue(episode.id)
             }
         }
         .accessibilityActions {
             Button("Mark as Played") {
-                markPlayed(episode.id)
+                viewModel.markPlayed(episode.id, actions: episodeActions)
             }
-            .disabled(pendingPlayedMutations.contains(episode.id))
+            .disabled(episodeActions.pendingPlayedMutations.contains(episode.id))
             Button("Add to Queue") {
                 player.addToQueue(episode.id)
             }
         }
     }
 
-    private func markPlayed(_ episodeID: EpisodeID) {
-        guard pendingPlayedMutations.insert(episodeID).inserted else { return }
-        Task { @MainActor in
-            defer { pendingPlayedMutations.remove(episodeID) }
-            do {
-                try await libraryStore.setPlayed(episodeID, isPlayed: true)
-                player.removeQueue(episodeID)
-            } catch {
-                markingPlayedFailed = true
-            }
-        }
-    }
 }
 

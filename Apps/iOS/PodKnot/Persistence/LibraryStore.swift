@@ -269,8 +269,8 @@ final class LibraryStore {
         try await submit { try $0.nextFeedRefreshDate(now: now) }.value
     }
 
-    func beginFeedAttempt(feedID: FeedID, at date: Date) async throws -> Bool {
-        try await submit { try $0.beginFeedAttempt(feedID: feedID, at: date) }.value
+    func beginFeedAttempt(feedID: FeedID, at date: Date, force: Bool) async throws -> Bool {
+        try await submit { try $0.beginFeedAttempt(feedID: feedID, at: date, force: force) }.value
     }
 
     func commitFeedRefresh(
