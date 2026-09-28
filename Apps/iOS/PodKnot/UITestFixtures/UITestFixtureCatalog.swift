@@ -400,7 +400,7 @@ enum UITestFixtureCatalog {
     }
 
     @MainActor
-    static func configure(_ engine: ManualPlaybackEngine, for scenario: Scenario) {
+    static func configure(_ engine: ManualPlaybackEngine, for scenario: Scenario, controller: PlaybackController) {
         switch scenario {
         case .populated, .playerPaused, .playerChapters, .offlineDownloaded, .syncMerge:
             engine.emitPrepared(
@@ -415,6 +415,7 @@ enum UITestFixtureCatalog {
             engine.emitTransport(isPlaying: false)
         case .buffering:
             engine.emitPrepared(duration: 1979)
+            controller.resumePlayback()
             engine.emitBuffering()
         case .playbackFailure:
             engine.emitPrepared(duration: 1979)

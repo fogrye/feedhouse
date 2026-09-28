@@ -98,7 +98,7 @@ final class AppRuntime {
         let systemAudioBridge = SystemAudioBridge(controller: playbackController, artworkStore: artworkStore)
 #if DEBUG
         if let scenario, let fixtureEngine {
-            UITestFixtureCatalog.configure(fixtureEngine, for: scenario)
+            UITestFixtureCatalog.configure(fixtureEngine, for: scenario, controller: playbackController)
         }
         let syncService: GPodderSyncService
         if let scenario {

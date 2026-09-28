@@ -148,9 +148,9 @@ final class PlaybackController {
 
     func togglePlayPause() {
         switch state {
-        case .loading, .playing:
+        case .loading, .playing, .buffering:
             pausePlayback()
-        case .buffering, .paused:
+        case .paused:
             resumePlayback()
         case .failed:
             retryPlayback()
@@ -566,7 +566,7 @@ final class PlaybackController {
                 succeeded: succeeded
             )
         case .interruptionBegan:
-            wasPlayingBeforeInterruption = state == .playing
+            wasPlayingBeforeInterruption = state == .playing || state == .buffering
             shouldAutoplay = false
             engine.pause()
             state = .paused
@@ -609,17 +609,26 @@ final class PlaybackController {
     }
 
     private func handleTransport(identity eventIdentity: PlaybackIdentity, isPlaying: Bool) {
-        guard isCurrent(eventIdentity) else { return }
-        state = isPlaying ? .playing : .paused
-        if !isPlaying {
+        guard isCurrent(eventIdentity), state != .failed else { return }
+        if isPlaying {
+            if state != .buffering { state = .playing }
+        } else {
+            state = .paused
             shouldAutoplay = false
         }
         publish()
     }
 
     private func handleBuffering(identity eventIdentity: PlaybackIdentity, isBuffering: Bool) {
-        guard isCurrent(eventIdentity) else { return }
-        state = isBuffering ? .buffering : (shouldAutoplay ? .playing : .paused)
+        guard isCurrent(eventIdentity), state != .failed, shouldAutoplay else { return }
+        if isBuffering {
+            guard state != .buffering else { return }
+            state = .buffering
+        } else if state == .buffering {
+            state = .playing
+        } else {
+            return
+        }
         publish()
     }
 

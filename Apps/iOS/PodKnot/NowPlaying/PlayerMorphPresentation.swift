@@ -19,9 +19,9 @@ struct PlayerRenderSnapshot {
         artwork = prepared.artwork?.copy() as? UIImage ?? prepared.artwork
         palette = prepared.palette
         switch playback.state {
-        case .playing, .loading:
+        case .playing, .loading, .buffering:
             controlSymbol = "pause.fill"
-        case .buffering, .idle, .paused:
+        case .idle, .paused:
             controlSymbol = "play.fill"
         case .failed:
             controlSymbol = "arrow.clockwise"

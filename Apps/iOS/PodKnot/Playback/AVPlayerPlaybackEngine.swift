@@ -16,10 +16,17 @@ final class AVPlayerPlaybackEngine: PlaybackEngine {
     private var statusObservation: NSKeyValueObservation?
     private var bufferObservation: NSKeyValueObservation?
     private var likelyToKeepUpObservation: NSKeyValueObservation?
+    private var timeControlObservation: NSKeyValueObservation?
+    private var emittedBuffering: Bool?
 
     init() {
         configureAudioSession()
         installTimeObserver()
+        timeControlObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                self?.updateBuffering()
+            }
+        }
         interruptionObserver = NotificationCenter.default.addObserver(
             forName: AVAudioSession.interruptionNotification,
             object: AVAudioSession.sharedInstance(),
@@ -50,6 +57,7 @@ final class AVPlayerPlaybackEngine: PlaybackEngine {
 
     isolated deinit {
         resetItemObservers()
+        timeControlObservation?.invalidate()
         if let timeObserver {
             player.removeTimeObserver(timeObserver)
         }
@@ -71,6 +79,7 @@ final class AVPlayerPlaybackEngine: PlaybackEngine {
         pendingAutoplay = shouldPlay
         pendingRate = rate
         didEmitPrepared = false
+        emittedBuffering = nil
 
         let playerItem = AVPlayerItem(url: item.mediaURL)
         installItemObservers(for: playerItem, identity: identity)
@@ -84,11 +93,13 @@ final class AVPlayerPlaybackEngine: PlaybackEngine {
         guard player.currentItem?.status == .readyToPlay, let identity else { return }
         player.playImmediately(atRate: Float(rate))
         eventHandler?(.transport(identity, isPlaying: true))
+        updateBuffering()
     }
 
     func pause() {
         pendingAutoplay = false
         player.pause()
+        updateBuffering()
         if let identity {
             eventHandler?(.transport(identity, isPlaying: false))
         }
@@ -115,6 +126,7 @@ final class AVPlayerPlaybackEngine: PlaybackEngine {
         pendingAutoplay = false
         resetItemObservers()
         player.pause()
+        emittedBuffering = nil
         player.replaceCurrentItem(with: nil)
         identity = nil
     }
@@ -148,11 +160,13 @@ final class AVPlayerPlaybackEngine: PlaybackEngine {
     private func installItemObservers(for item: AVPlayerItem, identity: PlaybackIdentity) {
         statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
             Task { @MainActor [weak self] in
-                guard let self, self.identity == identity else { return }
+                guard let self, self.identity == identity, self.player.currentItem === item else { return }
                 switch item.status {
                 case .readyToPlay:
                     self.emitPrepared(for: item, identity: identity)
                 case .failed:
+                    self.pendingAutoplay = false
+                    self.updateBuffering()
                     self.eventHandler?(.failed(identity, .engine(item.error?.localizedDescription ?? "Playback failed.")))
                 case .unknown:
                     break
@@ -163,14 +177,14 @@ final class AVPlayerPlaybackEngine: PlaybackEngine {
         }
         bufferObservation = item.observe(\.isPlaybackBufferEmpty, options: [.initial, .new]) { [weak self] item, _ in
             Task { @MainActor [weak self] in
-                guard let self, self.identity == identity else { return }
-                self.eventHandler?(.buffering(identity, isBuffering: item.isPlaybackBufferEmpty))
+                guard let self, self.identity == identity, self.player.currentItem === item else { return }
+                self.updateBuffering()
             }
         }
         likelyToKeepUpObservation = item.observe(\.isPlaybackLikelyToKeepUp, options: [.new]) { [weak self] item, _ in
             Task { @MainActor [weak self] in
-                guard let self, self.identity == identity, item.isPlaybackLikelyToKeepUp else { return }
-                self.eventHandler?(.buffering(identity, isBuffering: false))
+                guard let self, self.identity == identity, self.player.currentItem === item else { return }
+                self.updateBuffering()
             }
         }
         endObserver = NotificationCenter.default.addObserver(
@@ -179,7 +193,7 @@ final class AVPlayerPlaybackEngine: PlaybackEngine {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, self.identity == identity else { return }
+                guard let self, self.identity == identity, self.player.currentItem === item else { return }
                 self.eventHandler?(.ended(identity, position: self.currentPosition()))
             }
         }
@@ -194,9 +208,23 @@ final class AVPlayerPlaybackEngine: PlaybackEngine {
         if pendingAutoplay {
             player.playImmediately(atRate: Float(pendingRate))
             eventHandler?(.transport(identity, isPlaying: true))
+            updateBuffering()
         } else {
             eventHandler?(.transport(identity, isPlaying: false))
         }
+    }
+
+    private func updateBuffering() {
+        guard let identity, let item = player.currentItem else { return }
+        let waiting = pendingAutoplay && item.status != .failed
+            && (player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+                || (player.timeControlStatus == .playing && item.isPlaybackBufferEmpty
+                    && !item.isPlaybackLikelyToKeepUp))
+        guard emittedBuffering != waiting else { return }
+        if waiting || emittedBuffering == true {
+            eventHandler?(.buffering(identity, isBuffering: waiting))
+        }
+        emittedBuffering = waiting
     }
 
     private func resetItemObservers() {

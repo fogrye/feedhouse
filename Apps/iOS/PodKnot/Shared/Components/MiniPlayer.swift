@@ -96,11 +96,21 @@ struct MiniPlayer: View {
             .overlay(alignment: placement == .inline ? .top : .bottom) {
                 if let duration = player.playback.duration,
                    ProgressRules.canSeek(duration: duration) {
-                    ProgressView(value: min(player.clock.position, duration), total: duration)
-                        .scaleEffect(y: 0.5)
-                        .padding(.top, placement == .inline ? 34 : 0)
-                        .padding(.leading, placement == .inline ? 44 : 50)
-                        .padding(.trailing, placement == .inline ? 68 : 54)
+                    let fraction = CGFloat(min(1, max(0, player.clock.position / duration)))
+                    GeometryReader { geometry in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color(uiColor: .systemGray4))
+                            Capsule().fill(primary)
+                                .frame(width: geometry.size.width * fraction)
+                            if player.playback.state == .buffering {
+                                WaitingProgressShimmer(fraction: fraction, color: primary)
+                            }
+                        }
+                    }
+                    .frame(height: 3)
+                    .padding(.top, placement == .inline ? 34 : 0)
+                    .padding(.leading, placement == .inline ? 44 : 50)
+                    .padding(.trailing, placement == .inline ? 68 : 54)
                 }
             }
             // Keep the native accessory in layout while UIKit owns its frozen
@@ -126,9 +136,9 @@ struct MiniPlayer: View {
 
     private var miniControlIcon: String {
         switch player.playback.state {
-        case .playing, .loading:
+        case .playing, .loading, .buffering:
             "pause.fill"
-        case .buffering, .idle, .paused:
+        case .idle, .paused:
             "play.fill"
         case .failed:
             "arrow.clockwise"
@@ -137,9 +147,9 @@ struct MiniPlayer: View {
 
     private var miniControlLabel: String {
         switch player.playback.state {
-        case .playing, .loading:
+        case .playing, .loading, .buffering:
             "Pause"
-        case .buffering, .idle, .paused:
+        case .idle, .paused:
             "Play"
         case .failed:
             "Retry playback"
@@ -160,8 +170,6 @@ struct MiniPlayer: View {
         switch player.playback.state {
         case .failed:
             player.retryPlayback()
-        case .buffering:
-            player.resumePlayback()
         default:
             player.togglePlayPause()
         }

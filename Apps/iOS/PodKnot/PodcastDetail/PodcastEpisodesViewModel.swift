@@ -55,8 +55,8 @@ final class PodcastEpisodeRowsViewModel {
             return
         }
         switch player.playback.state {
-        case .playing: player.togglePlayPause()
-        case .paused, .buffering: player.resumePlayback()
+        case .playing, .buffering: player.togglePlayPause()
+        case .paused: player.resumePlayback()
         case .idle, .loading, .failed: player.playEpisode(episode.id)
         }
     }

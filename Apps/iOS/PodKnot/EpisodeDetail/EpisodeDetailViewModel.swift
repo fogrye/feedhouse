@@ -15,7 +15,7 @@ final class EpisodeDetailViewModel {
         player.playback.identity?.episodeID == episode.id
     }
     func isPlaying(_ episode: StoredEpisode, player: PlayerProxy) -> Bool {
-        isCurrent(episode, player: player) && player.playback.state == .playing
+        isCurrent(episode, player: player) && (player.playback.state == .playing || player.playback.state == .buffering)
     }
     func hasProgress(_ episode: StoredEpisode, player: PlayerProxy) -> Bool {
         episode.progress > 0 || (player.clock.identity?.episodeID == episode.id && player.clock.position > 0)
@@ -52,8 +52,8 @@ final class EpisodeDetailViewModel {
             return
         }
         switch player.playback.state {
-        case .playing: player.togglePlayPause()
-        case .paused, .buffering: player.resumePlayback()
+        case .playing, .buffering: player.togglePlayPause()
+        case .paused: player.resumePlayback()
         case .idle, .loading, .failed: player.playEpisode(episode.id)
         }
     }

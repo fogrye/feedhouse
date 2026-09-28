@@ -47,9 +47,9 @@ struct PlaybackControls: View {
 
     private var primaryIcon: String {
         switch player.playback.state {
-        case .playing, .loading:
+        case .playing, .loading, .buffering:
             "pause.fill"
-        case .buffering, .idle, .paused:
+        case .idle, .paused:
             "play.fill"
         case .failed:
             "arrow.clockwise"
@@ -58,9 +58,9 @@ struct PlaybackControls: View {
 
     private var primaryLabel: String {
         switch player.playback.state {
-        case .playing, .loading:
+        case .playing, .loading, .buffering:
             "Pause"
-        case .buffering, .idle, .paused:
+        case .idle, .paused:
             "Play"
         case .failed:
             "Retry playback"
@@ -71,8 +71,6 @@ struct PlaybackControls: View {
         switch player.playback.state {
         case .failed:
             player.retryPlayback()
-        case .buffering:
-            player.resumePlayback()
         default:
             player.togglePlayPause()
         }

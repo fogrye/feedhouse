@@ -66,8 +66,8 @@ final class HomeViewModel {
     func play(_ episodeID: EpisodeID, player: PlayerProxy) {
         if player.playback.identity?.episodeID == episodeID {
             switch player.playback.state {
-            case .playing: player.togglePlayPause()
-            case .paused, .buffering: player.resumePlayback()
+            case .playing, .buffering: player.togglePlayPause()
+            case .paused: player.resumePlayback()
             default: player.playEpisode(episodeID)
             }
         } else {

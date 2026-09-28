@@ -9,10 +9,13 @@ struct PlaybackProgressView: View {
     let onOpenChapters: (() -> Void)?
     let showsChapterHeading: Bool
     @AppStorage("playback.showTotalDuration") private var showTotalDuration = false
+    @AppStorage(AppTheme.storageKey) private var themeRawValue = AppTheme.petrol.rawValue
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var draft: TimeInterval?
     @State private var draftIdentity: PlaybackIdentity?
     @State private var isScrubbing = false
+    @State private var shimmerDragPosition: TimeInterval?
 
     init(
         player: PlayerProxy,
@@ -42,6 +45,10 @@ struct PlaybackProgressView: View {
             draft = nil
             draftIdentity = nil
             isScrubbing = false
+            shimmerDragPosition = nil
+        }
+        .onChange(of: player.playback.state) { _, state in
+            if state != .buffering { shimmerDragPosition = nil }
         }
         .onChange(of: player.clock.position) { _, position in
             guard !isScrubbing,
@@ -119,6 +126,28 @@ struct PlaybackProgressView: View {
         )
         .frame(maxWidth: .infinity)
         .frame(height: showsChapterHeading ? 88 : 52)
+        .overlay(alignment: .topLeading) {
+            if player.playback.state == .buffering,
+               let duration, canSeek {
+                let starts = ChapterSeekBarView.visualChapterStarts(chapters: chapters, duration: duration)
+                GeometryReader { geometry in
+                    WaitingProgressShimmer(
+                        fraction: CGFloat(min(1, max(0, (shimmerDragPosition ?? displayedPosition) / duration))),
+                        color: (AppTheme(rawValue: themeRawValue) ?? .petrol).primary,
+                        chapterFractions: starts.dropFirst().map { CGFloat($0 / duration) },
+                        leadingClearance: 11,
+                        holdsAtEnd: isScrubbing,
+                        thumbFraction: shimmerDragPosition != nil ? CGFloat(displayedPosition / duration) : nil,
+                        onPassCompleted: {
+                            if !isScrubbing { shimmerDragPosition = nil }
+                        }
+                    )
+                    .frame(width: max(0, geometry.size.width - 22), height: 6)
+                    .offset(x: 11, y: showsChapterHeading && starts.count > 1 ? 30 : 10)
+                }
+                .allowsHitTesting(false)
+            }
+        }
     }
 
     private var timeLabels: some View {
@@ -195,11 +224,15 @@ struct PlaybackProgressView: View {
 
     private func editingChanged(_ isEditing: Bool) {
         if isEditing {
+            shimmerDragPosition = shimmerDragPosition ?? displayedPosition
             draft = displayedPosition
             draftIdentity = player.playback.identity
             isScrubbing = true
         } else if let draft {
             isScrubbing = false
+            if player.playback.state != .buffering || reduceMotion {
+                shimmerDragPosition = nil
+            }
             player.seek(to: draft)
             if draftIdentity == player.clock.identity, draft == player.clock.position {
                 self.draft = nil
