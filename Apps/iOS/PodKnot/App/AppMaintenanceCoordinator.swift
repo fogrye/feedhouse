@@ -1,5 +1,6 @@
 import Foundation
 import PodKnotCore
+import SwiftUI
 
 struct SyncExchangeRequest: Sendable {
     enum Kind: Sendable { case incremental, full }
@@ -78,6 +79,34 @@ final class AppMaintenanceCoordinator {
         await library.flushPersistence()
     }
 
+    /// Only `.background` leaves the foreground. `.inactive` (Control Center, app switcher, system
+    /// alerts) must not cancel in-flight work: a cancelled push is marked uncertain and can block uploads.
+    func scenePhaseChanged(_ phase: ScenePhase) {
+        Diagnostics.log(.lifecycle, "scene \(phase)")
+        sceneChanged(active: phase != .background)
+        if phase == .active { foregroundEntered() }
+    }
+
+    /// Opening the app pulls remote changes unless both domains exchanged recently.
+    func foregroundEntered() {
+        Task { @MainActor [weak self] in
+            guard let self, started, (try? await library.syncAccount()) != nil,
+                  let statuses = try? await library.syncDomainStatuses() else { return }
+            let date = now()
+            let stale = statuses.filter { status in
+                status.errorCode != "authentication"
+                    && (status.lastSuccessfulAt.map { date.timeIntervalSince($0) >= Self.foregroundSyncAge } ?? true)
+            }.map(\.domain)
+            guard !stale.isEmpty else { return }
+            Diagnostics.log(.schedule, "foreground sync requested: \(stale.map(\.rawValue).sorted().joined(separator: ", "))")
+            pendingDomains.formUnion(stale)
+            pendingUrgent = min(pendingUrgent ?? date, date)
+            opportunity()
+        }
+    }
+
+    static let foregroundSyncAge: TimeInterval = 120
+
     func sceneChanged(active: Bool) {
         environment.setSceneActive(active)
         if !environment.snapshot.mayExecute {
@@ -131,6 +160,12 @@ final class AppMaintenanceCoordinator {
         return result && !Task.isCancelled && now() < deadline
     }
 
+    /// Registers a grant synchronously; `runBackground` with the same id takes it over.
+    func beginBackgroundGrant(_ id: UUID, deadline: Date) {
+        grants[id] = (.short, deadline)
+        environment.setBackgroundGrant(true)
+    }
+
     func revokeBackgroundGrant(_ id: UUID) async {
         grants.removeValue(forKey: id)
         environment.setBackgroundGrant(!grants.isEmpty)
@@ -167,6 +202,11 @@ final class AppMaintenanceCoordinator {
         guard started, revision == scheduleRevision else { return }
         let dates = automaticDomainDates(statuses: statuses, at: date)
         let eligible = Set(dates.keys)
+        if account != nil {
+            // A domain excluded from automatic exchange (authentication) must not pin `pendingUrgent`.
+            pendingDomains.formIntersection(eligible)
+            if pendingDomains.isEmpty { pendingUrgent = nil }
+        }
         let incremental = account == nil ? nil : eligible.compactMap { dates[$0] }.min()
         let retry = statuses.compactMap(\.retryAt).max()
         let repair = account == nil || eligible.count != 2 ? nil : account.map { account in
@@ -179,8 +219,10 @@ final class AppMaintenanceCoordinator {
         nextRepairDate = repair
         nextRefreshDate = minDate(feedDue, incremental, nil)
         onScheduleChanged?(nextRefreshDate, nextRepairDate)
+        DiagnosticsLog.shared.recordSchedule(refresh: nextRefreshDate, repair: nextRepairDate)
         guard environment.snapshot.mayExecute, grants.isEmpty else { return }
         if feedDue.map({ $0 <= date }) == true && environment.snapshot.networkSatisfied && feedTask == nil {
+            Diagnostics.log(.schedule, "feed refresh started")
             feedTask = Task { @MainActor [weak self] in
                 guard let self else { return }
                 _ = await self.feeds.refreshDueFeeds(reason: .scheduled, deadline: self.activeDeadline())
@@ -189,9 +231,12 @@ final class AppMaintenanceCoordinator {
             }
         }
         if incremental.map({ $0 <= date }) == true && environment.snapshot.mayExchange && exchangeTask == nil {
-            let deadline = activeDeadline() ?? date.addingTimeInterval(20)
+            // Foreground and audio execution have no OS budget; a tight deadline aborts pushes mid-flight.
+            let deadline = activeDeadline() ?? date.addingTimeInterval(90)
+            let requestTimeout: TimeInterval = activeDeadline() == nil ? 30 : 10
             let domains = Set(eligible.filter { dates[$0].map { $0 <= date } ?? false })
             guard !domains.isEmpty else { return }
+            Diagnostics.log(.schedule, "incremental exchange started: \(domains.map(\.rawValue).sorted().joined(separator: ", "))")
             pendingDomains.subtract(domains)
             if pendingDomains.isEmpty { pendingUrgent = nil }
             nextAutomaticExchange = date.addingTimeInterval(environment.snapshot.exchangeInterval)
@@ -199,7 +244,7 @@ final class AppMaintenanceCoordinator {
                 guard let self else { throw CancellationError() }
                 return await self.sync.exchange(request: SyncExchangeRequest(
                     generation: account?.generation, kind: .incremental,
-                    dueDomains: domains, deadline: deadline, requestTimeout: 10
+                    dueDomains: domains, deadline: deadline, requestTimeout: requestTimeout
                 ))
             }
             Task { @MainActor [weak self] in
@@ -211,6 +256,7 @@ final class AppMaintenanceCoordinator {
         }
         if repair.map({ $0 <= date }) == true && environment.snapshot.mayRepairAutomatically && exchangeTask == nil {
             nextRepairAttemptAt = date.addingTimeInterval(60)
+            Diagnostics.log(.schedule, "full repair started")
             exchangeTask = Task { @MainActor [weak self] in
                 guard let self else { throw CancellationError() }
                 return await self.sync.exchange(request: SyncExchangeRequest(

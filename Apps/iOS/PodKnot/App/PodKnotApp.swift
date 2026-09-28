@@ -77,18 +77,19 @@ struct PodKnotApp: App {
             appDelegate.connect(runtime)
             guard !didStartRuntime else { return }
             didStartRuntime = true
-            runtime.maintenance.sceneChanged(active: scenePhase == .active)
+            runtime.maintenance.sceneChanged(active: scenePhase != .background)
             runtime.maintenance.audioChanged(active: runtime.playerProxy.playback.state == .playing
                 || runtime.playerProxy.playback.state == .buffering)
             await runtime.start(appDelegate: appDelegate)
+            if scenePhase == .active { runtime.maintenance.foregroundEntered() }
         }
         .onChange(of: scenePhase) {
             let phase = scenePhase
-            runtime.maintenance.sceneChanged(active: phase == .active)
+            // The checkpoint grant must exist before the scene change suspends execution.
+            if phase == .background { appDelegate.saveAndSyncPlaybackForBackground(UIApplication.shared) }
+            runtime.maintenance.scenePhaseChanged(phase)
             if phase == .active {
                 Task { await runtime.notificationService.deliverPending() }
-            } else if phase == .background {
-                appDelegate.saveAndSyncPlaybackForBackground(UIApplication.shared)
             }
         }
         .onChange(of: runtime.playerProxy.playback.state) { _, state in

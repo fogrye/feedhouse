@@ -42,6 +42,70 @@ final class AppMaintenanceCoordinatorTests: XCTestCase {
         XCTAssertFalse(environment.mayExchange)
     }
     @MainActor
+    func testInactiveScenePhaseKeepsForegroundExecution() async throws {
+        let library = try await LibraryStore.open(inMemory: true)
+        let sync = GPodderSyncService(
+            libraryStore: library, playbackController: PlaybackController(library: library, engine: ManualPlaybackEngine())
+        )
+        let environment = MaintenanceEnvironment(monitorSystem: false)
+        let coordinator = AppMaintenanceCoordinator(
+            library: library, sync: sync, feeds: FeedRefreshService(libraryStore: library), environment: environment
+        )
+        coordinator.scenePhaseChanged(.active)
+        XCTAssertEqual(environment.snapshot.execution, .foreground)
+        coordinator.scenePhaseChanged(.inactive)
+        XCTAssertEqual(environment.snapshot.execution, .foreground,
+                       "Control Center or the app switcher must not cancel in-flight sync")
+        coordinator.scenePhaseChanged(.background)
+        XCTAssertEqual(environment.snapshot.execution, .suspended)
+    }
+
+    @MainActor
+    func testForegroundEntryPullsOnlyWhenLastExchangeIsStale() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let library = try await LibraryStore.open(inMemory: true)
+        let suite = "MaintenanceCoordinator.\(UUID().uuidString)"
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let transport = MaintenanceTransport()
+        let sync = GPodderSyncService(
+            libraryStore: library,
+            playbackController: PlaybackController(library: library, engine: ManualPlaybackEngine()),
+            stateStore: GPodderStateStore(defaultsSuiteName: suite, secrets: MaintenanceSecrets(),
+                                          directory: directory),
+            transportFactory: { _, _, _ in transport }
+        )
+        await sync.connect(serverURL: URL(string: "https://sync.example.com")!,
+                           username: "alice", secret: "secret")
+        let connectedPulls = await transport.subscriptionPulls
+        var currentDate = Date().addingTimeInterval(30)
+        let environment = MaintenanceEnvironment(monitorSystem: false)
+        environment.updatePower(.battery, lowPowerMode: false)
+        environment.updateNetwork(satisfied: true, constrained: false, expensive: false)
+        let coordinator = AppMaintenanceCoordinator(
+            library: library, sync: sync, feeds: FeedRefreshService(libraryStore: library),
+            environment: environment, now: { currentDate }
+        )
+        addTeardownBlock { await coordinator.stop() }
+        coordinator.start()
+
+        coordinator.scenePhaseChanged(.active)
+        try await Task.sleep(for: .milliseconds(300))
+        let freshPulls = await transport.subscriptionPulls
+        XCTAssertEqual(freshPulls, connectedPulls, "A recent exchange must not be repeated on foreground entry")
+
+        coordinator.scenePhaseChanged(.background)
+        currentDate = Date().addingTimeInterval(AppMaintenanceCoordinator.foregroundSyncAge + 60)
+        coordinator.scenePhaseChanged(.active)
+        var stalePulls = freshPulls
+        for _ in 0..<40 where stalePulls == freshPulls {
+            try await Task.sleep(for: .milliseconds(50))
+            stalePulls = await transport.subscriptionPulls
+        }
+        XCTAssertGreaterThan(stalePulls, freshPulls, "Opening the app after a while must pull remote changes")
+    }
+
+    @MainActor
     func testBackgroundRepairGrantRespectsPowerAndNetworkTransitions() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock { try? FileManager.default.removeItem(at: directory) }

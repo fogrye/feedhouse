@@ -312,6 +312,8 @@ final class GPodderSyncService {
                     await recordFailure(error, domain: domain, generation: account.generation)
                 }
             }
+            Diagnostics.log(.sync, "\(request.kind)\(request.manual ? " (manual)" : "") exchange: "
+                + "requested \(Self.names(domains)) · imported \(Self.names(imported)) · completed \(Self.names(completed.intersection(domains)))")
             if let statuses = try? await libraryStore.syncDomainStatuses() {
                 let times = statuses.compactMap(\.lastSuccessfulAt)
                 lastSuccessfulSync = times.count == 2 ? times.min() : nil
@@ -346,6 +348,12 @@ final class GPodderSyncService {
             expectedGeneration: generation
         )
         errorMessage = message(for: error)
+        Diagnostics.log(.sync, "\(domain.rawValue) failed (\(message(for: error))), "
+            + "retry \(retryAt == .distantFuture ? "after sign-in" : retryAt.formatted(date: .omitted, time: .shortened))")
+    }
+
+    private static func names(_ domains: Set<GPodderSyncDomain>) -> String {
+        domains.isEmpty ? "none" : domains.map(\.rawValue).sorted().joined(separator: "+")
     }
 
     private func pull(

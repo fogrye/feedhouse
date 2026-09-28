@@ -26,6 +26,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, @preconcurrency UNUser
         playbackController = runtime.playbackController
         maintenance = runtime.maintenance
         notifications = runtime.notificationService
+        DiagnosticsLog.shared.environment = runtime.maintenance.environment
         for response in earlyResponses { runtime.notificationService.receive(response: response) }
         earlyResponses.removeAll()
         runtime.maintenance.onScheduleChanged = { [weak self] refresh, repair in
@@ -102,6 +103,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, @preconcurrency UNUser
         task.expirationHandler = { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                Diagnostics.log(.background, "\(work) task expiring")
                 self.backgroundWork[id]?.cancel()
                 await self.maintenance?.revokeBackgroundGrant(id)
             }
@@ -111,6 +113,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, @preconcurrency UNUser
                 task.setTaskCompleted(success: false)
                 return
             }
+            Diagnostics.log(.background, "\(work) task launched")
             let success: Bool
             if let runtime = try? await loader().value, !Task.isCancelled {
                 self.connect(runtime)
@@ -119,6 +122,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, @preconcurrency UNUser
             } else {
                 success = false
             }
+            Diagnostics.log(.background, "\(work) task finished: \(Task.isCancelled ? "expired" : success ? "ok" : "incomplete")")
             task.setTaskCompleted(success: success && !Task.isCancelled)
             self.backgroundWork.removeValue(forKey: id)
         }
@@ -138,6 +142,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, @preconcurrency UNUser
             }
         }
         let deadline = Date().addingTimeInterval(20)
+        // Claim the grant before the scene suspends execution, so an in-flight exchange survives
+        // the checkpoint save instead of being cancelled (and its upload marked uncertain).
+        maintenance?.beginBackgroundGrant(grantID, deadline: deadline)
         Task { @MainActor [weak self] in
             guard let self else { return }
             // Cancellation of optional network work never cancels the local checkpoint.
@@ -145,9 +152,13 @@ final class AppDelegate: NSObject, UIApplicationDelegate, @preconcurrency UNUser
                 try await self.playbackController?.saveAndFlushForBackground()
             } catch {
                 self.endPlaybackTask(application)
+                await self.maintenance?.revokeBackgroundGrant(grantID)
                 return
             }
-            guard self.playbackTaskGeneration == generation else { return }
+            guard self.playbackTaskGeneration == generation else {
+                await self.maintenance?.revokeBackgroundGrant(grantID)
+                return
+            }
             self.maintenance?.flushBackgroundBoundary()
             if let maintenance = self.maintenance, deadline > Date() {
                 _ = await maintenance.runBackground(.short, deadline: deadline, id: grantID)
