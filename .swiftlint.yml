@@ -1,0 +1,17 @@
+included:
+  - Apps/iOS/PodKnot
+  - Packages/PodKnotCore/Sources
+  - Tests/PodKnotTests
+  - Tests/PodKnotUITests
+  - Packages/PodKnotCore/Tests
+excluded:
+  - .build
+  - Packages/PodKnotCore/.build
+only_rules:
+  - duplicate_conditions
+  - duplicate_enum_cases
+  - duplicate_imports
+  - force_cast
+  - unused_control_flow_label
+  - unused_optional_binding
+  - void_function_in_ternary

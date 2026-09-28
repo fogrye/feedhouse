@@ -1,0 +1,33 @@
+name: Code quality
+
+on:
+  pull_request:
+  push:
+    branches: [main, master, dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quality-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    # Hosted Xcode 27 image: https://github.com/actions/runner-images/issues/14404
+    runs-on: xcode-27
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install project tools
+        run: brew install xcodegen swiftlint
+      - name: Validate
+        run: python3 scripts/validate.py
+      - name: Upload validation results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: validation-results
+          path: .build/Validation/
+          if-no-files-found: ignore
