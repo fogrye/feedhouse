@@ -10,6 +10,9 @@ final class AVPlayerPlaybackEngine: PlaybackEngine {
     private var pendingAutoplay = false
     private var pendingRate = 1.0
     private var didEmitPrepared = false
+    // AVPlayer drops seeks issued before a streamed item is ready; apply them once it is.
+    private var pendingStartPosition: TimeInterval?
+    private var pendingSeekGeneration: UInt64?
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
     private var interruptionObserver: NSObjectProtocol?
@@ -80,11 +83,12 @@ final class AVPlayerPlaybackEngine: PlaybackEngine {
         pendingRate = rate
         didEmitPrepared = false
         emittedBuffering = nil
+        pendingStartPosition = position > 0 ? position : nil
+        pendingSeekGeneration = nil
 
         let playerItem = AVPlayerItem(url: item.mediaURL)
         installItemObservers(for: playerItem, identity: identity)
         player.replaceCurrentItem(with: playerItem)
-        player.seek(to: CMTime(seconds: position, preferredTimescale: 600))
     }
 
     func play(rate: Double) {
@@ -114,6 +118,11 @@ final class AVPlayerPlaybackEngine: PlaybackEngine {
 
     func seek(to position: TimeInterval, identity: PlaybackIdentity, seekGeneration: UInt64) {
         guard self.identity == identity else { return }
+        guard player.currentItem?.status == .readyToPlay else {
+            pendingStartPosition = position
+            pendingSeekGeneration = seekGeneration
+            return
+        }
         player.seek(to: CMTime(seconds: position, preferredTimescale: 600)) { [weak self] finished in
             Task { @MainActor [weak self] in
                 guard let self, self.identity == identity else { return }
@@ -132,6 +141,7 @@ final class AVPlayerPlaybackEngine: PlaybackEngine {
     }
 
     func currentPosition() -> TimeInterval? {
+        if let pendingStartPosition { return pendingStartPosition }
         let seconds = CMTimeGetSeconds(player.currentTime())
         return seconds.isFinite ? seconds : nil
     }
@@ -205,6 +215,27 @@ final class AVPlayerPlaybackEngine: PlaybackEngine {
         let seconds = CMTimeGetSeconds(item.duration)
         let duration = seconds.isFinite && seconds > 0 ? seconds : nil
         eventHandler?(.prepared(identity, duration: duration))
+        guard let start = pendingStartPosition else {
+            startIfPending(identity: identity)
+            return
+        }
+        let seekGeneration = pendingSeekGeneration
+        player.seek(to: CMTime(seconds: start, preferredTimescale: 600)) { [weak self] finished in
+            Task { @MainActor [weak self] in
+                guard let self, self.identity == identity, self.player.currentItem === item else { return }
+                self.pendingStartPosition = nil
+                self.pendingSeekGeneration = nil
+                if let seekGeneration {
+                    self.eventHandler?(.seekCompleted(
+                        identity, seekGeneration: seekGeneration, position: start, succeeded: finished
+                    ))
+                }
+                self.startIfPending(identity: identity)
+            }
+        }
+    }
+
+    private func startIfPending(identity: PlaybackIdentity) {
         if pendingAutoplay {
             player.playImmediately(atRate: Float(pendingRate))
             eventHandler?(.transport(identity, isPlaying: true))
