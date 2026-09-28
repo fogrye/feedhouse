@@ -46,7 +46,7 @@ final class HomeViewModel {
         var indicesByFeed = [FeedID: Int]()
         var releases = [Release]()
         for episode in RecentEpisodeRules.newEpisodes(
-            followedEpisodes(in: libraryStore), excluding: libraryStore.snapshot.current
+            followedEpisodes(in: libraryStore), excluding: libraryStore.snapshot.scheduledEpisodeIDs
         ) {
             if let index = indicesByFeed[episode.id.feedID] {
                 releases[index].count += 1

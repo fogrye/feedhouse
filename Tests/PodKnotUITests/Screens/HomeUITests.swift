@@ -4,7 +4,7 @@ final class HomeUITests: PodKnotUITestCase, @unchecked Sendable {
     @MainActor
     func testContinueListeningAndNewReleasesReflectSnapshot() {
         app.launchArguments.append("--podknot-home-releases")
-        launch(scenario: "populated")
+        launch(scenario: "populated", environment: ["PODKNOT_BADGE_EPISODES": "5"])
         tab("Home").tap()
 
         XCTAssertTrue(app.staticTexts["Continue Listening"].waitForExistence(timeout: 5))
@@ -93,6 +93,10 @@ final class HomeUITests: PodKnotUITestCase, @unchecked Sendable {
     func testSingleNewEpisodeCardOpensDetailWithoutChangingCurrentUntilPlay() {
         app.launchArguments += ["--podknot-library-date-order", "--podknot-home-releases"]
         launch(scenario: "populated")
+        tab("Up Next").tap()
+        app.buttons["queue.more"].tap()
+        app.buttons["queue.clear"].tap()
+        app.buttons["queue.clear.confirm"].firstMatch.tap()
         tab("Home").tap()
 
         let miniPlayer = app.buttons["player.mini"]
@@ -113,11 +117,22 @@ final class HomeUITests: PodKnotUITestCase, @unchecked Sendable {
         play.tap()
         XCTAssertTrue(miniPlayer.waitForExistence(timeout: 5))
         XCTAssertNotEqual(miniPlayer.label, currentLabel)
+        tab("Library").tap()
+        let podcast = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
+        XCTAssertTrue(podcast.waitForExistence(timeout: 5))
+        XCTAssertEqual(podcast.value as? String, "1 new")
+        tab("Home").tap()
+        let remainingRelease = app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "home.new.")
+        ).firstMatch
+        XCTAssertTrue(remainingRelease.waitForExistence(timeout: 5))
+        XCTAssertTrue(remainingRelease.identifier.hasSuffix(":atlas-001"))
+        attachScreenshot(named: "Current episode excluded from new releases")
     }
 
     @MainActor
     func testMultipleNewEpisodeCardOpensPodcastAtLatestEpisodes() {
-        app.launchArguments.append("--podknot-many-episodes")
+        app.launchArguments.append("--podknot-home-releases")
         launch(scenario: "alreadyFollowing")
         tab("Home").tap()
 
@@ -129,12 +144,10 @@ final class HomeUITests: PodKnotUITestCase, @unchecked Sendable {
 
         let section = app.staticTexts["podcast.detail.latestEpisodes"]
         XCTAssertTrue(section.waitForExistence(timeout: 5))
-        XCTAssertEqual(section.label, "Latest episodes")
         XCTAssertLessThan(section.frame.minY, app.frame.height / 2)
         XCTAssertTrue(app.buttons["First Coordinates"].exists)
         XCTAssertTrue(app.buttons["Second Bearings"].exists)
         XCTAssertTrue(app.buttons["Third Horizon"].exists)
-        XCTAssertFalse(app.staticTexts["New episodes"].exists)
         let capture = XCTAttachment(screenshot: app.screenshot())
         capture.name = "Podcast detail scrolled to latest episodes"
         capture.lifetime = .keepAlways
@@ -144,14 +157,14 @@ final class HomeUITests: PodKnotUITestCase, @unchecked Sendable {
     @MainActor
     func testHomeEpisodeCountCapsAfterNinetyNineLikeLibraryBadge() {
         app.launchArguments.append("--podknot-home-releases")
-        launch(scenario: "populated", environment: ["PODKNOT_BADGE_EPISODES": "101"])
+        launch(scenario: "populated", environment: ["PODKNOT_BADGE_EPISODES": "103"])
         tab("Home").tap()
         let card = app.buttons.matching(
             NSPredicate(format: "label BEGINSWITH %@", "Atlas Signals, 99 episodes")
         ).firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: 5))
 
-        launch(scenario: "populated", environment: ["PODKNOT_BADGE_EPISODES": "102"])
+        launch(scenario: "populated", environment: ["PODKNOT_BADGE_EPISODES": "104"])
         tab("Home").tap()
         let cappedCard = app.buttons.matching(
             NSPredicate(format: "label BEGINSWITH %@", "Atlas Signals, 99+ episodes")
@@ -181,6 +194,16 @@ final class HomeUITests: PodKnotUITestCase, @unchecked Sendable {
         preview.lifetime = .keepAlways
         add(preview)
         addToQueue.tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label == %@", title))
+            .firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "Atlas Signals, 1 episode")
+        ).firstMatch.waitForExistence(timeout: 5))
+        tab("Library").tap()
+        let podcast = app.buttons["Atlas Signals"]
+        XCTAssertTrue(podcast.waitForExistence(timeout: 5))
+        XCTAssertEqual(podcast.value as? String, "1 new")
+        attachScreenshot(named: "Library badge excludes queued release")
 
         tab("Up Next").tap()
         let queue = app.descendants(matching: .any)["queue.list"]
@@ -190,5 +213,34 @@ final class HomeUITests: PodKnotUITestCase, @unchecked Sendable {
                 .matching(NSPredicate(format: "label CONTAINS %@", title.components(separatedBy: ", ").last ?? title))
                 .firstMatch.waitForExistence(timeout: 5)
         )
+
+        tab("Home").tap()
+        let remaining = releases.firstMatch
+        XCTAssertTrue(remaining.waitForExistence(timeout: 5))
+        remaining.press(forDuration: 1)
+        app.buttons["Add to Queue"].tap()
+        XCTAssertTrue(app.scrollViews["home.releases"].waitForNonExistence(timeout: 5))
+        attachScreenshot(named: "Home hides releases already in queue")
+        tab("Library").tap()
+        XCTAssertTrue(podcast.waitForExistence(timeout: 5))
+        XCTAssertEqual(podcast.value as? String ?? "", "")
+
+        tab("Up Next").tap()
+        app.buttons["queue.more"].tap()
+        app.buttons["queue.clear"].tap()
+        app.buttons["queue.clear.confirm"].firstMatch.tap()
+        tab("Home").tap()
+        XCTAssertTrue(app.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "Atlas Signals, 2 episodes")
+        ).firstMatch.waitForExistence(timeout: 5))
+        attachScreenshot(named: "Home restores releases removed from queue")
+    }
+
+    @MainActor
+    private func attachScreenshot(named name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 }

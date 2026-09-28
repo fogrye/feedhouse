@@ -6,6 +6,8 @@ View models read the current `LibraryStore`, `PlayerProxy`, `DownloadService`, a
 
 The shared services are not screen view models. `LibraryStore` publishes persisted library projections and serializes writes through `LibraryDatabase`; `PlaybackController`/`PlayerProxy` own playback; `DownloadService` manages transfers; sync and refresh services own their respective side effects. `AppRuntime` assembles these long-lived dependencies, and `PodKnotApp` injects them into the view hierarchy. Screen models do not own a second source of truth for library, queue, playback, or sync state.
 
+Library new-episode badges and Home’s New Releases exclude the current episode and every episode in Up Next, using `LibrarySnapshot.scheduledEpisodeIDs`. Exclusion does not move the existing cutoff at the newest listened episode or make never-listened podcasts new. Queue/current changes rebuild the library list projection after a successful commit, even without a listening-progress change; removing an unlistened episode from the queue makes it eligible again.
+
 `AddPodcastViewModel` owns its search task. Cancelling a search clears the task handle and loading flags while retaining the query and completed results. A malformed RSS submission cancels any pending request before publishing its validation error. Request identity and cancellation checks prevent superseded responses from changing screen state. `AddPodcastViewModelTests` covers cancellation of directory searches and RSS previews, plus invalid-input replacement of a pending search.
 
 ## Ownership and layout

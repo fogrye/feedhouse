@@ -84,9 +84,9 @@ final class AppShellUITests: PodKnotUITestCase, @unchecked Sendable {
     @MainActor
     func testLibraryBadgeCountsOnlyEpisodesNewerThanPlayback() {
         app.launchArguments.append("--podknot-home-releases")
-        launch(scenario: "populated")
+        launch(scenario: "alreadyFollowing")
         tab("Library").tap()
-        let podcast = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
+        let podcast = app.buttons["Atlas Signals"]
         XCTAssertTrue(podcast.waitForExistence(timeout: 5))
         XCTAssertEqual(podcast.value as? String, "2 new")
         attachScreenshot(named: "Library recent unplayed badge")
@@ -97,15 +97,15 @@ final class AppShellUITests: PodKnotUITestCase, @unchecked Sendable {
         XCTAssertTrue(datedPodcast.waitForExistence(timeout: 5))
         XCTAssertTrue((datedPodcast.value as? String ?? "").isEmpty)
 
-        launch(scenario: "populated", environment: ["PODKNOT_BADGE_EPISODES": "100"])
+        launch(scenario: "alreadyFollowing", environment: ["PODKNOT_BADGE_EPISODES": "100"])
         tab("Library").tap()
-        let ninetyNine = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
+        let ninetyNine = app.buttons["Atlas Signals"]
         XCTAssertTrue(ninetyNine.waitForExistence(timeout: 5))
         XCTAssertEqual(ninetyNine.value as? String, "99 new")
 
-        launch(scenario: "populated", environment: ["PODKNOT_BADGE_EPISODES": "101"])
+        launch(scenario: "alreadyFollowing", environment: ["PODKNOT_BADGE_EPISODES": "101"])
         tab("Library").tap()
-        let hundred = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
+        let hundred = app.buttons["Atlas Signals"]
         XCTAssertTrue(hundred.waitForExistence(timeout: 5))
         XCTAssertEqual(hundred.value as? String, "99+ new")
     }
@@ -113,7 +113,7 @@ final class AppShellUITests: PodKnotUITestCase, @unchecked Sendable {
     @MainActor
     func testLongLibraryTitleFadesBesideNewBadge() {
         app.launchArguments += ["--podknot-detail-long-titles", "--podknot-home-releases"]
-        launch(scenario: "populated")
+        launch(scenario: "populated", environment: ["PODKNOT_BADGE_EPISODES": "6"])
         tab("Library").tap()
 
         let title = "Field Atlas: Stories of Nature, Science, and the Places We Call Home"

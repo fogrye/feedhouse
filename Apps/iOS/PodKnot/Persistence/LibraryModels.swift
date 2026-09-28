@@ -131,7 +131,7 @@ enum RecentEpisodeRules {
         episode.isListened
     }
 
-    static func newEpisodes(_ episodes: [StoredEpisode], excluding current: EpisodeID?) -> [StoredEpisode] {
+    static func newEpisodes(_ episodes: [StoredEpisode], excluding scheduled: Set<EpisodeID>) -> [StoredEpisode] {
         let listenedFeeds = Set(episodes.lazy.filter(isListened).map(\.id.feedID))
         var reachedListened = Set<FeedID>()
         return newestFirst(episodes).compactMap { _, episode in
@@ -141,7 +141,7 @@ enum RecentEpisodeRules {
                 reachedListened.insert(episode.id.feedID)
                 return nil
             }
-            return episode.id == current ? nil : episode
+            return scheduled.contains(episode.id) ? nil : episode
         }
     }
 }
@@ -182,6 +182,12 @@ struct LibrarySnapshot: Equatable, Sendable {
 }
 
 extension LibrarySnapshot {
+    var scheduledEpisodeIDs: Set<EpisodeID> {
+        var ids = Set(queue)
+        if let current { ids.insert(current) }
+        return ids
+    }
+
     func replacingEpisode(
         _ episode: StoredEpisode, downloads: [EpisodeID: DownloadMetadata]? = nil
     ) -> LibrarySnapshot? {
@@ -214,6 +220,7 @@ extension LibraryListProjection {
     static func make(_ snapshot: LibrarySnapshot) -> LibraryListProjection {
         let followedFeeds = Set(snapshot.podcasts.map(\.feedID))
         let episodes = RecentEpisodeRules.newestFirst(snapshot.episodes)
+        let scheduled = snapshot.scheduledEpisodeIDs
         var latest: [FeedID: (date: Date, id: EpisodeID)] = [:]
         var recentUnplayedCountByFeed: [FeedID: Int] = [:]
         var reachedPlayedEpisode: Set<FeedID> = []
@@ -225,7 +232,7 @@ extension LibraryListProjection {
             guard !reachedPlayedEpisode.contains(feedID) else { continue }
             if RecentEpisodeRules.isListened(episode) {
                 reachedPlayedEpisode.insert(feedID)
-            } else {
+            } else if !scheduled.contains(episode.id) {
                 recentUnplayedCountByFeed[feedID, default: 0] += 1
             }
         }

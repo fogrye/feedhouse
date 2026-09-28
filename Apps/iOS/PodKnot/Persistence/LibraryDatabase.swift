@@ -208,7 +208,10 @@ actor LibraryDatabase {
             if pendingSave {
                 let preparedSnapshot = try pendingSnapshot
                     ? pendingUpdatedSnapshot ?? Self.makeSnapshot(context) : nil
-                let preparedList = pendingLibraryList
+                let sessionChanged = preparedSnapshot.map {
+                    $0.current != snapshot.current || $0.queue != snapshot.queue
+                } ?? false
+                let preparedList = pendingLibraryList || sessionChanged
                     ? preparedSnapshot.map(LibraryListProjection.make) : nil
                 do {
                     try saveHook?()
