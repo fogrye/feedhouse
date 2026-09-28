@@ -1,0 +1,98 @@
+import Foundation
+import Observation
+
+/// Prototype-only window into maintenance internals (scheduling, feeds, sync, notifications).
+///
+/// Removal: delete `Features/Diagnostics/` and every `Diagnostics.` / `DiagnosticsLog.` call site
+/// (`grep -rn "Diagnostics" Apps/iOS`). Nothing else depends on it.
+enum Diagnostics {
+    /// Single gate. Kept independent of DEBUG so device and TestFlight builds can report too.
+    static let isEnabled = true
+
+    enum Category: String, Codable, Sendable, CaseIterable {
+        case lifecycle, schedule, feeds, sync, notifications, background
+    }
+
+    @MainActor
+    static func log(_ category: Category, _ message: @autoclosure () -> String) {
+        guard isEnabled else { return }
+        DiagnosticsLog.shared.append(category, message())
+    }
+}
+
+/// Capped event log persisted to disk, so background launches can be inspected after the fact.
+@MainActor @Observable
+final class DiagnosticsLog {
+    struct Entry: Codable, Identifiable, Sendable {
+        var id = UUID()
+        let date: Date
+        let category: Diagnostics.Category
+        let message: String
+    }
+
+    static let shared = DiagnosticsLog()
+
+    private(set) var entries: [Entry] = []
+    private(set) var nextRefresh: Date?
+    private(set) var nextRepair: Date?
+    @ObservationIgnored weak var environment: MaintenanceEnvironment?
+    @ObservationIgnored private let capacity: Int
+    @ObservationIgnored private let fileURL: URL?
+    @ObservationIgnored private let writer = DispatchQueue(label: "PodKnot.diagnostics.log", qos: .utility)
+
+    init(capacity: Int = 500, fileURL: URL? = DiagnosticsLog.defaultFileURL) {
+        self.capacity = capacity
+        self.fileURL = fileURL
+        guard Diagnostics.isEnabled, let fileURL, let data = try? Data(contentsOf: fileURL),
+              let stored = try? JSONDecoder().decode([Entry].self, from: data) else { return }
+        entries = Array(stored.suffix(capacity))
+    }
+
+    func append(_ category: Diagnostics.Category, _ message: String, at date: Date = Date()) {
+        entries.append(Entry(date: date, category: category, message: message))
+        if entries.count > capacity { entries.removeFirst(entries.count - capacity) }
+        persist()
+    }
+
+    func recordSchedule(refresh: Date?, repair: Date?) {
+        guard Diagnostics.isEnabled, refresh != nextRefresh || repair != nextRepair else { return }
+        nextRefresh = refresh
+        nextRepair = repair
+    }
+
+    func clear() {
+        entries.removeAll()
+        persist()
+    }
+
+    var exportText: String {
+        entries.map { "\($0.date.formatted(.iso8601)) [\($0.category.rawValue)] \($0.message)" }
+            .joined(separator: "\n")
+    }
+
+    private func persist() {
+        guard let fileURL, let data = try? JSONEncoder().encode(entries) else { return }
+        writer.async {
+            try? FileManager.default.createDirectory(
+                at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true
+            )
+            try? data.write(to: fileURL, options: .atomic)
+        }
+    }
+
+    nonisolated static var defaultFileURL: URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("Diagnostics/maintenance-log.json")
+    }
+}
+
+extension MaintenanceEnvironmentSnapshot {
+    var diagnosticSummary: String {
+        var parts = ["\(execution)", "\(power)"]
+        if lowPowerMode { parts.append("low power") }
+        parts.append(networkSatisfied ? "online" : "offline")
+        if networkExpensive { parts.append("expensive") }
+        if networkConstrained { parts.append("constrained") }
+        return parts.joined(separator: " · ")
+    }
+}

@@ -95,6 +95,7 @@ final class MaintenanceEnvironment {
 
     private func set(_ next: MaintenanceEnvironmentSnapshot) {
         guard next != snapshot else { return }
+        Diagnostics.log(.lifecycle, next.diagnosticSummary)
         snapshot = next
         onChange?()
     }

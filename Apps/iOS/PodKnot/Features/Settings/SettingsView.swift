@@ -124,6 +124,19 @@ struct SettingsView: View {
                 Text("Your library and downloads stay on this device.")
             }
 
+            if Diagnostics.isEnabled {
+                Section {
+                    NavigationLink {
+                        DiagnosticsView()
+                    } label: {
+                        Label("Diagnostics", systemImage: "stethoscope")
+                    }
+                    .accessibilityIdentifier("settings.diagnostics")
+                } footer: {
+                    Text("Prototype build")
+                }
+            }
+
             Section("About") {
                 LabeledContent("PodKnot", value: "Podcast player")
             }
