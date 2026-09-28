@@ -110,9 +110,23 @@ final class EpisodeNotificationService {
     }
 
     private func drain() async {
-        guard Self.canDeliver(await authorizationStatus()),
-              let candidates = try? await libraryStore.pendingNotificationCandidates()
+        let status = await authorizationStatus()
+        guard let candidates = try? await libraryStore.pendingNotificationCandidates(), !candidates.isEmpty
         else { return }
+        guard Self.canDeliver(status) else {
+            Diagnostics.log(.notifications, "\(candidates.count) pending, permission \(status.rawValue) blocks delivery")
+            return
+        }
+        // One center query per drain; identifiers added below are tracked locally.
+        var pending = await center.pendingIdentifiers()
+        let delivered = await center.deliveredIdentifiers()
+        var posted = 0
+        var failed = 0
+        defer {
+            if posted > 0 || failed > 0 {
+                Diagnostics.log(.notifications, "posted \(posted)\(failed > 0 ? " · \(failed) failed" : "")")
+            }
+        }
         for candidate in candidates {
             guard !Task.isCancelled else { return }
             let episodeID = candidate.episodeID
@@ -120,8 +134,6 @@ final class EpisodeNotificationService {
             guard inFlight[episodeID] == nil else { continue }
             inFlight[episodeID] = identifier
             defer { inFlight.removeValue(forKey: episodeID) }
-            let pending = await center.pendingIdentifiers()
-            let delivered = await center.deliveredIdentifiers()
             guard (try? await libraryStore.notificationEligibility(id: episodeID)) == true else {
                 if pending.contains(identifier) { center.removePending(identifiers: [identifier]) }
                 continue
@@ -142,6 +154,8 @@ final class EpisodeNotificationService {
             content.userInfo = ["feedID": candidate.feedID.rawValue, "episodeGUID": episodeID.guid]
             do {
                 try await center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
+                pending.insert(identifier)
+                posted += 1
                 if (try? await libraryStore.notificationEligibility(id: episodeID)) == true {
                     _ = try? await libraryStore.markNotificationSubmitted(id: episodeID)
                 } else {
@@ -149,6 +163,7 @@ final class EpisodeNotificationService {
                 }
             } catch {
                 // The durable pending candidate remains available for a later attempt.
+                failed += 1
             }
         }
     }

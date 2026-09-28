@@ -19,6 +19,8 @@ struct FeedRefreshSummary: Sendable {
     var succeeded = 0
     var failed = 0
     var cancelled = false
+    var newEpisodes = 0
+    var queuedAlerts = 0
 }
 
 @MainActor @Observable
@@ -150,9 +152,14 @@ final class FeedRefreshService {
                     do {
                         let permission = await notificationService?.authorizationStatus()
                         let alertsAuthorized = permission.map(EpisodeNotificationService.canDeliver) ?? false
-                        try await libraryStore.commitFeedRefresh(
+                        let committed = try await libraryStore.commitFeedRefresh(
                             feedID: feedID, outcome: outcome, at: now(), alertsAuthorized: alertsAuthorized
                         )
+                        summary.newEpisodes += committed.newEpisodes
+                        summary.queuedAlerts += committed.queuedAlerts
+                        if let reason = committed.alertSkipReason {
+                            Diagnostics.log(.feeds, "\(committed.newEpisodes) new in \(feedID.rawValue), no alert: \(reason)")
+                        }
                         summary.attempted += 1
                         switch outcome {
                         case .modified, .notModified: summary.succeeded += 1
@@ -169,6 +176,10 @@ final class FeedRefreshService {
             summary.cancelled = true
         } catch {
             summary.failed += 1
+        }
+        if summary.attempted > 0 || summary.failed > 0 || summary.cancelled {
+            Diagnostics.log(.feeds, "\(reason) refresh: \(summary.attempted) checked · \(summary.failed) failed · "
+                + "\(summary.newEpisodes) new · \(summary.queuedAlerts) alerts queued\(summary.cancelled ? " · cancelled" : "")")
         }
         return summary
     }

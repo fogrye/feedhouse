@@ -296,10 +296,11 @@ final class LibraryStore {
         try await submit { try $0.beginFeedAttempt(feedID: feedID, at: date, force: force) }.value
     }
 
+    @discardableResult
     func commitFeedRefresh(
         feedID: FeedID, outcome: FeedRefreshCommitOutcome,
         at date: Date, alertsAuthorized: Bool
-    ) async throws {
+    ) async throws -> FeedRefreshCommitResult {
         try await submit { try $0.commitFeedRefresh(
             feedID: feedID, outcome: outcome, at: date, alertsAuthorized: alertsAuthorized
         ) }.value

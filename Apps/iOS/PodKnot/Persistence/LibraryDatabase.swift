@@ -1884,13 +1884,15 @@ actor LibraryDatabase {
             row.deliveryStateRaw = "suppressed"
         }
     }
+    @discardableResult
     func commitFeedRefresh(
         feedID: FeedID, outcome: FeedRefreshCommitOutcome,
         at date: Date, alertsAuthorized: Bool
-    ) throws {
+    ) throws -> FeedRefreshCommitResult {
+        var result = FeedRefreshCommitResult()
         guard let record = try context.fetch(FetchDescriptor<StoredPodcastRecord>())
             .first(where: { $0.feedID == feedID.rawValue }), record.isSubscribed
-        else { return }
+        else { return result }
         switch outcome {
         case .failed(let retryAfter):
             record.feedFailureCount += 1
@@ -1940,15 +1942,22 @@ actor LibraryDatabase {
                 _ = try applyRemoteActions([], generation: generation, serverTime: nil, activeEpisodeID: nil)
             }
             for episode in rows where !previousIDs.contains(episode.stableID) {
+                result.newEpisodes += 1
                 guard baselineReady && record.notificationsEnabled && alertsAuthorized
                     && episode.furthestProgress == 0 && episode.playedState != true
                     && (episode.publicationDate == nil || newestPublished == nil
                         || episode.publicationDate! >= newestPublished!) else { continue }
+                result.queuedAlerts += 1
                 let notification = SchemaV6.StoredEpisodeNotificationRecord()
                 notification[keyPath: \.key] = episode.stableID
                 notification.feedID = record.feedID
                 notification.discoveredAt = date
                 context.insert(notification)
+            }
+            if result.newEpisodes > 0 && result.queuedAlerts == 0 {
+                result.alertSkipReason = !record.notificationsEnabled ? "notifications off"
+                    : !baselineReady ? "first check (baseline)"
+                    : !alertsAuthorized ? "permission not granted" : "older or already played"
             }
             record.notificationBaselineReady = true
             record.lastFeedCheckedAt = date
@@ -1956,6 +1965,7 @@ actor LibraryDatabase {
             record.nextFeedAttemptAt = date.addingTimeInterval(3600)
         }
         try saveAndPublish(publishLibraryList: true)
+        return result
     }
     func notificationIdentifiers(for feedID: FeedID) throws -> [String] {
         try context.fetch(FetchDescriptor<SchemaV6.StoredEpisodeNotificationRecord>())

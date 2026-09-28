@@ -302,6 +302,13 @@ struct SyncAccountSnapshot: Equatable, Sendable {
 }
 
 
+struct FeedRefreshCommitResult: Sendable {
+    var newEpisodes = 0
+    var queuedAlerts = 0
+    /// Why new episodes produced no alert; nil when alerts were queued or nothing was new.
+    var alertSkipReason: String?
+}
+
 struct FeedRefreshCandidate: Sendable {
     let feedID: FeedID
     let url: URL
