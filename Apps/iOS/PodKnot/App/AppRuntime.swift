@@ -10,6 +10,7 @@ final class AppRuntime {
     let playbackController: PlaybackController
     let playerProxy: PlayerProxy
     let systemAudioBridge: SystemAudioBridge
+    let companion: PhoneCompanion
     let feedRefreshService: FeedRefreshService
     let notificationService: EpisodeNotificationService
     let maintenance: AppMaintenanceCoordinator
@@ -37,6 +38,9 @@ final class AppRuntime {
         self.libraryStore = libraryStore
         self.gPodderSyncService = gPodderSyncService
         self.playbackController = playbackController
+        self.companion = PhoneCompanion(
+            library: libraryStore, player: playerProxy, controller: playbackController
+        )
         self.playerProxy = playerProxy
         self.systemAudioBridge = systemAudioBridge
         self.feedRefreshService = feedRefreshService
@@ -140,6 +144,7 @@ final class AppRuntime {
         await gPodderSyncService.restore()
         appDelegate.connect(self)
         if !usesConnectedGPodderFixture { maintenance.start() }
+        companion.start()
         await notificationService.deliverPending()
     }
 }

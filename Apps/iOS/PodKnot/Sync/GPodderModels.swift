@@ -69,18 +69,27 @@ struct GPodderEpisodeAction: Codable, Equatable, Identifiable, Sendable {
         timestamp = try container.decodeIfPresent(GPodderTimestamp.self, forKey: .timestamp)?.value
         position = try Self.playbackValue(.position, from: container)
         started = try Self.playbackValue(.started, from: container)
-        total = try Self.playbackValue(.total, from: container, requiresPositive: true)
+        total = try Self.playbackValue(.total, from: container, minimumValue: 1)
         device = try container.decodeIfPresent(String.self, forKey: .device)
     }
 
+    private static let maximumExactlyRepresentableJSONInteger = (1 << 53) - 1
+
     private static func playbackValue(
-        _ key: CodingKeys, from container: KeyedDecodingContainer<CodingKeys>, requiresPositive: Bool = false
+        _ key: CodingKeys,
+        from container: KeyedDecodingContainer<CodingKeys>,
+        minimumValue: Int = 0
     ) throws -> Int? {
         guard let value = try container.decodeIfPresent(Int.self, forKey: key) else { return nil }
         if value == -1 { return nil }
-        guard value >= (requiresPositive ? 1 : 0), value <= 9_007_199_254_740_991 else {
-            throw DecodingError.dataCorruptedError(forKey: key, in: container,
-                                                   debugDescription: "Invalid playback value")
+
+        let validRange = minimumValue...maximumExactlyRepresentableJSONInteger
+        guard validRange.contains(value) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: key,
+                in: container,
+                debugDescription: "Playback value must be within \(validRange)"
+            )
         }
         return value
     }

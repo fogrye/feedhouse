@@ -2,6 +2,8 @@ import Foundation
 import Observation
 import PodKnotCore
 
+private struct CompanionPlaybackActive: Error {}
+
 @MainActor
 @Observable
 final class LibraryStore {
@@ -11,6 +13,7 @@ final class LibraryStore {
     private(set) var libraryList: LibraryListProjection
     @ObservationIgnored var onSyncNeeded: (@MainActor (GPodderSyncDomain, GPodderSyncUrgency) -> Void)?
     @ObservationIgnored var onListeningStateChanged: (@MainActor (EpisodeListeningChange) -> Void)?
+    @ObservationIgnored var onCompanionListeningChanged: (@MainActor (EpisodeListeningChange) -> Void)?
     @ObservationIgnored var onNotificationsSuppressed: (@MainActor (FeedID) -> Void)?
 
     private init(database: LibraryDatabase, snapshot: LibrarySnapshot, libraryList: LibraryListProjection) {
@@ -46,7 +49,10 @@ final class LibraryStore {
             if let snapshot = result.snapshot { self.snapshot = snapshot }
             if let libraryList = result.libraryList { self.libraryList = libraryList }
             for request in result.syncRequests { onSyncNeeded?(request.domain, request.urgency) }
-            for change in result.listeningChanges { onListeningStateChanged?(change) }
+            for change in result.listeningChanges {
+                onListeningStateChanged?(change)
+                onCompanionListeningChanged?(change)
+            }
             return result.value
         }
         submissionTail = Task { _ = await task.result }
@@ -257,6 +263,23 @@ final class LibraryStore {
     func setPlayed(_ episodeID: EpisodeID, isPlayed: Bool) async throws {
         try await submit { try $0.setPlayed(episodeID, isPlayed: isPlayed) }.value
     }
+    /// Re-check player activity when this FIFO transaction reaches the front, not
+    /// when a connectivity callback first enqueues it.
+    func applyCompanionListening(
+        _ update: CompanionListeningUpdate,
+        activeEpisode: @escaping @MainActor () -> EpisodeID?
+    ) async throws -> Bool {
+        do {
+            return try await submit(validating: {
+                if activeEpisode() == update.episodeID { throw CompanionPlaybackActive() }
+            }) {
+                try $0.applyCompanionListening(update, activeEpisodeID: nil)
+            }.value
+        } catch is CompanionPlaybackActive {
+            return false
+        }
+    }
+
     func feedRefreshCandidates(
         now: Date, feedIDs: Set<FeedID>? = nil, force: Bool = false
     ) async throws -> [FeedRefreshCandidate] {

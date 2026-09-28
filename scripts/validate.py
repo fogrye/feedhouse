@@ -27,8 +27,9 @@ def run(*args, timeout=900):
     subprocess.run([str(arg) for arg in args], cwd=ROOT, check=True, timeout=timeout)
 
 
-def destination():
-    configured = os.environ.get("PODKNOT_TEST_DESTINATION")
+def destination(platform="iOS"):
+    setting = "PODKNOT_WATCH_TEST_DESTINATION" if platform == "watchOS" else "PODKNOT_TEST_DESTINATION"
+    configured = os.environ.get(setting)
     if configured:
         return configured
     listing = json.loads(subprocess.check_output(
@@ -36,34 +37,35 @@ def destination():
     ))
     candidates = []
     for runtime, devices in listing["devices"].items():
-        if ".iOS-" not in runtime:
+        prefix = f".{platform}-"
+        if prefix not in runtime:
             continue
-        version = tuple(int(part) for part in runtime.split(".iOS-", 1)[1].split("-"))
+        version = tuple(int(part) for part in runtime.split(prefix, 1)[1].split("-"))
         if version < (26,):
             continue
         for device in devices:
-            if device["name"].startswith("iPhone"):
+            if device["name"].startswith("Apple Watch" if platform == "watchOS" else "iPhone"):
                 candidates.append((device["state"] == "Booted", version, device["name"], device["udid"]))
     if not candidates:
-        sys.exit("Install an iOS 26+ iPhone Simulator or set PODKNOT_TEST_DESTINATION")
+        sys.exit(f"Install a {platform} 26+ Simulator or set {setting}")
     booted, _, _, identifier = max(candidates)
     if not booted:
         run("xcrun", "simctl", "boot", identifier)
     run("xcrun", "simctl", "bootstatus", identifier, "-b")
-    return f"platform=iOS Simulator,id={identifier}"
+    return f"platform={platform} Simulator,id={identifier}"
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--checks", nargs="+", choices=["lint", "core", "unit", "ui", "release"],
-                        default=["lint", "core", "unit", "ui", "release"])
+    parser.add_argument("--checks", nargs="+", choices=["lint", "core", "unit", "ui", "watch", "release"],
+                        default=["lint", "core", "unit", "ui", "watch", "release"])
     options = parser.parse_args()
     checks = set(options.checks)
     if "lint" in checks:
         run("swiftlint", "lint", "--strict", "--config", ROOT / ".swiftlint.yml")
     if "core" in checks:
         run("swift", "test", "--package-path", "Packages/PodKnotCore")
-    if not checks.intersection({"unit", "ui", "release"}):
+    if not checks.intersection({"unit", "ui", "watch", "release"}):
         return
 
     signing = ROOT / "Config/Signing.xcconfig"
@@ -90,6 +92,13 @@ def main():
             run("xcodebuild", "test-without-building", *common, *testing,
                 *(f"-only-testing:PodKnotUITests/{scenario}" for scenario in UI_SCENARIOS),
                 "-resultBundlePath", results / "UI.xcresult")
+    if "watch" in checks:
+        run("xcodebuild", "test", "-project", "PodKnot.xcodeproj", "-scheme", "PodKnotWatch",
+            "-derivedDataPath", derived, "CODE_SIGNING_ALLOWED=NO",
+            "-destination", destination("watchOS"), "-parallel-testing-enabled", "NO",
+            "-collect-test-diagnostics", "never", "-test-timeouts-enabled", "YES",
+            "-maximum-test-execution-time-allowance", "180",
+            "-resultBundlePath", results / "WatchUI.xcresult")
     if "release" in checks:
         run("xcodebuild", "build", *common, "-configuration", "Release",
             "-destination", "generic/platform=iOS Simulator",

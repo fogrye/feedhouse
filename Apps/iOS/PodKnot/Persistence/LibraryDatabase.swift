@@ -940,6 +940,47 @@ actor LibraryDatabase {
         syncRequests.append(LibrarySyncRequest(domain: .playback, urgency: .immediate))
     }
 
+    /// The active player owns its cursor. Defer incoming state until its playback boundary.
+    func applyCompanionListening(_ update: CompanionListeningUpdate, activeEpisodeID: EpisodeID?) throws -> Bool {
+        guard activeEpisodeID != update.episodeID else { return false }
+        let key = Self.episodeIDString(update.episodeID)
+        guard let record = try context.fetch(FetchDescriptor<StoredEpisodeRecord>())
+            .first(where: { $0.stableID == key }) else { return false }
+        let old = Self.listeningState(record)
+        guard let next = CompanionListeningRules.merge(local: old, incoming: update.state) else { return true }
+        let changedPass = next.passID != old.passID
+        Self.updateListening(record, state: next)
+        record.lastLocalWireTimestamp = max(
+            record.lastLocalWireTimestamp, Int(next.updatedAt!.timeIntervalSince1970)
+        )
+        if changedPass {
+            record.controlRevision += 1
+        }
+        let playback = try playbackRecord()
+        if playback.currentEpisodeKey == key {
+            playback.position = next.position
+            if changedPass {
+                playback.sessionRevision += 1
+                playback.didReachEnd = false
+            }
+        }
+        if try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first != nil {
+            let kind = changedPass ? "reset" : next.isPlayed && !old.isPlayed ? "completion" : "checkpoint"
+            try enqueueListeningIntent(record, kind: kind, at: next.updatedAt!)
+            // The gPodder outbox has whole-second timestamps. Keep the original
+            // companion cursor precision for stale/duplicate reconciliation.
+            Self.updateListening(record, state: next)
+            syncRequests.append(LibrarySyncRequest(domain: .playback, urgency: .immediate))
+        }
+        listeningChanges.append(EpisodeListeningChange(
+            episodeID: update.episodeID, origin: .companion,
+            oldControlRevision: record.controlRevision - (changedPass ? 1 : 0),
+            newControlRevision: record.controlRevision, oldState: old, newState: next
+        ))
+        try saveAndPublish(publishLibraryList: true)
+        return true
+    }
+
     @discardableResult
     private func upsert(_ episodes: [Episode], feedID: String) throws -> [StoredEpisodeRecord] {
         var records = try context.fetch(FetchDescriptor<StoredEpisodeRecord>(

@@ -1,8 +1,11 @@
 included:
   - Apps/iOS/PodKnot
+  - Apps/watchOS/PodKnotWatch
+  - Apps/Shared/Companion
   - Packages/PodKnotCore/Sources
   - Tests/PodKnotTests
   - Tests/PodKnotUITests
+  - Tests/PodKnotWatchUITests
   - Packages/PodKnotCore/Tests
 excluded:
   - .build

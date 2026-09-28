@@ -4,6 +4,7 @@ options:
   xcodeVersion: "27.0"
   deploymentTarget:
     iOS: "26.0"
+    watchOS: "26.0"
   createIntermediateGroups: true
 
 configFiles:
@@ -29,6 +30,8 @@ targets:
         type: group
         excludes:
           - Resources/PrivacyInfo.xcprivacy
+      - path: Apps/Shared/Companion
+        type: group
       - path: Apps/iOS/PodKnot/Resources/PrivacyInfo.xcprivacy
         buildPhase: resources
     settings:
@@ -63,6 +66,65 @@ targets:
     dependencies:
       - package: PodKnotCore
         product: PodKnotCore
+      - target: PodKnotWatch
+        embed: true
+
+  PodKnotWatch:
+    type: application
+    platform: watchOS
+    sources:
+      - path: Apps/watchOS/PodKnotWatch
+        type: group
+      - path: Apps/Shared/Companion
+        type: group
+      - path: Apps/iOS/PodKnot/Persistence
+        type: group
+      - path: Apps/iOS/PodKnot/Downloads
+        type: group
+      - path: Apps/iOS/PodKnot/Sync/GPodderModels.swift
+      - path: Apps/iOS/PodKnot/Sync/GPodderClient.swift
+      - path: Apps/iOS/PodKnot/Sync/GPodderStateStore.swift
+      - path: Apps/iOS/PodKnot/Sync/GPodderReconciler.swift
+      - path: Apps/iOS/PodKnot/Resources/PrivacyInfo.xcprivacy
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: xyz.kuvshynov.PodKnot.next.watchkitapp
+        INFOPLIST_KEY_CFBundleDisplayName: PodKnot
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "4"
+        SKIP_INSTALL: "YES"
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+    info:
+      path: Apps/watchOS/PodKnotWatch/Supporting/Info.plist
+      properties:
+        CFBundleDisplayName: PodKnot
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        WKApplication: true
+        WKCompanionAppBundleIdentifier: xyz.kuvshynov.PodKnot.next
+        WKRunsIndependentlyOfCompanionApp: false
+        UIBackgroundModes: [audio]
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+    dependencies:
+      - package: PodKnotCore
+        product: PodKnotCore
+
+  PodKnotWatchUITests:
+    type: bundle.ui-testing
+    platform: watchOS
+    sources:
+      - path: Tests/PodKnotWatchUITests
+        type: group
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: xyz.kuvshynov.PodKnot.next.watchkitapp.uitests
+        GENERATE_INFOPLIST_FILE: "YES"
+        TARGETED_DEVICE_FAMILY: "4"
+    dependencies:
+      - target: PodKnotWatch
 
   PodKnotTests:
     type: bundle.unit-test
@@ -114,3 +176,16 @@ schemes:
       targets:
         - name: PodKnotTests
         - name: PodKnotUITests
+
+  PodKnotWatch:
+    build:
+      targets:
+        PodKnotWatch: all
+        PodKnotWatchUITests: [test]
+    run:
+      config: Debug
+      executable: PodKnotWatch
+    test:
+      config: Debug
+      targets:
+        - name: PodKnotWatchUITests

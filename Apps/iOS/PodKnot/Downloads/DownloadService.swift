@@ -36,9 +36,14 @@ final class DownloadService {
             .url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
             .appendingPathComponent("Downloads", isDirectory: true)
         let freeBytesProvider = freeBytes ?? { [rootDirectory] in
+            #if os(watchOS)
+            (try? rootDirectory.resourceValues(forKeys: [.volumeAvailableCapacityKey]))?
+                .volumeAvailableCapacity.map { Int64($0) } ?? 0
+            #else
             (try? rootDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
                 .volumeAvailableCapacityForImportantUsage
                 .map { Int64($0) } ?? 0
+            #endif
         }
         let filesystem = try DownloadFilesystem(rootDirectory: rootDirectory, freeBytesProvider: freeBytesProvider)
 
@@ -425,6 +430,7 @@ final class DownloadService {
         case .cancelled:
             publish(episode.id, state: .cancelled)
         case let .downloaded(data):
+            generations[episode.id, default: 0] &+= 1
             let stagedURL = filesystem.stagingDirectory
                 .appendingPathComponent(UUID().uuidString.lowercased())
                 .appendingPathExtension("part")

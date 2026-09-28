@@ -6,6 +6,7 @@ let package = Package(
     name: "PodKnotCore",
     platforms: [
         .iOS(.v26),
+        .watchOS(.v26),
         .macOS(.v14),
     ],
     products: [

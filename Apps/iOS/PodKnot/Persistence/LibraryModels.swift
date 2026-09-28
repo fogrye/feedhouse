@@ -367,7 +367,7 @@ struct PlaybackCheckpoint: Sendable {
 }
 
 struct EpisodeListeningChange: Sendable {
-    enum Origin: Sendable { case checkpoint, localExplicit, remote }
+    enum Origin: Sendable { case checkpoint, localExplicit, remote, companion }
     let episodeID: EpisodeID
     let origin: Origin
     let oldControlRevision: Int64

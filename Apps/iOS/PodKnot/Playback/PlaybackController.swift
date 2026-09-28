@@ -40,6 +40,7 @@ final class PlaybackController {
     private let persistence = PlaybackPersistence()
     private var errorRevision: UInt64 = 0
     var onPlaybackBoundary: (() -> Void)?
+    var onCompanionClock: (() -> Void)?
 
     private(set) var projection = PlayerControllerProjection(
         prepared: nil,
@@ -673,6 +674,7 @@ final class PlaybackController {
         guard changed else { return }
         let clock = ClockProjection(identity: identity, position: position, revision: clockRevision)
         projection.clock = clock
+        onCompanionClock?()
         if UIApplication.shared.applicationState != .background {
             proxy?.acceptClock(clock)
         }
@@ -872,7 +874,7 @@ final class PlaybackController {
     private func handleListeningChange(_ change: EpisodeListeningChange) {
         switch change.origin {
         case .checkpoint: break
-        case .localExplicit, .remote: sampledPositions.removeValue(forKey: change.episodeID)
+        case .localExplicit, .remote, .companion: sampledPositions.removeValue(forKey: change.episodeID)
         }
         if change.newState.isPlayed, queue.upcoming.contains(change.episodeID) {
             queue = QueueRules.remove(change.episodeID, from: queue)
@@ -895,8 +897,11 @@ final class PlaybackController {
                 return PlaybackSelection(token: token, position: change.newState.position, didReachEnd: false)
             }
         }
+        let changedPass = change.newState.passID != change.oldState.passID
+        let remotePausedCursorChanged = change.origin == .companion && state == .paused
+            && change.newState.position != change.oldState.position
         guard pendingReplayGeneration != itemGeneration,
-              change.newState.passID != change.oldState.passID else { return }
+              changedPass || remotePausedCursorChanged else { return }
         didReachEnd = false
         let wasPlaying = state == .playing || state == .buffering
         engine.pause()
