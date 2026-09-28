@@ -12,16 +12,18 @@ struct AppShell: View {
     @State private var playerMorph = PlayerMorphCoordinator()
 
     var body: some View {
-        // Keep the scroll viewport stable while the overlaid dock animates between sizes.
-        let reservedDockHeight = PlaybackDock.contentHeight(
-            isCompact: false,
-            hasPlayer: player.prepared != nil
-        )
+        // The viewport follows the dock; scroll views only collapse it when the shorter margin still scrolls.
+        let hasPlayer = player.prepared != nil
+        let isCompact = viewModel.isPlaybackDockCompact
+        let reservedDockHeight = PlaybackDock.contentHeight(isCompact: isCompact, hasPlayer: hasPlayer)
+        let collapseReduction = isCompact ? 0
+            : reservedDockHeight - PlaybackDock.contentHeight(isCompact: true, hasPlayer: hasPlayer)
 
         ZStack {
             selectedTabContent
                 .contentMargins(.bottom, reservedDockHeight, for: .scrollContent)
                 .contentMargins(.bottom, reservedDockHeight, for: .scrollIndicators)
+                .environment(\.playbackDockCollapseReduction, collapseReduction)
         }
         .overlay(alignment: .bottom) {
             PlaybackDock(

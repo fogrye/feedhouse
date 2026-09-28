@@ -40,6 +40,11 @@ enum PlaybackDockScrollDirection: Sendable, Equatable {
     case top
 }
 
+extension EnvironmentValues {
+    /// Bottom margin the scroll viewport gives back when the expanded dock collapses (0 while compact).
+    @Entry var playbackDockCollapseReduction: CGFloat = 0
+}
+
 extension View {
     func playbackDockScrollBehavior(
         onDirection: @escaping @MainActor @Sendable (PlaybackDockScrollDirection) -> Void
@@ -51,16 +56,30 @@ extension View {
 @MainActor
 private struct PlaybackDockScrollBehavior: ViewModifier {
     private static let collapseDistance: CGFloat = 50
+    private static let minimumCollapsedScrollRange: CGFloat = 1
     let onDirection: @MainActor @Sendable (PlaybackDockScrollDirection) -> Void
 
+    @Environment(\.playbackDockCollapseReduction) private var collapseReduction
     @State private var downwardDistance: CGFloat = 0
     @State private var isAtTop = true
+    @State private var scrollRange: CGFloat = 0
+
+    private struct Metrics: Equatable {
+        var offset: CGFloat
+        var range: CGFloat
+    }
 
     func body(content: Content) -> some View {
         content
-            .onScrollGeometryChange(for: CGFloat.self) { geometry in
-                geometry.contentOffset.y + geometry.contentInsets.top
-            } action: { oldOffset, offset in
+            .onScrollGeometryChange(for: Metrics.self) { geometry in
+                Metrics(
+                    offset: geometry.contentOffset.y + geometry.contentInsets.top,
+                    range: geometry.contentSize.height + geometry.contentInsets.top
+                        + geometry.contentInsets.bottom - geometry.containerSize.height
+                )
+            } action: { old, new in
+                scrollRange = new.range
+                let offset = new.offset
                 if offset <= 0 {
                     downwardDistance = 0
                     if !isAtTop {
@@ -71,12 +90,12 @@ private struct PlaybackDockScrollBehavior: ViewModifier {
                 }
 
                 isAtTop = false
-                let delta = offset - max(oldOffset, 0)
+                let delta = offset - max(old.offset, 0)
                 if delta > 0 {
                     downwardDistance += delta
                     if downwardDistance >= Self.collapseDistance {
                         downwardDistance = 0
-                        onDirection(.downward)
+                        requestCollapse()
                     }
                 } else if delta < 0 {
                     downwardDistance = 0
@@ -91,15 +110,22 @@ private struct PlaybackDockScrollBehavior: ViewModifier {
                       let velocity = context.velocity, velocity.dy <= -500
                 else { return }
                 downwardDistance = 0
-                onDirection(.downward)
+                requestCollapse()
             }
             .simultaneousGesture(
                 DragGesture().onChanged { value in
                     guard !isAtTop, value.velocity.height <= -500 else { return }
                     downwardDistance = 0
-                    onDirection(.downward)
+                    requestCollapse()
                 }
             )
+    }
+
+    /// Collapsing shrinks the bottom margin. If the shorter content could no longer scroll, the offset
+    /// would clamp to the top, re-expand the dock, regrow the margin and loop, so keep it expanded.
+    private func requestCollapse() {
+        guard scrollRange - collapseReduction >= Self.minimumCollapsedScrollRange else { return }
+        onDirection(.downward)
     }
 }
 
