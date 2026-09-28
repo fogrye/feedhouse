@@ -59,3 +59,15 @@ struct ArtworkView: View {
         }
     }
 }
+
+#if DEBUG
+#Preview("Artwork · fallback sizes") {
+    PreviewHost { _ in
+        HStack(spacing: 20) {
+            ArtworkView(url: nil, size: 56)
+            ArtworkView(url: nil, size: 120)
+        }
+        .padding()
+    }
+}
+#endif

@@ -259,3 +259,13 @@ struct GPodderSettingsView: View {
 
 
 }
+
+#if DEBUG
+#Preview("Sync Settings") {
+    PreviewHost { _ in
+        NavigationStack {
+            GPodderSettingsView()
+        }
+    }
+}
+#endif

@@ -166,3 +166,25 @@ private struct StudioPodcastPreviewView: View {
         }
     }
 }
+
+#if DEBUG
+#Preview("Studio") {
+    PreviewHost { context in
+        NavigationStack {
+            StudioView(name: context.podcast.author ?? "PodKnot Studio")
+        }
+    }
+}
+
+#Preview("Studio Podcast Preview - Offline") {
+    PreviewHost { context in
+        NavigationStack {
+            StudioPodcastPreviewView(
+                feedURL: URL(string: "https://preview.invalid/unfollowed.xml")!,
+                client: context.discoveryClients.rss,
+                onPlaybackDockScroll: { _ in }
+            )
+        }
+    }
+}
+#endif

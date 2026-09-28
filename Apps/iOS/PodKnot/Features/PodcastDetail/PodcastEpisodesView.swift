@@ -224,3 +224,27 @@ struct PodcastEpisodeRows: View {
     }
 
 }
+
+#if DEBUG
+#Preview("Podcast Episodes") {
+    PreviewHost { context in
+        NavigationStack {
+            PodcastEpisodesView(feedID: context.podcast.feedID, onPlaybackDockScroll: { _ in })
+        }
+    }
+}
+
+#Preview("Episode Rows") {
+    PreviewHost { context in
+        NavigationStack {
+            ScrollView {
+                PodcastEpisodeRows(
+                    episodes: [context.episode],
+                    podcastArtworkURL: context.podcast.artworkURL,
+                    onPlaybackDockScroll: { _ in }
+                )
+            }
+        }
+    }
+}
+#endif

@@ -80,3 +80,38 @@ struct PodcastRow: View {
         "\(cappedCount(count)) new"
     }
 }
+
+#if DEBUG
+#Preview("Podcast rows · badges and long titles") {
+    PreviewHost { context in
+        VStack(spacing: 12) {
+            PodcastRow(
+                title: context.podcast.title,
+                subtitle: "A thoughtful show about life and discovery",
+                artworkURL: context.podcast.artworkURL,
+                newEpisodeCount: 4
+            )
+            PodcastRow(
+                title: "An extraordinarily long name for a podcast about everything under the sun",
+                subtitle: "Updated yesterday",
+                artworkURL: nil,
+                newEpisodeCount: 0
+            )
+        }
+        .padding()
+    }
+}
+
+#Preview("Podcast row · accessibility size") {
+    PreviewHost { context in
+        PodcastRow(
+            title: context.podcast.title,
+            subtitle: "Stories and conversations",
+            artworkURL: context.podcast.artworkURL,
+            newEpisodeCount: 102
+        )
+        .padding()
+        .environment(\.dynamicTypeSize, .accessibility1)
+    }
+}
+#endif

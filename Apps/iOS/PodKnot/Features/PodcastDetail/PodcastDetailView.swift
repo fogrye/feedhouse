@@ -684,3 +684,64 @@ struct PodcastActionMenu: View {
         }
     }
 }
+
+#if DEBUG
+#Preview("Podcast Detail") {
+    PreviewHost { context in
+        NavigationStack {
+            PodcastDetailView(feedID: context.podcast.feedID)
+        }
+    }
+}
+
+#Preview("Podcast Header") {
+    PreviewHost { context in
+        ScrollView {
+            PodcastOverviewHeader(
+                title: context.podcast.title,
+                author: context.podcast.author,
+                artworkURL: context.podcast.artworkURL,
+                episodeSummary: "12 episodes",
+                categories: context.podcast.categories,
+                websiteURL: context.podcast.websiteURL
+            ) {
+                Label("Following", systemImage: "checkmark.circle.fill")
+            } extra: {
+                Text("New episodes every week").foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+#Preview("Podcast About") {
+    PreviewHost { context in
+        NavigationStack {
+            PodcastAboutView(
+                title: context.podcast.title,
+                description: context.podcast.description,
+                categories: context.podcast.categories,
+                websiteURL: context.podcast.websiteURL,
+                copyright: context.podcast.copyright
+            )
+        }
+    }
+}
+
+#Preview("Podcast Actions") {
+    PreviewHost { context in
+        Menu("Podcast Actions", systemImage: "ellipsis") {
+            PodcastActionMenu(
+                episodes: [context.episode],
+                current: context.player.playback.identity?.episodeID,
+                player: context.player,
+                isUnfollowing: false,
+                identifierPrefix: "preview.podcast",
+                studioName: context.podcast.author,
+                openStudio: {},
+                unfollow: {}
+            )
+        }
+        .padding()
+    }
+}
+#endif

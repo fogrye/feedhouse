@@ -119,3 +119,21 @@ struct LibraryView: View {
     }
 
 }
+
+#if DEBUG
+#Preview("Library") {
+    PreviewHost { _ in
+        NavigationStack {
+            LibraryView()
+        }
+    }
+}
+
+#Preview("Library - Empty") {
+    PreviewHost(.empty) { _ in
+        NavigationStack {
+            LibraryView()
+        }
+    }
+}
+#endif

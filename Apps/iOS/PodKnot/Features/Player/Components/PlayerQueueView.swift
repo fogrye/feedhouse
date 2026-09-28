@@ -440,3 +440,30 @@ struct PlayerChaptersView: View {
         .accessibilityHint("Seeks to this chapter and plays it.")
     }
 }
+
+#if DEBUG
+#Preview("Player Queue") {
+    PreviewHost { context in
+        PlayerQueueView(
+            player: context.player,
+            prepared: context.prepared,
+            onMinimize: {},
+            onCollapseQueue: {},
+            onOpenEpisode: { _, _ in },
+            onOpenPodcast: { _ in }
+        )
+    }
+}
+
+#Preview("Player Chapters") {
+    PreviewHost { context in
+        PlayerChaptersView(
+            player: context.player,
+            prepared: context.prepared,
+            chapters: context.episode.chapters,
+            onMinimize: {},
+            onCollapse: {}
+        )
+    }
+}
+#endif

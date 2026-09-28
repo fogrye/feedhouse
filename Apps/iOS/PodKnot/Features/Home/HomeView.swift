@@ -214,3 +214,21 @@ struct HomeView: View {
 
 }
 
+#if DEBUG
+#Preview("Home") {
+    PreviewHost { _ in
+        NavigationStack {
+            HomeView()
+        }
+    }
+}
+
+#Preview("Home - Empty") {
+    PreviewHost(.empty) { _ in
+        NavigationStack {
+            HomeView()
+        }
+    }
+}
+#endif
+

@@ -273,3 +273,33 @@ private struct ThemePaletteDots: View {
         .frame(width: 38, height: 10)
     }
 }
+
+#if DEBUG
+#Preview("Settings") {
+    PreviewHost { _ in
+        NavigationStack {
+            SettingsView()
+        }
+    }
+}
+
+#Preview("Theme Options") {
+    @Previewable @State var selected = AppTheme.petrol
+    VStack(spacing: 12) {
+        ForEach(AppTheme.allCases, id: \.self) { theme in
+            ThemeOption(theme: theme, isSelected: selected == theme) {
+                selected = theme
+            }
+        }
+    }
+    .padding()
+}
+
+#Preview("Theme Picker") {
+    PreviewHost { _ in
+        NavigationStack {
+            ThemeView()
+        }
+    }
+}
+#endif

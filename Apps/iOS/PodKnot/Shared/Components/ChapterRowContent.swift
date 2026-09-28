@@ -60,3 +60,21 @@ private struct TimestampWidth: ViewModifier {
         }
     }
 }
+
+#if DEBUG
+#Preview("Chapter rows · active and inactive") {
+    VStack(spacing: 12) {
+        ChapterRowContent(
+            chapter: Chapter(title: "The long road to a more thoughtful city", startTime: 330),
+            active: true,
+            layout: .player
+        )
+        ChapterRowContent(
+            chapter: Chapter(title: "The next chapter", startTime: 650),
+            active: false,
+            layout: .episodeDetail(timestampWidth: 64)
+        )
+    }
+    .padding()
+}
+#endif

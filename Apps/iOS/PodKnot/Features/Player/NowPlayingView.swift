@@ -689,3 +689,16 @@ private struct SleepMenuItemFramesKey: PreferenceKey {
         value.merge(nextValue(), uniquingKeysWith: { _, next in next })
     }
 }
+
+#if DEBUG
+#Preview("Now Playing") {
+    PreviewHost { context in
+        NowPlayingView(
+            player: context.player,
+            onMinimize: {},
+            onOpenEpisode: { _, _ in },
+            onOpenPodcast: { _ in }
+        )
+    }
+}
+#endif

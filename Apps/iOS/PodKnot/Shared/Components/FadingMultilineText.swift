@@ -101,3 +101,16 @@ final class FadingMultilineLabel: UIView {
         second.layer.mask = fade
     }
 }
+
+#if DEBUG
+#Preview("Fading title · short and long") {
+    VStack(alignment: .leading, spacing: 24) {
+        FadingMultilineText(title: "A short episode")
+        FadingMultilineText(
+            title: "The astonishingly long story of how one small community changed the way we think about our cities and everything that comes next"
+        )
+    }
+    .frame(width: 270)
+    .padding()
+}
+#endif

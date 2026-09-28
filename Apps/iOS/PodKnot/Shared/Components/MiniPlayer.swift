@@ -299,3 +299,62 @@ struct PreparedArtworkView: View {
         .accessibilityIdentifier(prepared.artwork == nil ? "artwork.placeholder" : "artwork.cover")
     }
 }
+
+#if DEBUG
+#Preview("Mini player · paused") {
+    @Previewable @State var opened = false
+    PreviewHost(.paused) { context in
+        MiniPlayer(player: context.player, primary: AppTheme.petrol.primary) { _ in
+            opened = true
+        }
+        .padding()
+        .alert("Now Playing", isPresented: $opened) {
+            Button("Close", role: .cancel) {}
+        }
+    }
+}
+
+#Preview("Mini chrome · inline and expanded") {
+    @Previewable @State var playing = false
+    @Previewable @State var opened = false
+    PreviewHost { context in
+        VStack(spacing: 28) {
+            ForEach([MiniPlayerChromePlacement.inline, .expanded], id: \.self) { placement in
+                MiniPlayerChrome(
+                    model: MiniPlayerChromeModel(
+                        title: "A long episode title that scrolls across the player",
+                        subtitle: context.podcast.title,
+                        controlSymbol: playing ? "pause.fill" : "play.fill",
+                        controlLabel: playing ? "Pause" : "Play",
+                        artworkKey: "preview-artwork",
+                        placement: placement,
+                        primary: AppTheme.petrol.primary
+                    ),
+                    showsArtwork: true,
+                    marqueeActive: true,
+                    marqueeProgressIdentity: "mini-chrome-preview",
+                    marqueeResetToken: 0,
+                    artwork: AnyView(
+                        PreparedArtworkView(prepared: context.prepared, cornerRadius: 8)
+                    ),
+                    reportsMorphEndpoint: false,
+                    onOpen: { opened = true },
+                    onPlayPause: { playing.toggle() }
+                )
+            }
+        }
+        .padding()
+        .alert("Now Playing", isPresented: $opened) {
+            Button("Close", role: .cancel) {}
+        }
+    }
+}
+
+#Preview("Prepared artwork") {
+    PreviewHost { context in
+        PreparedArtworkView(prepared: context.prepared, cornerRadius: 18)
+            .frame(width: 180, height: 180)
+            .padding()
+    }
+}
+#endif

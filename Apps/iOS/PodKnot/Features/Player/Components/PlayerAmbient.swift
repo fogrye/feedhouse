@@ -76,3 +76,9 @@ extension ArtworkColor {
         )
     }
 }
+
+#if DEBUG
+#Preview("Player Ambient") {
+    PlayerAmbient(artworkColor: ArtworkColor(red: 0.14, green: 0.45, blue: 0.58, opacity: 1))
+}
+#endif

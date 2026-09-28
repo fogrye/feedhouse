@@ -11,11 +11,15 @@ The shared services are not screen view models. `LibraryStore` publishes persist
 ## Ownership and layout
 
 - `App/`: application entry point, composition/runtime loader, navigation shell, UIApplication delegate, maintenance policy, and background request submission. The runtime loader belongs to the application rather than global static state.
-- `Persistence/`: database transaction owner, main-actor library facade, and immutable snapshot/list projections. `Persistence/Schema/` contains the current V6 schema and frozen historical declarations; feature views remain in `Library/`.
+- `Features/`: screen views and their view models, grouped into `Home`, `Library`, `AddPodcast`, `PodcastDetail`, `EpisodeDetail`, `Studio`, `Queue`, `Downloads`, `Player`, and `Settings`. Feature-specific components stay with their feature; player morph infrastructure lives in `Features/Player/Presentation/`.
+- `Shared/Components/`: reusable rows, artwork, text, playback controls, progress, and dock UI. Presentation-only components take values, bindings, and actions rather than introducing view models of their own.
+- `Persistence/`: database transaction owner, main-actor library facade, and immutable snapshot/list projections. `Persistence/Schema/` contains the current V6 schema and frozen historical declarations; library screens live in `Features/Library/`.
 - `Playback/`: engine/controller/proxy, typed seek state, ordered persistence tasks, and system audio integration. Chapter-start selection carries its explicit offset through asynchronous selection, replay, and persisted restoration.
-- `NowPlaying/`: player UI and presentation. Morph geometry, presentation, animation, and interaction are separate files. Each `AppShell` owns its own `PlayerMorphCoordinator` and passes that same instance into the UIKit-hosted player; no process-wide presentation singleton.
+- `Features/Player/`: player UI and presentation, separate from the shared playback engine. Morph geometry, presentation, animation, and interaction are separate files. Each `AppShell` owns its own `PlayerMorphCoordinator` and passes that same instance into the UIKit-hosted player; no process-wide presentation singleton.
 - `Services/`: shared artwork, discovery, feed refresh, notifications, and episode actions. `EpisodeActions` owns played-mutation exclusion across screens and removes queued episodes only after the played mutation commits. Screen models retain their own presentation/error state.
 - `Sync/`: transport, durable reconciliation, account credentials, and exchanges. Playback is a required sync-service dependency rather than a dependency attached after initialization.
+- `Downloads/`: shared download service, transfer models, and filesystem operations; the screen and its model live in `Features/Downloads/`.
+- `PreviewSupport/`: Debug-only, isolated sample data and dependency composition for Xcode previews.
 - `Packages/PodKnotCore/`: platform-independent ingestion, queue, and listening rules.
 
 Directory/RSS clients are selected at the composition root and passed to discovery screen models. Debug fixtures remain there; views and discovery models do not inspect launch arguments or choose test clients.
@@ -31,6 +35,16 @@ Durable inbox hydration and direct reconciliation use the same remote-event orde
 Feed refresh reserves in-flight ownership before suspension and rechecks persisted eligibility when claiming each candidate, so a later scheduled batch cannot refetch a feed already refreshed by a detail request. Timeout is a failed attempt with persisted backoff; explicit cancellation is distinct. RSS metadata is accepted only from its owning XML path/namespace, and HTTP body accumulation is capped at 20 MiB.
 
 Maintenance owns automatic cadence separately from successful remote cursor imports. Urgent playback boundaries use a short coalescing window instead of waiting for routine cadence, while still honoring server backoff. Foreground and background opportunities share power/network/backoff eligibility; explicit manual operations retain their override. Background grants run their bounded work without also spawning an automatic timer exchange. `stop()` cancels and drains owned maintenance work before teardown. Credential restoration retries interrupted cleanup without removing the committed scoped credential.
+
+## Xcode previews
+
+Screens and reusable visual components have co-located `#Preview` declarations guarded by `#if DEBUG`. Open a view file in Xcode, enable **Editor → Canvas**, and resume a preview using the `PodKnot` scheme and an iOS simulator destination. Named variants cover empty/populated lists, episode row states, paused/buffering playback, long text, and selected light/dark or accessibility text sizes. Interactive controls use `@Previewable @State` or the simulated player.
+
+Service-backed views use `PreviewHost { context in ... }`. The host supplies every shared environment dependency, including the player morph coordinator, but deliberately does not add a `NavigationStack`. Available scenarios are `.populated` (default), `.empty`, `.paused`, and `.buffering`. Edit `PreviewSupport/PreviewSamples.swift` to change sample podcasts, episodes, chapters, queue, and saved playback position.
+
+Each host owns an in-memory library, temporary download/artwork/sync directories, isolated app-storage defaults, and an in-memory credential store. Playback uses `ManualPlaybackEngine`; previews do not start the production runtime, audio session, notification permission prompts, or background maintenance. Network requests are intercepted and fail offline, including user-triggered discovery, refresh, sync, and download requests. Artwork intentionally demonstrates the fallback surface; studio feed previews demonstrate the offline error state. Production service implementations and screen view models remain unchanged.
+
+The UIKit-backed seek bar and marquee include SwiftUI preview adapters. Player morph transition infrastructure is exercised through the app-shell preview rather than exposed as a standalone component.
 
 ## Validation
 

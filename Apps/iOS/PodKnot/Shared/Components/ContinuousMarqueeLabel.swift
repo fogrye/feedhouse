@@ -264,3 +264,38 @@ private enum ContinuousMarqueeProgressStore {
         return start
     }
 }
+
+#if DEBUG
+import SwiftUI
+
+private struct ContinuousMarqueeLabelPreview: UIViewRepresentable {
+    let scrolling: Bool
+
+    func makeUIView(context: Context) -> ContinuousMarqueeLabel {
+        ContinuousMarqueeLabel()
+    }
+
+    func updateUIView(_ label: ContinuousMarqueeLabel, context: Context) {
+        label.configure(
+            text: "A long episode title traveling continuously across this narrow player",
+            font: .preferredFont(forTextStyle: .headline),
+            textColor: .label,
+            isScrollingEnabled: scrolling,
+            initialDelay: 0.2,
+            progressKey: "continuous-label-preview",
+            leadingInset: 0
+        )
+    }
+}
+
+#Preview("Continuous marquee label") {
+    @Previewable @State var scrolling = true
+    VStack(alignment: .leading, spacing: 16) {
+        Toggle("Scroll", isOn: $scrolling)
+        ContinuousMarqueeLabelPreview(scrolling: scrolling)
+            .frame(width: 220, height: 26)
+            .clipped()
+    }
+    .padding()
+}
+#endif

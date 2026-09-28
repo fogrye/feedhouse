@@ -206,3 +206,25 @@ extension View {
         modifier(StaticTrailingFade(width: width))
     }
 }
+
+#if DEBUG
+#Preview("Marquee · scrolling and static fade") {
+    @Previewable @State var scrolling = true
+    VStack(alignment: .leading, spacing: 22) {
+        Toggle("Scroll title", isOn: $scrolling)
+        MarqueeText(
+            "A very long episode title about adventures in unexpected places and the people we meet along the way",
+            uiFont: .preferredFont(forTextStyle: .headline),
+            isActive: scrolling,
+            initialDelay: 0.2
+        )
+        .frame(width: 230)
+        Text("A long podcast name that fades at the trailing edge")
+            .font(.headline)
+            .fixedSize(horizontal: true, vertical: false)
+            .staticTrailingFade()
+            .frame(width: 230, height: 28)
+    }
+    .padding()
+}
+#endif

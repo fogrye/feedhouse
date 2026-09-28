@@ -70,3 +70,16 @@ struct PlayerTitleBlock: View {
         .accessibilityLabel(label)
     }
 }
+
+#if DEBUG
+#Preview("Player Title") {
+    PreviewHost { context in
+        PlayerTitleBlock(
+            prepared: context.prepared,
+            onOpenEpisode: { _, _ in },
+            onOpenPodcast: { _ in }
+        )
+        .padding()
+    }
+}
+#endif

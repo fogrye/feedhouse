@@ -377,3 +377,18 @@ private struct PlayingBarsView: View {
         let wave = (sin(time * 4.5 + Double(index) * 2.1) + 1) / 2; return 8 + 8 * wave
     }
 }
+
+#if DEBUG
+#Preview("Episode row · compact") {
+    PreviewHost { context in
+        EpisodeRow(
+            title: context.episode.title,
+            subtitle: "Today · 19 min left",
+            artworkURL: context.episode.artworkURL,
+            state: .playing(progress: 0.55),
+            layout: .compact
+        )
+        .padding()
+    }
+}
+#endif

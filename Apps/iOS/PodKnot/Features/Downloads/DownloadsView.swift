@@ -187,3 +187,13 @@ struct DownloadsView: View {
     }
 
 }
+
+#if DEBUG
+#Preview("Downloads") {
+    PreviewHost { _ in
+        NavigationStack {
+            DownloadsView()
+        }
+    }
+}
+#endif

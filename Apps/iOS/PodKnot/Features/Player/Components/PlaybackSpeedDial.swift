@@ -415,3 +415,47 @@ struct PlaybackSpeedButton: UIViewRepresentable {
         }
     }
 }
+
+#if DEBUG
+#Preview("Playback Speed Dial") {
+    @Previewable @State var rate = 1.25
+    PlaybackSpeedDial(rate: rate, origin: 1, offset: 0) { rate = $0 }
+        .padding(40)
+}
+
+#Preview("Playback Speed Overlay") {
+    @Previewable @State var rate: Double? = 1.25
+    @Previewable @State var spinStage = 0
+    @Previewable @State var hidden = false
+    PlaybackSpeedOverlay(
+        rate: $rate,
+        origin: 1,
+        offset: 0,
+        spinStage: $spinStage,
+        speedControlHidden: $hidden,
+        onSelect: { rate = $0 }
+    )
+}
+
+#Preview("Playback Speed Button") {
+    @Previewable @State var rate: Double?
+    @Previewable @State var origin = 1.0
+    @Previewable @State var offset: CGFloat = 0
+    @Previewable @State var spinStage = 0
+    @Previewable @State var hidden = false
+    @Previewable @State var menuOpen = false
+    PreviewHost { context in
+        PlaybackSpeedButton(
+            player: context.player,
+            dialRate: $rate,
+            dialOrigin: $origin,
+            dialOffset: $offset,
+            spinStage: $spinStage,
+            speedControlHidden: $hidden,
+            menuOpen: $menuOpen,
+            onSelect: { _ in }
+        )
+        .frame(width: 44, height: 44)
+    }
+}
+#endif

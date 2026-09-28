@@ -86,3 +86,33 @@ struct PlaybackControlSymbol: View {
             .animation(.default, value: systemName)
     }
 }
+
+#if DEBUG
+#Preview("Playback controls · paused") {
+    PreviewHost(.paused) { context in
+        PlaybackControls(player: context.player)
+            .padding()
+    }
+}
+
+#Preview("Playback controls · buffering") {
+    PreviewHost(.buffering) { context in
+        PlaybackControls(player: context.player)
+            .padding()
+    }
+}
+
+#Preview("Playback symbol · replace") {
+    @Previewable @State var playing = false
+    Button {
+        playing.toggle()
+    } label: {
+        PlaybackControlSymbol(systemName: playing ? "pause.fill" : "play.fill")
+            .font(.title2)
+            .frame(width: 64, height: 64)
+            .background(.tint, in: Circle())
+            .foregroundStyle(.white)
+    }
+    .padding()
+}
+#endif

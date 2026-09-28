@@ -305,3 +305,31 @@ private struct ProgressSeekBar: UIViewRepresentable {
         }
     }
 }
+
+#if DEBUG
+#Preview("Progress · chapters") {
+    @Previewable @State var showingChapters = false
+    PreviewHost(.paused) { context in
+        PlaybackProgressView(
+            player: context.player,
+            chapters: context.episode.chapters,
+            onOpenChapters: { showingChapters = true }
+        )
+        .padding()
+        .alert("Chapters", isPresented: $showingChapters) {
+            Button("Close", role: .cancel) {}
+        }
+    }
+}
+
+#Preview("Progress · buffering without heading") {
+    PreviewHost(.buffering) { context in
+        PlaybackProgressView(
+            player: context.player,
+            chapters: context.episode.chapters,
+            showsChapterHeading: false
+        )
+        .padding()
+    }
+}
+#endif

@@ -18,3 +18,16 @@ struct AddPodcastCard<Content: View>: View {
             )
     }
 }
+
+#if DEBUG
+#Preview("Podcast Card") {
+    AddPodcastCard {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Discover a podcast").font(.headline)
+            Text("Search by title or paste an RSS feed URL.")
+                .foregroundStyle(.secondary)
+        }
+    }
+    .padding()
+}
+#endif

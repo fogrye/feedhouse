@@ -256,3 +256,21 @@ struct QueueView: View {
     }
 }
 
+#if DEBUG
+#Preview("Up Next") {
+    PreviewHost { _ in
+        NavigationStack {
+            QueueView()
+        }
+    }
+}
+
+#Preview("Up Next - Empty") {
+    PreviewHost(.empty) { _ in
+        NavigationStack {
+            QueueView()
+        }
+    }
+}
+#endif
+

@@ -266,3 +266,21 @@ enum EpisodeNotesRenderer {
         }
     }
 }
+
+#if DEBUG
+#Preview("Episode Notes") {
+    ScrollView {
+        VStack(alignment: .leading, spacing: 24) {
+            EpisodeNotesText(
+                notes: "<p>Welcome to <strong>this episode</strong>.</p><p>Follow along with the conversation.</p>",
+                accessibilityIdentifier: "preview.episode.notes"
+            )
+            FadingEpisodeDescription(
+                notes: "<p>A conversation about podcasting, discovery, and everything in between.</p>"
+            )
+            .frame(height: 64)
+        }
+        .padding()
+    }
+}
+#endif

@@ -89,4 +89,19 @@ struct EpisodeRowStateCatalogView: View {
         .tint(AppTheme.petrol.primary)
     }
 }
+
+#Preview("Episode rows · all states") {
+    PreviewHost { _ in
+        NavigationStack {
+            EpisodeRowStateCatalogView()
+        }
+    }
+}
+
+#Preview("Episode rows · dark") {
+    PreviewHost { _ in
+        EpisodeRowStateCatalogView()
+            .preferredColorScheme(.dark)
+    }
+}
 #endif

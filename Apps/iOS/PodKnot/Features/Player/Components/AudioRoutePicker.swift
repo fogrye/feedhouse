@@ -17,3 +17,15 @@ struct AudioRoutePicker: UIViewRepresentable {
         picker.activeTintColor = tint
     }
 }
+
+#if DEBUG
+#Preview("Audio Route Picker") {
+    VStack(spacing: 12) {
+        AudioRoutePicker()
+            .frame(width: 44, height: 44)
+        Text("AirPlay")
+            .font(.caption)
+    }
+    .padding()
+}
+#endif

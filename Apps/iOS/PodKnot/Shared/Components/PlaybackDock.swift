@@ -343,3 +343,30 @@ struct PlaybackDock: View {
         }
     }
 }
+
+#if DEBUG
+#Preview("Playback dock · buffering") {
+    @Previewable @State var selection = PlaybackDockTab.home
+    @Previewable @State var compact = false
+    @Previewable @State var opened = false
+    PreviewHost(.buffering) { context in
+        VStack {
+            Toggle("Compact dock", isOn: $compact)
+                .padding()
+            Spacer()
+            PlaybackDock(
+                player: context.player,
+                theme: .petrol,
+                selection: $selection,
+                isCompact: compact,
+                onExpand: { compact = false },
+                onOpen: { _ in opened = true }
+            )
+        }
+        .background(Color(uiColor: .systemGroupedBackground))
+        .alert("Now Playing", isPresented: $opened) {
+            Button("Close", role: .cancel) {}
+        }
+    }
+}
+#endif

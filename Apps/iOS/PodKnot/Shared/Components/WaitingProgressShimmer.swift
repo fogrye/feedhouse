@@ -109,3 +109,30 @@ struct WaitingProgressShimmer: View {
         }
     }
 }
+
+#if DEBUG
+#Preview("Waiting shimmer · segmented and plain") {
+    @Previewable @State var progress = 0.38
+    VStack(spacing: 24) {
+        Slider(value: $progress, in: 0 ... 1)
+        Capsule()
+            .fill(Color.gray.opacity(0.25))
+            .overlay {
+                WaitingProgressShimmer(
+                    fraction: progress,
+                    color: .teal,
+                    chapterFractions: [0.2, 0.55, 0.8],
+                    leadingClearance: 11
+                )
+            }
+            .frame(height: 6)
+        Capsule()
+            .fill(Color.gray.opacity(0.25))
+            .overlay {
+                WaitingProgressShimmer(fraction: progress, color: .teal)
+            }
+            .frame(height: 3)
+    }
+    .padding()
+}
+#endif

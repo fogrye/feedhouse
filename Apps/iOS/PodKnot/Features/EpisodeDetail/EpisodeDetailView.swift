@@ -377,3 +377,42 @@ struct EpisodeChaptersUnavailable: View {
             .accessibilityIdentifier("episode.noChapters")
     }
 }
+
+#if DEBUG
+#Preview("Episode Detail") {
+    PreviewHost { context in
+        NavigationStack {
+            EpisodeDetailView(episodeID: context.episode.id)
+        }
+    }
+}
+
+#Preview("Episode Header") {
+    EpisodeDetailHeader(
+        title: "Building a better listening experience",
+        metadata: "Sep 28 · 42 min"
+    ) {
+        Image(systemName: "waveform")
+            .font(.title)
+            .frame(width: 40, height: 40)
+    } podcastName: {
+        Text("The Studio").font(.subheadline.weight(.semibold))
+    } publisher: {
+        Text("PodKnot").font(.subheadline).foregroundStyle(.secondary)
+    }
+    .padding()
+}
+
+#Preview("Episode About") {
+    EpisodeAboutSection(
+        notes: "An in-depth conversation about making podcasts easier to discover and enjoy.",
+        initiallyShowsNotes: true
+    )
+    .padding()
+}
+
+#Preview("No Chapters") {
+    EpisodeChaptersUnavailable()
+        .padding()
+}
+#endif

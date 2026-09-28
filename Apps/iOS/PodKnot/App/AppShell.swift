@@ -136,3 +136,17 @@ struct AppShell: View {
         viewModel.updatePlaybackDock(for: direction, hasPlayer: player.prepared != nil)
     }
 }
+
+#if DEBUG
+#Preview("App · Library and player") {
+    PreviewHost { _ in
+        AppShell()
+    }
+}
+
+#Preview("App · Empty library") {
+    PreviewHost(.empty) { _ in
+        AppShell()
+    }
+}
+#endif

@@ -207,3 +207,13 @@ struct AddPodcastView: View {
     }
 }
 
+#if DEBUG
+#Preview("Find Podcasts") {
+    PreviewHost { context in
+        NavigationStack {
+            AddPodcastView(clients: context.discoveryClients)
+        }
+    }
+}
+#endif
+

@@ -446,3 +446,65 @@ enum PlaybackProgressFormat {
         return String(format: "%d:%02d", seconds / 60, seconds % 60)
     }
 }
+
+#if DEBUG
+import SwiftUI
+
+private struct ChapterSeekBarPreview: UIViewRepresentable {
+    @Binding var position: Double
+    let chapters: [Chapter]
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(position: $position)
+    }
+
+    func makeUIView(context: Context) -> ChapterSeekBarView {
+        let slider = ChapterSeekBarView(frame: .zero)
+        slider.addTarget(context.coordinator, action: #selector(Coordinator.positionChanged(_:)), for: .valueChanged)
+        return slider
+    }
+
+    func updateUIView(_ slider: ChapterSeekBarView, context: Context) {
+        slider.configure(
+            duration: 1_800,
+            position: position,
+            chapters: chapters,
+            showsChapterHeading: !chapters.isEmpty,
+            isEnabled: true,
+            accent: .systemTeal
+        )
+    }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        @Binding var position: Double
+
+        init(position: Binding<Double>) {
+            _position = position
+        }
+
+        @objc func positionChanged(_ slider: ChapterSeekBarView) {
+            position = slider.position
+        }
+    }
+}
+
+#Preview("Chapter seek bar · segmented and plain") {
+    @Previewable @State var position = 540.0
+    VStack(alignment: .leading, spacing: 20) {
+        Text("Drag the thumb · \(PlaybackProgressFormat.time(position))")
+        ChapterSeekBarPreview(
+            position: $position,
+            chapters: [
+                Chapter(title: "Introduction", startTime: 0),
+                Chapter(title: "A new direction", startTime: 330),
+                Chapter(title: "Looking ahead", startTime: 980)
+            ]
+        )
+        .frame(height: 44)
+        ChapterSeekBarPreview(position: $position, chapters: [])
+            .frame(height: 44)
+    }
+    .padding()
+}
+#endif
