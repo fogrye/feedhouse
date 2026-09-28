@@ -35,14 +35,6 @@ final class PodcastDetailViewModel {
         return directory.podcasts(for: author, library: library.snapshot.podcasts).count > 1 ? author : nil
     }
 
-    func notificationStatusDescription(_ notifications: EpisodeNotificationService) -> String {
-        switch notifications.permissionStatus {
-        case .authorized, .provisional, .ephemeral: "Alerts allowed"
-        case .denied: "Alerts blocked in iOS Settings"
-        default: "Notification permission not requested"
-        }
-    }
-
     func load(feedID: FeedID, notifications: EpisodeNotificationService, refresh: FeedRefreshService) async {
         _ = await notifications.authorizationStatus()
         _ = await refresh.refresh(feedID: feedID, reason: .detail)

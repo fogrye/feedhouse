@@ -95,7 +95,7 @@ struct SettingsView: View {
                 .accessibilityIdentifier("settings.downloads")
             }
 
-            Section("Artwork Cache") {
+            Section {
                 LabeledContent(
                     "Storage used",
                     value: viewModel.artworkCacheUsageDescription
@@ -115,9 +115,10 @@ struct SettingsView: View {
                         .accessibilityIdentifier("settings.artworkCache.status")
                 }
 
-                Text("Artwork is stored temporarily, up to 150 MB, and cleaned automatically. Clearing it won't remove downloaded audio or your library. Covers may reload as you browse.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+            } header: {
+                Text("Artwork Cache")
+            } footer: {
+                Text("Up to 150 MB, cleaned automatically. Downloads aren't affected.")
             }
 
             Section("Privacy") {

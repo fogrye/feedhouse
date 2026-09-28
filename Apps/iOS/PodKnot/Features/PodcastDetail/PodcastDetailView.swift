@@ -158,14 +158,6 @@ struct PodcastDetailView: View {
                                 .disabled(viewModel.isChangingNotifications)
                                 .accessibilityValue(podcast.notificationsEnabled ? "On" : "Off")
                                 .accessibilityIdentifier("podcast.notifications.toggle")
-                                if let checked = podcast.lastFeedCheckedAt {
-                                    Text("Feed last checked: \(checked.formatted(date: .abbreviated, time: .shortened))")
-                                }
-                                if let next = podcast.nextFeedAttemptAt {
-                                    Text("Next feed attempt: \(next.formatted(date: .abbreviated, time: .shortened))")
-                                }
-                                Text(viewModel.notificationStatusDescription(notifications))
-                                Divider()
                             }
                             Divider()
                             PodcastActionMenu(
@@ -230,7 +222,7 @@ struct PodcastDetailView: View {
             .accessibilityIdentifier("podcast.notifications.openSettings")
             Button("Not Now", role: .cancel) {}
         } message: {
-            Text("Episode discovery continues, but alerts require notification permission.")
+            Text("Allow notifications for PodKnot to get new episode alerts.")
                 .accessibilityIdentifier("podcast.notifications.denied")
         }
         .task(id: feedID) {

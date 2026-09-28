@@ -99,19 +99,14 @@ final class SettingsUITests: PodKnotUITestCase, @unchecked Sendable {
         XCTAssertFalse(app.descendants(matching: .any)["sync.connecting"].exists)
         XCTAssertFalse(app.descendants(matching: .any)["sync.syncing"].exists)
         XCTAssertTrue(app.staticTexts["podcasts.example.net"].exists)
-        XCTAssertTrue(app.staticTexts["Configured as yurii"].exists)
-        XCTAssertTrue(app.staticTexts.matching(
-            NSPredicate(format: "label BEGINSWITH %@", "Last successful exchange of both domains:")
-        ).firstMatch.exists)
+        XCTAssertTrue(app.staticTexts["Account"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["sync.configured"].exists)
         XCTAssertTrue(app.buttons["sync.now"].exists)
         XCTAssertTrue(app.buttons["sync.repair"].exists)
-        XCTAssertTrue(app.staticTexts.matching(
-            NSPredicate(format: "label CONTAINS %@", "automatic repairs wait for external power")
-        ).firstMatch.exists)
         XCTAssertTrue(app.buttons["sync.disconnect"].exists)
         XCTAssertTrue(app.staticTexts["Subscriptions"].exists)
         XCTAssertTrue(app.staticTexts["Listening"].exists)
-        XCTAssertTrue(app.staticTexts["Downloads remain on this iPhone."].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["sync.playback.work"].exists)
     }
 
     @MainActor

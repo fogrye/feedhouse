@@ -102,9 +102,17 @@ final class GPodderSettingsViewModel {
         guard domainStatuses.count == 2,
               let subscription = status(for: .subscriptions)?.lastSuccessfulAt,
               let playback = status(for: .playback)?.lastSuccessfulAt else {
-            return "Last successful exchange of both domains: Never"
+            return "Never"
         }
-        let date = min(subscription, playback)
-        return "Last successful exchange of both domains: \(date.formatted(date: .abbreviated, time: .shortened))"
+        return min(subscription, playback).formatted(.relative(presentation: .named))
+    }
+
+    func workSummary(for status: SyncDomainStatus?) -> String {
+        guard let status else { return "—" }
+        var parts: [String] = []
+        if status.pendingCount > 0 { parts.append("\(status.pendingCount) to upload") }
+        if status.blockedCount > 0 { parts.append("\(status.blockedCount) blocked") }
+        if !parts.isEmpty { return parts.joined(separator: " · ") }
+        return status.lastSuccessfulAt == nil ? "Not synced" : "Up to date"
     }
 }

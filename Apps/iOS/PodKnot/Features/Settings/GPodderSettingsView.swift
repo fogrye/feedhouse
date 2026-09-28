@@ -27,20 +27,13 @@ struct GPodderSettingsView: View {
         }
     }
 
-
     private var setupView: some View {
         Form {
             if viewModel.isEditingConnection, let current = sync.configuration {
                 Section {
-                    Text("Current server: \(current.username) at \(current.serverURL.host ?? current.serverURL.absoluteString)")
+                    LabeledContent("Current", value: "\(current.username) @ \(current.serverURL.host ?? current.serverURL.absoluteString)")
                         .accessibilityIdentifier("sync.currentServer")
-                    Text("If a new connection fails, this account and the local library remain available.")
-                        .foregroundStyle(.secondary)
                 }
-            }
-            Section {
-                Text("Sync subscriptions, playback progress, and episode state with a gPodder-compatible server.")
-                    .foregroundStyle(.secondary)
             }
 
             Section {
@@ -76,8 +69,7 @@ struct GPodderSettingsView: View {
                     secretField
                 }
             } footer: {
-                Text("Credentials are stored securely in Keychain.")
-                    .foregroundStyle(.secondary)
+                Text("Syncs subscriptions and listening progress with a gPodder-compatible server. Credentials stay in Keychain.")
             }
 
             Section {
@@ -137,17 +129,18 @@ struct GPodderSettingsView: View {
     private func connectedView(_ configuration: GPodderConfiguration) -> some View {
         Form {
             Section {
-                Text(configuration.serverURL.host ?? configuration.serverURL.absoluteString)
-                Text("Configured as \(configuration.username)")
-                    .foregroundStyle(.secondary)
-                Text(
-                    "Subscriptions and listening progress sync when the server is available. Downloads, "
-                        + "queue, playback settings, and files stay on this iPhone."
-                )
-                    .foregroundStyle(.secondary)
+                LabeledContent("Server", value: configuration.serverURL.host ?? configuration.serverURL.absoluteString)
+                LabeledContent("Account", value: configuration.username)
                 syncHealth
-                Text(viewModel.lastSuccessfulSyncStatus)
-                    .foregroundStyle(.secondary)
+            }
+
+            Section {
+                domainStatus(.subscriptions, title: "Subscriptions")
+                domainStatus(.playback, title: "Listening")
+                if let statusLoadError = viewModel.statusLoadError {
+                    Text(statusLoadError)
+                        .foregroundStyle(.red)
+                }
             }
 
             Section {
@@ -155,35 +148,15 @@ struct GPodderSettingsView: View {
                     viewModel.syncNow(sync: sync, library: library)
                 }
                 .accessibilityIdentifier("sync.now")
-                .buttonStyle(.bordered)
                 .disabled(sync.isSyncingSubscriptions || sync.isSyncingPlayback)
-
-                Text("Sync Now exchanges recent changes without downloading the full server history.")
-                    .foregroundStyle(.secondary)
 
                 Button("Full Repair") {
                     viewModel.repairNow(sync: sync, library: library)
                 }
                 .accessibilityIdentifier("sync.repair")
-                .buttonStyle(.bordered)
                 .disabled(sync.isSyncingSubscriptions || sync.isSyncingPlayback)
-
-                Text("Full Repair checks complete subscriptions and listening history. It may use more battery and data; automatic repairs wait for external power.")
-                    .foregroundStyle(.secondary)
-            }
-
-            Section("SYNC STATUS") {
-                domainStatus(.subscriptions, title: "Subscriptions")
-                domainStatus(.playback, title: "Listening")
-                if let statusLoadError = viewModel.statusLoadError {
-                    Text("Could not load sync status: \(statusLoadError)")
-                        .foregroundStyle(.red)
-                }
-            }
-
-            Section {
-                Text("Downloads remain on this iPhone.")
-                    .foregroundStyle(.secondary)
+            } footer: {
+                Text("Full Repair re-reads the whole server history. It also runs automatically while charging.")
             }
 
             Section {
@@ -191,8 +164,6 @@ struct GPodderSettingsView: View {
                     viewModel.changeServer(configuration)
                 }
                 .accessibilityIdentifier("sync.changeServer")
-            }
-            Section {
                 Button("Disconnect", role: .destructive) {
                     viewModel.disconnect(sync: sync)
                 }
@@ -205,35 +176,17 @@ struct GPodderSettingsView: View {
 
     private func domainStatus(_ domain: GPodderSyncDomain, title: String) -> some View {
         let status = viewModel.status(for: domain)
-        return VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .font(.headline)
-            if let status {
-                Text("Pending: \(status.pendingCount) · Blocked: \(status.blockedCount)")
-                    .accessibilityIdentifier("sync.\(domain.rawValue).work")
-                if let error = status.errorMessage {
-                    Text(error)
-                        .foregroundStyle(.red)
-                        .accessibilityIdentifier("sync.\(domain.rawValue).error")
-                }
-                if let retry = status.retryAt {
-                    Text("Next retry: \(retry.formatted(date: .abbreviated, time: .shortened))")
-                        .foregroundStyle(.secondary)
-                }
-                if let last = status.lastSuccessfulAt {
-                    Text("Last exchange: \(last.formatted(date: .abbreviated, time: .shortened))")
-                        .foregroundStyle(.secondary)
-                } else {
-                    Text("Last exchange: Never")
-                        .foregroundStyle(.secondary)
-                }
-            } else {
-                Text("Status unavailable")
-                    .foregroundStyle(.secondary)
+        return VStack(alignment: .leading, spacing: 2) {
+            LabeledContent(title, value: viewModel.workSummary(for: status))
+                .accessibilityIdentifier("sync.\(domain.rawValue).work")
+            if let error = status?.errorMessage {
+                Text(error)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+                    .accessibilityIdentifier("sync.\(domain.rawValue).error")
             }
         }
     }
-
 
     @ViewBuilder
     private var syncHealth: some View {
@@ -241,23 +194,17 @@ struct GPodderSettingsView: View {
             ProgressView("Connecting…")
                 .accessibilityIdentifier("sync.connecting")
         } else if sync.isSyncingSubscriptions || sync.isSyncingPlayback {
-            VStack(alignment: .leading) {
-                if sync.isSyncingSubscriptions { Text("Syncing subscriptions…") }
-                if sync.isSyncingPlayback { Text("Syncing listening progress…") }
-            }
-            .accessibilityIdentifier("sync.syncing")
+            LabeledContent("Status") { ProgressView() }
+                .accessibilityIdentifier("sync.syncing")
         } else if let message = viewModel.healthError(sync: sync) {
-            Text("Configured; sync unavailable: \(message)")
+            Label(message, systemImage: "exclamationmark.triangle.fill")
                 .foregroundStyle(.red)
                 .accessibilityIdentifier("sync.configured.offline")
         } else {
-            Text("Configured for optional sync")
-                .foregroundStyle(.secondary)
+            LabeledContent("Last Synced", value: viewModel.lastSuccessfulSyncStatus)
                 .accessibilityIdentifier("sync.configured")
         }
     }
-
-
 }
 
 #if DEBUG

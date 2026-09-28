@@ -105,11 +105,11 @@ final class GPodderSyncService {
                         .map { GPodderServerCapabilities(kind: $0) }
                     service.capabilities = known
                     service.transport = service.transportFactory(config, credential, known)
-                    service.errorMessage = known == nil ? "Protocol repair waits for power or Full Repair" : nil
+                    service.errorMessage = known == nil ? "Run Full Repair to finish setup" : nil
                 } else {
                     service.transport = nil
                     service.capabilities = nil
-                    service.errorMessage = "Sync credentials unavailable; local library remains usable"
+                    service.errorMessage = "Sign-in details unavailable"
                 }
                 try await service.stateStore.cleanupCredentials(keeping: account.credentialKey)
             } catch {
@@ -611,9 +611,9 @@ private enum SyncFailure: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .timedOut: "Sync request timed out"
-        case .protocolRepairNeeded: "Protocol capabilities require Full Repair"
-        case .fullRepairRequired: "Uncertain upload requires Full Repair before replay"
+        case .timedOut: "Server didn’t respond in time"
+        case .protocolRepairNeeded: "Run Full Repair to finish setup"
+        case .fullRepairRequired: "Some changes need Full Repair to upload"
         }
     }
 }
