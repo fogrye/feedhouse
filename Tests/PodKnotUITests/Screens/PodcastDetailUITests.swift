@@ -320,6 +320,10 @@ final class PodcastDetailUITests: PodKnotUITestCase, @unchecked Sendable {
         XCTAssertTrue(seeAll.isHittable)
         XCTAssertEqual(seeAll.label, "See all 6 episodes")
         seeAll.tap()
+        let unfilteredEpisode = app.buttons["First Coordinates"]
+        XCTAssertTrue(unfilteredEpisode.waitForExistence(timeout: 5))
+        unfilteredEpisode.tap()
+        assertEpisodeReturnsToArchive(expectedTitle: "First Coordinates")
 
         assertArchiveControls(newestFirst)
     }
@@ -365,15 +369,15 @@ final class PodcastDetailUITests: PodKnotUITestCase, @unchecked Sendable {
             ["Fifth Beacon"]
         )
         app.buttons["Fifth Beacon"].tap()
-        assertEpisodeReturnsToArchive()
+        assertEpisodeReturnsToArchive(expectedTitle: "Fifth Beacon")
         assertArchiveReturnsToPodcastDetail()
     }
 
     @MainActor
-    private func assertEpisodeReturnsToArchive() {
+    private func assertEpisodeReturnsToArchive(expectedTitle: String) {
         let episodeTitle = app.staticTexts["episode.detail.title"]
         XCTAssertTrue(episodeTitle.waitForExistence(timeout: 5))
-        XCTAssertEqual(episodeTitle.label, "Fifth Beacon")
+        XCTAssertEqual(episodeTitle.label, expectedTitle)
 
         let episode = app.navigationBars.firstMatch
         let backButton = episode.buttons["BackButton"].exists
@@ -382,6 +386,7 @@ final class PodcastDetailUITests: PodKnotUITestCase, @unchecked Sendable {
         XCTAssertTrue(backButton.waitForExistence(timeout: 5))
         backButton.tap()
         XCTAssertTrue(app.navigationBars["Episodes"].waitForExistence(timeout: 5))
+        XCTAssertFalse(episodeTitle.exists)
     }
 
     @MainActor

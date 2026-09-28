@@ -116,7 +116,12 @@ struct PodcastEpisodeRows: View {
                 )
 
                 HStack(spacing: 0) {
-                    NavigationLink(value: episode.id) {
+                    NavigationLink {
+                        EpisodeDetailView(
+                            episodeID: episode.id,
+                            onPlaybackDockScroll: onPlaybackDockScroll
+                        )
+                    } label: {
                         EpisodeRow(
                             title: episode.title,
                             subtitle: presentation.subtitle,
@@ -198,7 +203,12 @@ struct PodcastEpisodeRows: View {
             .disabled(episodeActions.pendingPlayedMutations.contains(episode.id))
         }
 
-        NavigationLink(value: episode.id) {
+        NavigationLink {
+            EpisodeDetailView(
+                episodeID: episode.id,
+                onPlaybackDockScroll: onPlaybackDockScroll
+            )
+        } label: {
             Label("Episode Info", systemImage: "info.circle")
         }
 

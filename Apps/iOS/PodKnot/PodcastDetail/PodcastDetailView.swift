@@ -195,12 +195,6 @@ struct PodcastDetailView: View {
                         StudioView(name: author, onPlaybackDockScroll: onPlaybackDockScroll)
                     }
                 }
-                .navigationDestination(for: EpisodeID.self) { episodeID in
-                    EpisodeDetailView(
-                        episodeID: episodeID,
-                        onPlaybackDockScroll: onPlaybackDockScroll
-                    )
-                }
                 .navigationDestination(isPresented: $viewModel.showsAbout) {
                     PodcastAboutView(
                         title: podcast.title, description: podcast.description,
