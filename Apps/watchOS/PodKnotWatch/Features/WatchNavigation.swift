@@ -8,7 +8,10 @@ enum WatchRoute: Hashable {
     case episode(EpisodeID)
     case downloads
     case player
-    case phoneQueue
+    case options
+    case speed
+    case upNext
+    case playbackIssue
 }
 
 @MainActor

@@ -19,6 +19,38 @@ enum WatchFixtures {
     static var resets: Bool { ProcessInfo.processInfo.arguments.contains("--watch-reset") }
     static var offline: Bool { ProcessInfo.processInfo.arguments.contains("--watch-offline") }
     static var downloadFailure: Bool { ProcessInfo.processInfo.arguments.contains("--watch-download-failure") }
+    static var noAudioRoute: Bool { ProcessInfo.processInfo.arguments.contains("--watch-no-audio-route") }
+    /// `--watch-route <name>` opens a fixture directly on one screen, for design comparison captures.
+    @MainActor
+    static func initialPath(_ runtime: WatchRuntime) -> [WatchRoute]? {
+        let args = ProcessInfo.processInfo.arguments
+        guard scenario != nil, let index = args.firstIndex(of: "--watch-route"), args.indices.contains(index + 1),
+              let feedID = runtime.library.snapshot.podcasts.first?.feedID else { return nil }
+        let episode = WatchRoute.episode(EpisodeID(feedID: feedID, guid: firstGUID))
+        switch args[index + 1] {
+        case "library": return [.library]
+        case "podcast": return [.library, .podcast(feedID)]
+        case "downloads": return [.library, .downloads]
+        case "episode": return [episode]
+        case "player": return [episode, .player]
+        case "options": return [episode, .player, .options]
+        case "speed": return [episode, .player, .options, .speed]
+        case "upNext": return [episode, .player, .options, .upNext]
+        case "headphones":
+            runtime.player.presentFixtureIssue(.needsOutput(EpisodeID(feedID: feedID, guid: firstGUID)))
+            return [episode, .playbackIssue]
+        case "notOnWatch":
+            runtime.player.presentFixtureIssue(.notOnWatch(EpisodeID(feedID: feedID, guid: "river-trail")))
+            return [.playbackIssue]
+        case "downloadFailed":
+            if let river = runtime.library.episode(id: EpisodeID(feedID: feedID, guid: "river-trail")) {
+                runtime.downloads.start(river)
+            }
+            return [.library, .downloads]
+        default: return nil
+        }
+    }
+
     static let feedURL = URL(string: "https://watch-fixtures.podknot.example/field-atlas.xml")!
     static let firstGUID = "forest-remembers"
 

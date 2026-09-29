@@ -11,6 +11,10 @@ struct WatchPlayerView: View {
     private var compact: Bool { WKInterfaceDevice.current().screenBounds.width < 180 }
     private var primarySize: CGFloat { compact ? 52 : 64 }
     private var skipSize: CGFloat { compact ? 44 : 52 }
+    // Time left needs ~17pt that only 46mm and larger screens have spare.
+    private var showsRemaining: Bool {
+        showsEpisode && duration > 0 && WKInterfaceDevice.current().screenBounds.height >= 248
+    }
     private var artworkURL: URL? {
         if isPhone { return companion.session.remote?.artworkURL }
         guard let id = episodeID else { return nil }
@@ -35,11 +39,12 @@ struct WatchPlayerView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            compactHeader
-                .frame(height: compact ? 50 : 58)
+            // Room for the system bar: back, the centred clock, then ⋯ (design Watch/Nav Bar/Player).
+            Color.clear
+                .frame(height: compact || showsRemaining ? 50 : 58)
             if showsEpisode {
                 artwork
-                    .frame(width: compact ? 50 : 70, height: compact ? 50 : 70)
+                    .frame(width: compact ? 50 : 68, height: compact ? 50 : 68)
                     .clipShape(RoundedRectangle(cornerRadius: compact ? 10 : 12))
                     .allowsHitTesting(false)
                     .accessibilityLabel("Podcast artwork")
@@ -49,14 +54,23 @@ struct WatchPlayerView: View {
             }
             titleArea
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .frame(height: showsEpisode ? (compact ? 20 : 24) : 80)
+                .frame(height: showsEpisode ? (compact ? 20 : showsRemaining ? 22 : 24) : 80)
                 .padding(.horizontal, 15)
-                .padding(.top, compact ? 6 : 8)
+                .padding(.top, compact ? 6 : 7)
+            if showsRemaining {
+                Text(WatchStyle.remaining(duration - position))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .accessibilityIdentifier("watch.player.remaining")
+            }
             Spacer(minLength: 0)
             if episodeID != nil {
                 playbackControls
                     .padding(.horizontal, compact ? 3 : 10)
-                    .padding(.bottom, compact ? 7 : 8)
+                    .padding(.bottom, compact ? 7 : showsRemaining ? 6 : 8)
             }
         }
         .frame(width: WKInterfaceDevice.current().screenBounds.width,
@@ -64,7 +78,8 @@ struct WatchPlayerView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background {
             // Keep the native Crown volume responder without its large circular visual.
-            WatchCrownVolumeControl(origin: isPhone ? .companion : .local)
+            WatchCrownVolumeControl(origin: isPhone ? .companion : .local,
+                                    isFocused: navigation.path.last == .player)
                 .id(isPhone)
                 .frame(width: 1, height: 1)
                 .clipped()
@@ -73,52 +88,30 @@ struct WatchPlayerView: View {
                 .accessibilityHidden(true)
         }
         .ignoresSafeArea()
-        .toolbar(.hidden, for: .navigationBar)
-        .task { companion.activate() }
-    }
-
-    private var compactHeader: some View {
-        HStack(spacing: 0) {
-            Button { dismiss() } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 17, weight: .semibold))
-                    .frame(width: 35, height: 35)
-                    .background(WatchStyle.card, in: Circle())
-                    .overlay(Circle().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-                    .offset(y: compact ? 10 : 6)
+        .navigationBarTitleDisplayMode(.inline)
+        // Custom leading/trailing items keep the system clock centred between them (Watch/Nav Bar/Player)
+        // while both buttons use the design's glass style instead of the system back button.
+        .navigationBarBackButtonHidden(true)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button { dismiss() } label: { WatchGlassIcon.back }
+                    .buttonStyle(.plain)
+                    .offset(x: -10, y: -8)
+                    .accessibilityLabel("Back")
+                    .accessibilityIdentifier("watch.back")
             }
-            .accessibilityLabel("Back")
-            Spacer(minLength: 0)
-            if isPhone {
-                NavigationLink(value: WatchRoute.phoneQueue) {
-                    Image(systemName: "list.bullet")
-                        .font(.system(size: 22))
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                        .offset(y: compact ? 10 : 6)
+            ToolbarItem(placement: .topBarTrailing) {
+                // Speed, Up Next and the current output live behind one options button, wherever audio plays.
+                NavigationLink(value: WatchRoute.options) {
+                    WatchGlassIcon(symbol: "ellipsis", size: 20, weight: .bold)
                 }
-                .accessibilityLabel("iPhone Up Next")
-                .accessibilityIdentifier("watch.phone.queue")
-            } else {
-                Button {
-                    Task { await runtime.player.chooseAudioOutput() }
-                } label: {
-                    Image(systemName: "airplay.audio")
-                        .font(.system(size: 22))
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                        .offset(y: compact ? 10 : 6)
-                }
-                .accessibilityLabel("Audio Output")
-                .accessibilityIdentifier("watch.player.output")
+                .offset(x: 10, y: -8)
+                .buttonStyle(.plain)
+                .accessibilityLabel("Playback Options")
+                .accessibilityIdentifier("watch.player.options")
             }
-            Color.clear.frame(width: compact ? 55 : 44)
         }
-        .buttonStyle(.plain)
-        .foregroundStyle(.white)
-        .padding(.horizontal, 10)
+        .task { companion.activate() }
     }
 
     @ViewBuilder
@@ -139,18 +132,18 @@ struct WatchPlayerView: View {
             image.resizable().scaledToFill()
         } placeholder: {
             ZStack {
-                WatchStyle.card
+                WatchStyle.accentSoft
                 Image(systemName: "waveform")
-                    .font(.title2).foregroundStyle(.secondary)
+                    .font(.title2).foregroundStyle(WatchStyle.accent)
             }
         }
     }
 
     private var progressRing: some View {
         ZStack {
-            Circle().stroke(.white.opacity(0.22), lineWidth: 4)
+            Circle().stroke(WatchStyle.platter, lineWidth: 4)
             Circle().trim(from: 0, to: progress)
-                .stroke(Color(red: 0.44, green: 0.83, blue: 0.78),
+                .stroke(WatchStyle.accent,
                         style: StrokeStyle(lineWidth: 4, lineCap: .round))
                 .rotationEffect(.degrees(-90))
         }
@@ -165,20 +158,20 @@ struct WatchPlayerView: View {
     @ViewBuilder
     private var titleArea: some View {
         if isPhone, let error = companion.session.commandError {
-            Text(error).font(.caption2).foregroundStyle(.orange)
+            Text(error).font(.caption2).foregroundStyle(WatchStyle.attention)
                 .accessibilityIdentifier("watch.phone.error")
         } else if let id = episodeID {
             Button {
-                navigation.path.append(isPhone ? .phoneQueue : .episode(id))
+                navigation.path.append(isPhone ? .upNext : .episode(id))
             } label: {
-                WatchMarqueeText(text: title, font: .system(size: compact ? 15 : 17))
+                WatchMarqueeText(text: title, font: .system(size: compact ? 15 : 17, weight: .semibold))
                     .id(id)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityRepresentation {
                 Button(title) {
-                    navigation.path.append(isPhone ? .phoneQueue : .episode(id))
+                    navigation.path.append(isPhone ? .upNext : .episode(id))
                 }
                 .accessibilityIdentifier("watch.player.title")
             }
@@ -196,7 +189,7 @@ struct WatchPlayerView: View {
                 Image(systemName: "gobackward.15").font(.system(size: compact ? 24 : 28))
                     .frame(width: skipSize, height: skipSize)
             }
-            .background(WatchStyle.card, in: Circle())
+            .background(WatchStyle.platter, in: Circle())
             .accessibilityLabel("Skip back 15 seconds")
             .accessibilityIdentifier("watch.player.backward")
             Spacer(minLength: 4)
@@ -222,7 +215,7 @@ struct WatchPlayerView: View {
                     }
                     .frame(width: primarySize, height: primarySize)
                 }
-                .background(Color(red: 0.18, green: 0.46, blue: 0.45), in: Circle())
+                .background(WatchStyle.primary, in: Circle())
                 .accessibilityLabel(isPlaying ? "Pause" : "Play")
                 .accessibilityIdentifier("watch.player.toggle")
                 .accessibilityValue(isPlaying ? "Playing" : "Paused")
@@ -236,7 +229,7 @@ struct WatchPlayerView: View {
                 Image(systemName: "goforward.30").font(.system(size: compact ? 24 : 28))
                     .frame(width: skipSize, height: skipSize)
             }
-            .background(WatchStyle.card, in: Circle())
+            .background(WatchStyle.platter, in: Circle())
             .accessibilityLabel("Skip forward 30 seconds")
             .accessibilityIdentifier("watch.player.forward")
         }
@@ -252,6 +245,8 @@ struct WatchPlayerView: View {
 
 private struct WatchCrownVolumeControl: WKInterfaceObjectRepresentable {
     let origin: WKInterfaceVolumeControl.Origin
+    /// Screens pushed above the player (such as the speed picker) own the Crown instead.
+    let isFocused: Bool
     @Environment(\.scenePhase) private var scenePhase
 
     func makeWKInterfaceObject(context: Context) -> WKInterfaceVolumeControl {
@@ -259,53 +254,11 @@ private struct WatchCrownVolumeControl: WKInterfaceObjectRepresentable {
     }
 
     func updateWKInterfaceObject(_ control: WKInterfaceVolumeControl, context: Context) {
-        if scenePhase == .active { control.focus() }
+        if scenePhase == .active && isFocused { control.focus() }
         else { control.resignFocus() }
     }
 
     static func dismantleWKInterfaceObject(_ control: WKInterfaceVolumeControl, coordinator: ()) {
         control.resignFocus()
-    }
-}
-
-
-struct WatchPhoneQueueView: View {
-    let runtime: WatchRuntime
-    let companion: WatchCompanion
-    @Environment(WatchNavigation.self) private var navigation
-
-    var body: some View {
-        List {
-            if !companion.session.isReachable {
-                Text("iPhone unavailable. Play a downloaded episode on your Watch.")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
-            ForEach(companion.session.isReachable ? companion.session.remote?.queue ?? [] : [], id: \.episodeID) { item in
-                Button {
-                    Task {
-                        await runtime.player.pause()
-                        await companion.session.select(item.episodeID)
-                        guard companion.session.commandError == nil, navigation.path.last == .phoneQueue else { return }
-                        navigation.path.removeLast()
-                        if navigation.path.last != .player { navigation.path.append(.player) }
-                    }
-                } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(item.title).lineLimit(3)
-                        Text(item.podcastTitle).font(.caption2).foregroundStyle(.secondary)
-                    }
-                }
-                .disabled(!companion.session.isReachable || companion.session.isCommandPending)
-                .accessibilityIdentifier("watch.phone.episode.\(item.episodeID.guid)")
-            }
-            if companion.session.isReachable && companion.session.remote?.queue.isEmpty != false {
-                Text("Up Next is empty on iPhone.").foregroundStyle(.secondary)
-            }
-            if let error = companion.session.commandError {
-                Text(error).font(.footnote).foregroundStyle(.orange)
-            }
-        }
-        .navigationTitle("iPhone Up Next")
-        .navigationBarTitleDisplayMode(.inline)
     }
 }

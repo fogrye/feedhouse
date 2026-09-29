@@ -29,7 +29,8 @@ struct WatchMarqueeText: View {
             }
             .fixedSize(horizontal: true, vertical: false)
             .offset(x: offset)
-            .frame(width: viewport.size.width, height: viewport.size.height, alignment: .leading)
+            .frame(width: viewport.size.width, height: viewport.size.height,
+                   alignment: motion.overflows ? .leading : .center)
             .clipped()
             .mask {
                 LinearGradient(stops: [

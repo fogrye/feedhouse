@@ -6,6 +6,12 @@ import PodKnotCore
 
 @MainActor @Observable
 final class WatchPlayer {
+    /// Recoverable blocks that get their own screen instead of the generic error alert.
+    enum Issue: Equatable {
+        case needsOutput(EpisodeID)
+        case notOnWatch(EpisodeID)
+    }
+
     private let library: LibraryStore
     private let downloads: DownloadService
     @ObservationIgnored private let engine = AVPlayer()
@@ -22,12 +28,18 @@ final class WatchPlayer {
     @ObservationIgnored private var hasReadyPosition = false
     @ObservationIgnored private var lastCheckpointPosition: TimeInterval = 0
     @ObservationIgnored private var lastCheckpointAt = Date.distantPast
+    #if DEBUG
+    @ObservationIgnored private var fixtureOutputChosen = false
+    #endif
     private(set) var episodeID: EpisodeID?
     private(set) var position: TimeInterval = 0
     private(set) var duration: TimeInterval = 0
     private(set) var isPlaying = false
     private(set) var isLoading = false
     private(set) var error: String?
+    private(set) var issue: Issue?
+    private(set) var rate: Double = 1
+    private(set) var isStreaming = false
 
     var activeEpisodeID: EpisodeID? { isPlaying || isLoading ? episodeID : nil }
 
@@ -35,6 +47,8 @@ final class WatchPlayer {
         self.library = library
         self.downloads = downloads
         let saved = library.snapshot
+        rate = CompanionPlaybackRate.isValid(saved.rate) ? saved.rate : 1
+        engine.defaultRate = Float(rate)
         if let id = saved.current, let episode = library.episode(id: id) {
             episodeID = id
             position = saved.position
@@ -77,14 +91,30 @@ final class WatchPlayer {
     }
 
     func clearError() { error = nil }
+    func clearIssue() { issue = nil }
+    #if DEBUG
+    func presentFixtureIssue(_ issue: Issue) { self.issue = issue }
+    #endif
+
+    func setRate(_ requested: Double) async {
+        guard CompanionPlaybackRate.isValid(requested) else { return }
+        rate = requested
+        engine.defaultRate = Float(requested)
+        if isPlaying { engine.rate = Float(requested) }
+        do {
+            try await library.enqueuePlaybackMetadata(metadata()).value
+        } catch { self.error = error.localizedDescription }
+        updateNowPlaying()
+    }
 
     func play(_ id: EpisodeID) async {
         guard let episode = library.episode(id: id) else {
             rejectUnavailable(id, message: "Episode unavailable")
             return
         }
-        guard let url = downloads.localURL(for: id) else {
-            rejectUnavailable(id, message: "Download this episode to play it on your watch")
+        let localURL = downloads.localURL(for: id)
+        guard let url = localURL ?? streamURL(for: episode) else {
+            rejectUnavailable(id, issue: .notOnWatch(id))
             return
         }
         if isLoading && (requestedEpisodeID == id || (requestedEpisodeID == nil && episodeID == id)) {
@@ -102,6 +132,16 @@ final class WatchPlayer {
         error = nil
         await checkpoint(reason: .switchEpisode)
         guard currentGeneration == generation else { return }
+        // Streaming needs an active long-form session before the network item is created.
+        do {
+            try await configureAudio()
+        } catch {
+            guard currentGeneration == generation else { return }
+            rejectUnavailable(id, issue: .needsOutput(id))
+            return
+        }
+        guard currentGeneration == generation else { return }
+        issue = nil
         engine.pause()
         selection = nil
         isPlaying = false
@@ -110,6 +150,7 @@ final class WatchPlayer {
         let savedPosition = episode.isPlayed ? 0 : episode.progress
         position = savedPosition
         duration = episode.duration ?? 0
+        isStreaming = localURL == nil
         install(url: url, at: savedPosition)
         do {
             if episode.isPlayed { _ = try await library.beginListeningPass(id, at: Date()) }
@@ -118,8 +159,6 @@ final class WatchPlayer {
             let start = episode.isPlayed ? 0 : selection?.position ?? savedPosition
             position = start
             await seekEngine(to: start)
-            guard currentGeneration == generation else { return }
-            try await configureAudio()
             guard currentGeneration == generation else { return }
             engine.play()
             isPlaying = true
@@ -149,7 +188,7 @@ final class WatchPlayer {
         await checkpoint(reason: .pause)
         updateNowPlaying()
     }
-    private func rejectUnavailable(_ id: EpisodeID, message: String) {
+    private func rejectUnavailable(_ id: EpisodeID, message: String? = nil, issue: Issue? = nil) {
         if requestedEpisodeID == id || (episodeID == id && isLoading) {
             generation &+= 1
             requestedEpisodeID = nil
@@ -157,7 +196,23 @@ final class WatchPlayer {
             isPlaying = false
             isLoading = false
         }
-        error = message
+        if let issue { self.issue = issue } else { error = message }
+    }
+
+    private func streamURL(for episode: StoredEpisode) -> URL? {
+        #if DEBUG
+        // AVPlayer bypasses URLProtocol, so fixtures stream a local copy of the fixture audio.
+        if WatchFixtures.scenario != nil {
+            guard !WatchFixtures.offline else { return nil }
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent("watch-fixture-stream-\(episode.id.guid).wav")
+            if !FileManager.default.fileExists(atPath: url.path) {
+                try? WatchFixtures.audio().write(to: url)
+            }
+            return url
+        }
+        #endif
+        return episode.enclosureURL
     }
 
     func skip(_ seconds: TimeInterval) async {
@@ -171,12 +226,31 @@ final class WatchPlayer {
 
     func checkpoint() async { await checkpoint(reason: .background) }
     func chooseAudioOutput() async {
+        #if DEBUG
+        fixtureOutputChosen = true
+        #endif
         do {
             try await configureAudio()
             error = nil
         } catch {
             self.error = error.localizedDescription
         }
+    }
+
+    /// Choose Device on the headphones screen: pick a route, then retry the blocked episode.
+    func chooseOutputAndPlay() async -> Bool {
+        guard case .needsOutput(let id) = issue else { return false }
+        #if DEBUG
+        fixtureOutputChosen = true
+        #endif
+        do { try await configureAudio() } catch { return false }
+        issue = nil
+        await play(id)
+        return issue == nil && error == nil
+    }
+
+    var outputName: String? {
+        AVAudioSession.sharedInstance().currentRoute.outputs.first?.portName
     }
 
     func handleListeningChange(_ change: EpisodeListeningChange) {
@@ -232,11 +306,12 @@ final class WatchPlayer {
             isPlaying = true
             isLoading = false
             error = nil
+            issue = nil
             updateNowPlaying()
         } catch {
             guard generation == currentGeneration else { return }
             isLoading = false
-            self.error = error.localizedDescription
+            if let episodeID { issue = .needsOutput(episodeID) }
         }
     }
 
@@ -260,7 +335,11 @@ final class WatchPlayer {
                     self.engine.pause()
                     self.isPlaying = false
                     self.isLoading = false
-                    self.error = item.error?.localizedDescription ?? "Unable to play downloaded audio"
+                    if self.isStreaming, let id = self.episodeID, Self.isOffline(item.error) {
+                        self.issue = .notOnWatch(id)
+                    } else {
+                        self.error = item.error?.localizedDescription ?? "Unable to play this episode"
+                    }
                     await self.checkpoint(reason: .pause)
                 } else if item.status == .readyToPlay {
                     let measured = item.duration.seconds
@@ -313,14 +392,28 @@ final class WatchPlayer {
         let checkpoint = PlaybackCheckpoint(token: selection.token, position: position,
                                             mediaDuration: duration > 0 ? duration : nil,
                                             occurredAt: Date(), reason: reason)
-        let metadata = PlaybackSessionMetadata(queue: library.snapshot.queue, rate: 1,
-                                               sleepDeadline: nil, sleepEndEpisode: nil,
-                                               pausedAt: isPlaying ? nil : Date())
         do {
-            try await library.enqueuePlaybackCheckpoint(checkpoint, metadata: metadata).value
+            try await library.enqueuePlaybackCheckpoint(checkpoint, metadata: metadata()).value
             lastCheckpointPosition = position
             lastCheckpointAt = Date()
         } catch { self.error = error.localizedDescription }
+    }
+
+    private func metadata() -> PlaybackSessionMetadata {
+        PlaybackSessionMetadata(queue: library.snapshot.queue, rate: rate,
+                                sleepDeadline: nil, sleepEndEpisode: nil,
+                                pausedAt: isPlaying ? nil : Date())
+    }
+
+    private static func isOffline(_ error: Error?) -> Bool {
+        let offline: Set<URLError.Code> = [.notConnectedToInternet, .networkConnectionLost, .dataNotAllowed,
+                                           .internationalRoamingOff, .cannotConnectToHost, .timedOut]
+        var candidate = error as NSError?
+        while let current = candidate {
+            if current.domain == NSURLErrorDomain, offline.contains(URLError.Code(rawValue: current.code)) { return true }
+            candidate = current.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return false
     }
 
     private func finish() async {
@@ -337,7 +430,10 @@ final class WatchPlayer {
         #if DEBUG
         // Fixture simulators may have no eligible physical watch route. AVPlayer still plays
         // downloaded media; only the route activation dialog is bypassed.
-        if WatchFixtures.scenario != nil { return }
+        if WatchFixtures.scenario != nil {
+            if WatchFixtures.noAudioRoute && !fixtureOutputChosen { throw WatchAudioActivationError.unavailable }
+            return
+        }
         #endif
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             session.activate(options: []) { activated, error in
@@ -380,7 +476,8 @@ final class WatchPlayer {
         }
         var info: [String: Any] = [MPMediaItemPropertyTitle: episode.title,
                                     MPNowPlayingInfoPropertyElapsedPlaybackTime: position,
-                                    MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1 : 0]
+                                    MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? rate : 0,
+                                    MPNowPlayingInfoPropertyDefaultPlaybackRate: rate]
         if let title = library.podcast(feedID: episodeID.feedID)?.title {
             info[MPMediaItemPropertyAlbumTitle] = title
         }

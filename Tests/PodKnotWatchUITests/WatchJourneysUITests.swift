@@ -7,7 +7,7 @@ final class WatchJourneysUITests: XCTestCase, @unchecked Sendable {
     func testDownloadAndOfflinePlaybackWithoutPhone() {
         launch()
         tap("watch.episode.river-trail")
-        XCTAssertFalse(app.buttons["watch.episode.play"].isEnabled)
+        XCTAssertTrue(app.buttons["watch.episode.play"].isEnabled, "Online episodes stream without a download")
         tap("watch.download.start")
         XCTAssertTrue(app.staticTexts["watch.download.ready"].waitForExistence(timeout: 20))
         tap("watch.episode.play")
@@ -102,14 +102,18 @@ final class WatchJourneysUITests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))
         confirm.tap()
         XCTAssertTrue(app.buttons["watch.download.start"].waitForExistence(timeout: 10))
-        XCTAssertFalse(app.buttons["watch.episode.play"].isEnabled)
+        XCTAssertTrue(app.buttons["watch.episode.play"].isEnabled)
         launch(reset: false, flags: ["--watch-offline"])
         tap("watch.episode.forest-remembers")
-        XCTAssertFalse(app.buttons["watch.episode.play"].isEnabled)
         tap("watch.download.start")
         XCTAssertTrue(app.staticTexts["watch.download.error"].waitForExistence(timeout: 15))
-        XCTAssertFalse(app.buttons["watch.episode.play"].isEnabled)
+        tap("watch.episode.play")
+        XCTAssertTrue(app.staticTexts["Not on this Watch"].waitForExistence(timeout: 10))
         screenshot("Offline download recovery")
+        tap("watch.issue.showDownloads")
+        // On Watch keeps the failed attempt visible so it can be retried.
+        XCTAssertTrue(app.buttons["watch.episode.forest-remembers"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts["Not on this Watch"].exists)
     }
 
     @MainActor
@@ -118,7 +122,7 @@ final class WatchJourneysUITests: XCTestCase, @unchecked Sendable {
         tap("watch.episode.river-trail")
         tap("watch.download.start")
         XCTAssertTrue(app.staticTexts["watch.download.error"].waitForExistence(timeout: 15))
-        XCTAssertFalse(app.buttons["watch.episode.play"].isEnabled)
+        XCTAssertTrue(app.buttons["watch.episode.play"].isEnabled)
         launch(reset: false)
         tap("watch.episode.river-trail")
         tap("watch.download.start")
@@ -140,7 +144,9 @@ final class WatchJourneysUITests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(elapsed(), 30, accuracy: 1)
         tap("watch.player.toggle")
         assertPlaying(true)
-        XCTAssertTrue(app.buttons["watch.player.output"].exists)
+        tap("watch.player.options")
+        XCTAssertTrue(app.buttons["watch.player.output"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.descendants(matching: .any)["watch.options.route.phone"].exists)
         screenshot("Local playback without phone")
     }
 
@@ -161,8 +167,10 @@ final class WatchJourneysUITests: XCTestCase, @unchecked Sendable {
         tap("watch.player.toggle")
         assertPlaying(false)
         XCTAssertFalse(app.buttons["watch.destination.phone"].exists)
-        XCTAssertTrue(app.buttons["watch.phone.queue"].exists)
-        tap("watch.phone.queue")
+        tap("watch.player.options")
+        XCTAssertTrue(app.descendants(matching: .any)["watch.options.route.phone"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["watch.player.output"].exists)
+        tap("watch.options.upNext")
         tap("watch.phone.episode.forest-remembers")
         XCTAssertEqual(app.buttons["watch.player.title"].label, "What the forest remembers")
         assertPlaying(true)
@@ -179,13 +187,83 @@ final class WatchJourneysUITests: XCTestCase, @unchecked Sendable {
     }
 
     @MainActor
-    private func launch(scenario: String = "library", reset: Bool = true, flags: [String] = []) {
+    func testStreamsEpisodeWithoutDownloadWhenOnline() {
+        launch()
+        tap("watch.episode.river-trail")
+        XCTAssertFalse(app.staticTexts["watch.download.ready"].exists)
+        tap("watch.episode.play")
+        assertPlaying(true)
+        XCTAssertEqual(app.buttons["watch.player.title"].label, "Following the river trail")
+        waitForElapsed(atLeast: 2)
+        screenshot("Streaming without a download")
+    }
+
+    @MainActor
+    func testMissingAudioRouteExplainsAndRecoversThroughChooseDevice() {
+        launch(flags: ["--watch-no-audio-route"])
+        tap("watch.nowPlaying")
+        tap("watch.player.toggle")
+        XCTAssertTrue(app.staticTexts["Connect headphones"].waitForExistence(timeout: 10))
+        screenshot("Headphones required")
+        tap("watch.issue.chooseDevice")
+        assertPlaying(true)
+    }
+
+    @MainActor
+    func testPlaybackSpeedAppliesAndPersistsOnWatch() {
+        launch()
+        tap("watch.nowPlaying")
+        tap("watch.player.options")
+        XCTAssertTrue(app.buttons["watch.options.speed"].label.contains("1× · Normal"))
+        tap("watch.options.speed")
+        let picker = app.descendants(matching: .any)["watch.speed.picker"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        XCTAssertEqual(picker.value as? String, "1×")
+        picker.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)).tap()
+        XCTAssertEqual(picker.value as? String, "1.25×")
+        screenshot("Playback speed picker")
+        tap("watch.speed.done")
+        XCTAssertTrue(app.buttons["watch.options.speed"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["watch.options.speed"].label.contains("1.25×"))
+
+        launch(reset: false)
+        tap("watch.nowPlaying")
+        tap("watch.player.options")
+        XCTAssertTrue(app.buttons["watch.options.speed"].label.contains("1.25×"))
+    }
+
+    @MainActor
+    func testPlaybackSpeedCommandsReachableIPhone() {
+        launch(flags: ["--watch-companion-fixture"])
+        tap("watch.nowPlaying")
+        tap("watch.player.options")
+        tap("watch.options.speed")
+        let picker = app.descendants(matching: .any)["watch.speed.picker"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        picker.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).tap()
+        XCTAssertEqual(picker.value as? String, "0.75×")
+        tap("watch.speed.done")
+        XCTAssertTrue(app.buttons["watch.options.speed"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["watch.options.speed"].label.contains("0.75×"))
+    }
+
+    @MainActor
+    func testNowPlayingHiddenUntilASessionExists() {
+        launch(scenario: "empty", expectsSession: false)
+        XCTAssertTrue(app.staticTexts["Your podcasts, here"].exists)
+        XCTAssertFalse(app.buttons["watch.nowPlaying"].exists)
+    }
+
+    @MainActor
+    private func launch(scenario: String = "library", reset: Bool = true, flags: [String] = [],
+                        expectsSession: Bool = true) {
         continueAfterFailure = false
         app.terminate()
         app.launchArguments = ["--watch-ui-testing", "--watch-fixture", scenario] + flags
         if reset { app.launchArguments.append("--watch-reset") }
         app.launch()
-        XCTAssertTrue(app.buttons["watch.nowPlaying"].waitForExistence(timeout: 25), app.debugDescription)
+        let ready = expectsSession ? app.buttons["watch.nowPlaying"] : app.buttons["watch.library"]
+        XCTAssertTrue(ready.waitForExistence(timeout: 25), app.debugDescription)
     }
 
     @MainActor

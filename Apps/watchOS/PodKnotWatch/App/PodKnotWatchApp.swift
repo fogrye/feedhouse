@@ -15,8 +15,9 @@ struct PodKnotWatchApp: App {
                 } else if let error = model.error {
                     ScrollView {
                         VStack(spacing: 12) {
-                            WatchEmptyState(title: "Library unavailable", message: error, symbol: "exclamationmark.triangle")
-                            Button("Try Again") { Task { await model.load(delegate: delegate) } }
+                            WatchStateMessage(title: "Library unavailable", message: error, symbol: "exclamationmark.triangle.fill")
+                            Button("Try Again", systemImage: "arrow.clockwise") { Task { await model.load(delegate: delegate) } }
+                                .buttonStyle(.watchPrimary)
                         }
                     }
                 } else {
@@ -73,7 +74,7 @@ private struct WatchRootView: View {
 
     var body: some View {
         NavigationStack(path: $navigation.path) {
-            WatchHomeView(runtime: runtime)
+            WatchHomeView(runtime: runtime, companion: companion)
                 .navigationDestination(for: WatchRoute.self) { route in
                     switch route {
                     case .library: WatchLibraryView(runtime: runtime)
@@ -81,11 +82,17 @@ private struct WatchRootView: View {
                     case .episode(let id): WatchEpisodeView(episodeID: id, runtime: runtime, companion: companion)
                     case .downloads: WatchDownloadsView(runtime: runtime)
                     case .player: WatchPlayerView(runtime: runtime, companion: companion)
-                    case .phoneQueue: WatchPhoneQueueView(runtime: runtime, companion: companion)
+                    case .options: WatchPlaybackOptionsView(runtime: runtime, companion: companion)
+                    case .speed: WatchSpeedPickerView(runtime: runtime, companion: companion)
+                    case .upNext: WatchUpNextView(runtime: runtime, companion: companion)
+                    case .playbackIssue: WatchPlaybackIssueView(runtime: runtime)
                     }
                 }
         }
         .environment(navigation)
+        #if DEBUG
+        .task { if let path = WatchFixtures.initialPath(runtime) { navigation.path = path } }
+        #endif
         .alert("Unable to complete action", isPresented: Binding(
             get: { navigation.error != nil || runtime.player.error != nil },
             set: { if !$0 { navigation.error = nil; runtime.player.clearError() } }
@@ -93,6 +100,9 @@ private struct WatchRootView: View {
             Button("OK") { navigation.error = nil; runtime.player.clearError() }
         } message: {
             Text(navigation.error ?? runtime.player.error ?? "Try again.")
+        }
+        .onChange(of: runtime.player.issue) { _, issue in
+            if issue != nil && navigation.path.last != .playbackIssue { navigation.path.append(.playbackIssue) }
         }
         .onChange(of: companion.session.isReachable, initial: true) { _, _ in handoffIfNeeded() }
         .onChange(of: runtime.player.isPlaying) { _, _ in handoffIfNeeded() }
