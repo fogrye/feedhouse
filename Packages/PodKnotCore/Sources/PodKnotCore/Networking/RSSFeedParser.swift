@@ -304,6 +304,8 @@ private final class Delegate: NSObject, XMLParserDelegate {
         switch element {
         case "title": item.title = value
         case "itunes:author": item.author = value
+        // Plain <author> is common in feeds without the iTunes namespace; it never overrides itunes:author.
+        case "author": item.author = item.author ?? value
         case "description", "itunes:summary": item.description = value
         case "content:encoded": item.contentEncoded = value
         case "guid": item.guid = value
@@ -318,6 +320,7 @@ private final class Delegate: NSObject, XMLParserDelegate {
         switch path {
         case ["rss", "channel", "title"]: channel.title = value
         case ["rss", "channel", "itunes:author"]: channel.author = value
+        case ["rss", "channel", "author"]: channel.author = channel.author ?? value
         case ["rss", "channel", "description"], ["rss", "channel", "itunes:summary"]:
             channel.description = value
         case ["rss", "channel", "copyright"]: channel.copyright = value

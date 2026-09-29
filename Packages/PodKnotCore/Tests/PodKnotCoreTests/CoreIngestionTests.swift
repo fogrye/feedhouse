@@ -64,6 +64,34 @@ final class CoreIngestionTests: XCTestCase {
         XCTAssertEqual(episode.description, "Episode notes")
     }
 
+    func testPlainAuthorFillsInWithoutOverridingITunesAuthor() throws {
+        let feed = """
+        <rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+          <channel>
+            <title>Plain</title><author>Plain Studio</author>
+            <item><title>One</title><author>Plain Host</author><enclosure url="https://example.com/one.mp3"/></item>
+            <item>
+              <title>Two</title><itunes:author>iTunes Host</itunes:author><author>Plain Host</author>
+              <enclosure url="https://example.com/two.mp3"/>
+            </item>
+          </channel>
+        </rss>
+        """
+        let outcome = RSSFeedParser().parse(Data(feed.utf8), requestedURL: URL(string: "https://example.com/feed")!)
+        guard case .success(let podcast) = outcome else { return XCTFail("Expected valid podcast") }
+        XCTAssertEqual(podcast.author, "Plain Studio")
+        XCTAssertEqual(podcast.episodes.map(\.author), ["Plain Host", "iTunes Host"])
+
+        let both = feed.replacingOccurrences(
+            of: "<author>Plain Studio</author>",
+            with: "<author>Plain Studio</author><itunes:author>iTunes Studio</itunes:author>"
+        )
+        guard case .success(let preferred) = RSSFeedParser().parse(
+            Data(both.utf8), requestedURL: URL(string: "https://example.com/feed")!
+        ) else { return XCTFail("Expected valid podcast") }
+        XCTAssertEqual(preferred.author, "iTunes Studio")
+    }
+
     func testNestedAndUnsupportedNamespaceMetadataCannotReplaceOwnedFields() throws {
         let feed = """
         <rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"
