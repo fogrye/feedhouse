@@ -177,9 +177,15 @@ struct PlaybackDock: View {
         return 68 + (hasPlayer ? MiniPlayerChromeMetrics.height : 0)
     }
 
+    static let cornerRadius: CGFloat = 24
+    /// Vertical centre of the tab row in the expanded dock below the mini player.
+    static let expandedTabsCenterY: CGFloat = 92
+    static let tabsHeight: CGFloat = 60
+
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(PlayerMorphCoordinator.self) private var morph
     @State private var draggedTabX: CGFloat?
     private static let tabSelectionAnimation = Animation.interactiveSpring(
         response: 0.32,
@@ -195,12 +201,12 @@ struct PlaybackDock: View {
                 if reduceTransparency {
                     dockContent(width: width)
                         .background {
-                            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                            RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
                                 .fill(colorScheme == .dark ? Color.black : Color.white)
                         }
                 } else {
                     dockContent(width: width)
-                        .glassEffect(.regular, in: .rect(cornerRadius: 24))
+                        .glassEffect(.regular, in: .rect(cornerRadius: Self.cornerRadius))
                 }
             }
             .frame(maxWidth: .infinity)
@@ -216,15 +222,21 @@ struct PlaybackDock: View {
                     primary: theme.primary,
                     placement: isCompact ? .inline : .expanded,
                     showsBackground: false,
-                    onOpen: onOpen
+                    onOpen: { snapshot in
+                        morph.cacheDockSelection(selection, theme: theme)
+                        onOpen(snapshot)
+                    }
                 )
                 .frame(width: isCompact ? width - 76 : width - 24, height: isCompact ? 56 : 58)
                 .position(x: isCompact ? (width + 76) / 2 : width / 2, y: isCompact ? 28 : 33)
             }
 
             navigationTabs
-                .frame(width: width, height: isCompact ? 56 : 60)
-                .position(x: width / 2, y: player.prepared == nil ? 34 : isCompact ? 28 : 92)
+                .frame(width: width, height: isCompact ? 56 : Self.tabsHeight)
+                .position(
+                    x: width / 2,
+                    y: player.prepared == nil ? 34 : isCompact ? 28 : Self.expandedTabsCenterY
+                )
                 .allowsHitTesting(!isCompact)
                 .accessibilityHidden(isCompact)
 
@@ -246,7 +258,8 @@ struct PlaybackDock: View {
             height: Self.contentHeight(isCompact: isCompact, hasPlayer: player.prepared != nil),
             alignment: .topLeading
         )
-        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
+        .background { PlayerMorphEndpointProbe(endpoint: .dockSurface) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(isCompact ? "playback.dock.compact" : "playback.dock.expanded")
     }
@@ -338,17 +351,7 @@ struct PlaybackDock: View {
     }
 
     private func tabLabel(_ tab: PlaybackDockTab) -> some View {
-        ZStack {
-            Image(systemName: tab.systemImage)
-                .font(.system(size: 17, weight: .semibold))
-                .modifier(SelectedIconAlignment(progress: isCompact ? 1 : 0))
-            Text(tab.label)
-                .font(.caption2)
-                .lineLimit(1)
-                .offset(y: 12)
-                .opacity(isCompact ? 0 : 1)
-        }
-        .frame(maxWidth: .infinity, minHeight: 56)
+        PlaybackDockTabLabel(tab: tab, isCompact: isCompact)
     }
 
     private func tab(at xPosition: CGFloat, width: CGFloat) -> PlaybackDockTab {
@@ -367,6 +370,75 @@ struct PlaybackDock: View {
                     .glassEffect(.regular.tint(theme.surface).interactive(), in: shape)
             }
         }
+    }
+}
+
+struct PlaybackDockTabLabel: View {
+    let tab: PlaybackDockTab
+    let isCompact: Bool
+
+    var body: some View {
+        ZStack {
+            Image(systemName: tab.systemImage)
+                .font(.system(size: 17, weight: .semibold))
+                .modifier(SelectedIconAlignment(progress: isCompact ? 1 : 0))
+            Text(tab.label)
+                .font(.caption2)
+                .lineLimit(1)
+                .offset(y: 12)
+                .opacity(isCompact ? 0 : 1)
+        }
+        .frame(maxWidth: .infinity, minHeight: 56)
+    }
+}
+
+/// Static stand-ins for the dock's tabs, drawn by the player collapse proxy.
+/// They match the resting dock geometry and use a plain fill in place of the
+/// live glass selection surface.
+struct PlaybackDockCompactSelection: View {
+    let tab: PlaybackDockTab
+    let theme: AppTheme
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .fill(theme.surface)
+                .frame(width: 55, height: 44)
+            PlaybackDockTabLabel(tab: tab, isCompact: true)
+                .foregroundStyle(theme.primary)
+                .frame(width: 55)
+        }
+        .position(x: 38, y: 28)
+    }
+}
+
+struct PlaybackDockExpandedTabs: View {
+    let selection: PlaybackDockTab
+    let theme: AppTheme
+
+    var body: some View {
+        GeometryReader { geometry in
+            let tabs = PlaybackDockTab.allCases
+            let tabWidth = geometry.size.width / CGFloat(tabs.count)
+            let selectedIndex = tabs.firstIndex(of: selection) ?? 0
+            let selectedCenter = (CGFloat(selectedIndex) + 0.5) * tabWidth
+            let highlightWidth = tabWidth - 16
+            ZStack(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 23, style: .continuous)
+                    .fill(theme.surface)
+                    .frame(width: highlightWidth, height: 50)
+                    .offset(x: selectedCenter - highlightWidth / 2)
+                HStack(spacing: 0) {
+                    ForEach(tabs, id: \.self) { tab in
+                        PlaybackDockTabLabel(tab: tab, isCompact: false)
+                            .foregroundStyle(tab == selection ? theme.primary : Color.secondary)
+                    }
+                }
+            }
+            .frame(maxHeight: .infinity, alignment: .top)
+        }
+        .frame(height: PlaybackDock.tabsHeight)
+        .padding(.horizontal, 4)
     }
 }
 

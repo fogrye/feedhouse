@@ -11,6 +11,9 @@ struct MiniEndpointGeometry: Equatable {
     /// The live layout frame for the complete mini chrome row. This captures
     /// native accessory padding/height rather than deriving it from artwork.
     var chromeRowFrame: CGRect = .zero
+    /// The whole playback dock around the mini row. The morph card starts and
+    /// ends on this rect so its first and last frames match the dock exactly.
+    var dockFrame: CGRect = .zero
 
     var isComplete: Bool {
         !surfaceFrame.isEmpty && !artworkFrame.isEmpty && !chromeRowFrame.isEmpty
@@ -32,8 +35,12 @@ final class PlayerMorphCoordinator {
     @ObservationIgnored private var miniEndpoints: [MiniPlayerChromePlacement: MiniEndpointGeometry] = [:]
     @ObservationIgnored private var miniEndpointViews: [MiniPlayerChromePlacement: MiniEndpointViews] = [:]
     @ObservationIgnored private(set) var activeMiniPlacement: MiniPlayerChromePlacement = .expanded
+    @ObservationIgnored private var dockFrame: CGRect = .zero
+    @ObservationIgnored private weak var dockProbe: UIView?
     var expandedArtworkFrame: CGRect = .zero
     var expandedArtworkRestingFrame: CGRect = .zero
+    /// The expanded artwork's corner radius, smaller while a list panel shows it in the header.
+    @ObservationIgnored var expandedArtworkCornerRadius: CGFloat = 24
     var isArtworkDragActive = false
     var isMorphing = false
     var miniRenderEndpointHidden = false
@@ -42,6 +49,7 @@ final class PlayerMorphCoordinator {
     var grabberOpacity: CGFloat = 1
     var realArtworkVisible = true
     private var miniChromeModel: MiniPlayerChromeModel?
+    private var dockSelection: (tab: PlaybackDockTab, theme: AppTheme)?
     private var artworkKey: String?
     private var artworkImage: UIImage?
 
@@ -94,7 +102,8 @@ final class PlayerMorphCoordinator {
     }
 
     func activeMiniEndpoint() -> MiniEndpointGeometry? {
-        guard let endpoint = miniEndpoints[activeMiniPlacement], endpoint.isComplete else { return nil }
+        guard var endpoint = miniEndpoints[activeMiniPlacement], endpoint.isComplete else { return nil }
+        endpoint.dockFrame = dockFrame
         return endpoint
     }
 
@@ -115,10 +124,15 @@ final class PlayerMorphCoordinator {
         else {
             return nil
         }
+        // The dock is one view whose placement flips in place, so its live
+        // frame always belongs to the active placement.
+        let dockFrame = dockProbe.flatMap { frame(of: $0, in: container) }
+            ?? container.convert(self.dockFrame, from: nil)
         return MiniEndpointGeometry(
             surfaceFrame: surfaceFrame,
             artworkFrame: artworkFrame,
-            chromeRowFrame: chromeRowFrame
+            chromeRowFrame: chromeRowFrame,
+            dockFrame: dockFrame
         )
     }
 
@@ -131,6 +145,9 @@ final class PlayerMorphCoordinator {
     ) {
         guard !frame.isEmpty else { return }
         switch endpoint {
+        case .dockSurface:
+            dockFrame = frame
+            dockProbe = probe
         case .miniSurface, .miniArtwork, .miniChromeRow:
             guard let placement else { return }
             var geometry = miniEndpoints[placement] ?? MiniEndpointGeometry()
@@ -141,7 +158,7 @@ final class PlayerMorphCoordinator {
                 geometry.artworkFrame = frame
             case .miniChromeRow:
                 geometry.chromeRowFrame = frame
-            case .expandedArtwork:
+            case .dockSurface, .expandedArtwork:
                 break
             }
             miniEndpoints[placement] = geometry
@@ -150,9 +167,7 @@ final class PlayerMorphCoordinator {
             case .miniSurface:
                 views.surfaceProbe = probe
                 views.surfaceRenderView = renderView
-            case .miniArtwork, .miniChromeRow:
-                break
-            case .expandedArtwork:
+            case .miniArtwork, .miniChromeRow, .dockSurface, .expandedArtwork:
                 break
             }
             if endpoint == .miniArtwork {
@@ -208,6 +223,12 @@ final class PlayerMorphCoordinator {
 
     func cachedMiniChrome() -> MiniPlayerChromeModel? { miniChromeModel }
 
+    func cacheDockSelection(_ tab: PlaybackDockTab, theme: AppTheme) {
+        dockSelection = (tab, theme)
+    }
+
+    func cachedDockSelection() -> (tab: PlaybackDockTab, theme: AppTheme)? { dockSelection }
+
     func cacheArtwork(_ image: UIImage, key: String) {
         artworkKey = key
         artworkImage = image
@@ -240,6 +261,7 @@ final class PlayerMorphCoordinator {
 }
 
 enum PlayerMorphEndpoint: Equatable {
+    case dockSurface
     case miniSurface
     case miniArtwork
     case miniChromeRow

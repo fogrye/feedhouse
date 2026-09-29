@@ -18,6 +18,7 @@ final class PlayerMorphAnimator: NSObject, UIViewControllerAnimatedTransitioning
     private var cornerStartRadius: CGFloat = 0
     private var cornerEndRadius: CGFloat = 0
     private weak var collapseChromeProxy: UIView?
+    private var chromeProxyHosts: [UIViewController] = []
 
     init(direction: Direction, morph: PlayerMorphCoordinator) {
         self.direction = direction
@@ -59,8 +60,8 @@ final class PlayerMorphAnimator: NSObject, UIViewControllerAnimatedTransitioning
             ? nil
             : liveMiniChromeView(
                 model: coordinator.cachedMiniChrome(),
-                surfaceFrame: frames.miniSurface,
-                chromeRowFrame: frames.miniChromeRow
+                dockSelection: coordinator.cachedDockSelection(),
+                frames: frames
             )
         let artworkFrame = isPresenting
             ? (miniEndpoint?.artworkFrame ?? frames.miniArtwork)
@@ -117,11 +118,11 @@ final class PlayerMorphAnimator: NSObject, UIViewControllerAnimatedTransitioning
                 artworkProxy?.frame = frames.expandedArtwork
                 artworkProxy?.layer.cornerRadius = 24
             } else {
-                wrapper.frame = frames.miniSurface
+                wrapper.frame = frames.dock
                 player.frame = self.fullscreenPlayerFrame(for: frames)
                 backdropOverlay.alpha = 1
                 artworkProxy?.frame = frames.miniArtwork
-                artworkProxy?.layer.cornerRadius = 10
+                artworkProxy?.layer.cornerRadius = self.miniArtworkCornerRadius
             }
         }
         if isPresenting {
@@ -152,12 +153,12 @@ final class PlayerMorphAnimator: NSObject, UIViewControllerAnimatedTransitioning
         propertyAnimator = animator
         startTrackingMorphProgress(
             wrapper: wrapper,
-            startHeight: frames.miniSurface.height,
+            startHeight: frames.dock.height,
             endHeight: frames.full.height,
             collapseStartTop: frames.full.minY + dragOffset,
-            collapseEndTop: frames.miniSurface.minY,
-            cornerStartRadius: isPresenting ? miniCornerRadius : wrapper.layer.cornerRadius,
-            cornerEndRadius: isPresenting ? expandedCornerRadius(in: container) : miniCornerRadius,
+            collapseEndTop: frames.dock.minY,
+            cornerStartRadius: isPresenting ? dockCornerRadius : wrapper.layer.cornerRadius,
+            cornerEndRadius: isPresenting ? expandedCornerRadius(in: container) : dockCornerRadius,
             collapseChromeProxy: isPresenting ? nil : compactContentProxy
         )
         return animator
@@ -261,24 +262,26 @@ final class PlayerMorphAnimator: NSObject, UIViewControllerAnimatedTransitioning
         container: UIView
     ) {
         if isPresenting {
-            wrapper.frame = frames.miniSurface
+            wrapper.frame = frames.dock
             player.frame = fullscreenPlayerFrame(for: frames)
             // The full player canvas stays attached to the card's top-left;
             // the growing card reveals it without triggering SwiftUI reflow.
             proxies.artwork?.frame = frames.miniArtwork
-            proxies.artwork?.layer.cornerRadius = 10
+            proxies.artwork?.layer.cornerRadius = miniArtworkCornerRadius
         } else {
             wrapper.frame = frames.full.offsetBy(dx: 0, dy: dragOffset)
             player.frame = fullscreenPlayerFrame(for: frames)
             proxies.surface?.frame = frames.miniSurface
             proxies.surface?.alpha = 0
             proxies.artwork?.frame = proxies.artwork?.frame ?? frames.expandedArtwork
-            proxies.artwork?.layer.cornerRadius = 24
+            proxies.artwork?.layer.cornerRadius = morph.expandedArtworkCornerRadius
         }
         if !isPresenting, let surface = proxies.surface {
-            // The chrome stays attached to the collapsing card's top edge;
-            // the wrapper alone controls its clipping, shape, and backdrop.
-            surface.frame = CGRect(origin: .zero, size: frames.miniSurface.size)
+            // The proxy spans the collapsing card; its parts are pinned to the
+            // card edges they land on, and the wrapper alone controls its
+            // clipping, shape, and backdrop.
+            surface.frame = wrapper.bounds
+            surface.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             surface.alpha = 0
             surface.backgroundColor = .clear
             surface.isUserInteractionEnabled = false
@@ -334,6 +337,7 @@ final class PlayerMorphAnimator: NSObject, UIViewControllerAnimatedTransitioning
         }
         invalidateGrabberProgressTracking()
         propertyAnimator = nil
+        chromeProxyHosts = []
 
         if isPresenting, completed {
             coordinator.chromeVisible = true
@@ -368,7 +372,9 @@ final class PlayerMorphAnimator: NSObject, UIViewControllerAnimatedTransitioning
         state.context.completeTransition(completed)
     }
 
-    private var miniCornerRadius: CGFloat { 18 }
+    private var dockCornerRadius: CGFloat { PlaybackDock.cornerRadius }
+    /// Matches the mini row's `PreparedArtworkView` corner radius.
+    private var miniArtworkCornerRadius: CGFloat { 8 }
 
     private func makeWrapper(
         player: UIView,
@@ -376,11 +382,11 @@ final class PlayerMorphAnimator: NSObject, UIViewControllerAnimatedTransitioning
         frames: MorphFrames,
         container: UIView
     ) -> UIView {
-        let wrapper = UIView(frame: isPresenting ? frames.miniSurface : frames.full)
+        let wrapper = UIView(frame: isPresenting ? frames.dock : frames.full)
         wrapper.clipsToBounds = true
         let currentRadius = player.layer.presentation()?.cornerRadius ?? player.layer.cornerRadius
         wrapper.layer.cornerRadius = isPresenting
-            ? miniCornerRadius
+            ? dockCornerRadius
             : max(currentRadius, displayMatchedCornerRadius(for: container))
         wrapper.layer.cornerCurve = .continuous
         container.addSubview(wrapper)
@@ -409,6 +415,7 @@ final class PlayerMorphAnimator: NSObject, UIViewControllerAnimatedTransitioning
             container: container
         )
         let miniChromeRow = miniEndpoint?.chromeRowFrame ?? miniSurface
+        let dock = miniEndpoint.map(\.dockFrame).flatMap { $0.isEmpty ? nil : $0 } ?? miniSurface
         let expandedArtwork = artworkFrame(
             coordinator.expandedArtworkFrame,
             fallback: defaultExpandedArtworkFrame(in: full),
@@ -419,6 +426,7 @@ final class PlayerMorphAnimator: NSObject, UIViewControllerAnimatedTransitioning
             miniSurface: miniSurface,
             miniArtwork: miniArtwork,
             miniChromeRow: miniChromeRow,
+            dock: dock,
             expandedArtwork: expandedArtwork
         )
     }
@@ -428,6 +436,7 @@ final class PlayerMorphAnimator: NSObject, UIViewControllerAnimatedTransitioning
         let miniSurface: CGRect
         let miniArtwork: CGRect
         let miniChromeRow: CGRect
+        let dock: CGRect
         let expandedArtwork: CGRect
     }
 
@@ -477,6 +486,7 @@ final class PlayerMorphAnimator: NSObject, UIViewControllerAnimatedTransitioning
         view.frame = frame
         view.contentMode = .scaleAspectFill
         view.clipsToBounds = true
+        view.layer.cornerCurve = .continuous
         return view
     }
 
@@ -488,8 +498,8 @@ final class PlayerMorphAnimator: NSObject, UIViewControllerAnimatedTransitioning
 
     private func liveMiniChromeView(
         model: MiniPlayerChromeModel?,
-        surfaceFrame: CGRect,
-        chromeRowFrame: CGRect
+        dockSelection: (tab: PlaybackDockTab, theme: AppTheme)?,
+        frames: MorphFrames
     ) -> UIView? {
         guard let model else { return nil }
         let chrome = MiniPlayerChrome(
@@ -503,23 +513,75 @@ final class PlayerMorphAnimator: NSObject, UIViewControllerAnimatedTransitioning
             onOpen: {},
             onPlayPause: {}
         )
+        let surfaceFrame = frames.miniSurface
         let rowOriginY = Self.chromeRootOriginY(
             surfaceFrame: surfaceFrame,
-            measuredRowFrame: chromeRowFrame
+            measuredRowFrame: frames.miniChromeRow
         )
-        let view = UIHostingConfiguration {
+        let dockSelection = frames.dock != surfaceFrame ? dockSelection : nil
+        // The compact dock keeps its selected tab beside the row.
+        let compactSelection = model.placement == .inline ? dockSelection : nil
+        chromeProxyHosts = []
+        // Sized to the card at the start of the collapse; the wrapper's
+        // autoresizing keeps each part pinned to its edge as the card shrinks.
+        let container = UIView(frame: CGRect(origin: .zero, size: frames.full.size))
+        container.backgroundColor = .clear
+        container.isUserInteractionEnabled = false
+
+        // The row stays attached to the collapsing card's top edge.
+        let row = hostedProxyView(
             ZStack(alignment: .topLeading) {
-                chrome
-                    .frame(width: surfaceFrame.width, height: MiniPlayerChromeMetrics.height)
-                    .offset(y: rowOriginY)
+                if let compactSelection {
+                    PlaybackDockCompactSelection(
+                        tab: compactSelection.tab,
+                        theme: compactSelection.theme
+                    )
+                }
+                ZStack(alignment: .topLeading) {
+                    chrome
+                        .frame(width: surfaceFrame.width, height: MiniPlayerChromeMetrics.height)
+                        .offset(y: rowOriginY)
+                }
+                .frame(width: surfaceFrame.width, height: surfaceFrame.height, alignment: .topLeading)
+                .clipped()
+                .offset(
+                    x: surfaceFrame.minX - frames.dock.minX,
+                    y: surfaceFrame.minY - frames.dock.minY
+                )
             }
-            .frame(width: surfaceFrame.width, height: surfaceFrame.height, alignment: .topLeading)
-            .clipped()
+            .frame(width: frames.dock.width, height: frames.dock.height, alignment: .topLeading)
             .environment(morph)
+        )
+        row.frame = CGRect(origin: .zero, size: frames.dock.size)
+        container.addSubview(row)
+
+        // The expanded dock's tabs rise with the card's bottom edge into place.
+        if model.placement == .expanded, let dockSelection {
+            let tabsTop = PlaybackDock.expandedTabsCenterY - PlaybackDock.tabsHeight / 2
+            let tabs = hostedProxyView(
+                PlaybackDockExpandedTabs(selection: dockSelection.tab, theme: dockSelection.theme)
+                    .frame(width: frames.dock.width, height: PlaybackDock.tabsHeight)
+            )
+            tabs.frame = CGRect(
+                x: 0,
+                y: container.bounds.height - (frames.dock.height - tabsTop),
+                width: frames.dock.width,
+                height: PlaybackDock.tabsHeight
+            )
+            tabs.autoresizingMask = [.flexibleTopMargin]
+            container.addSubview(tabs)
         }
-        .margins(.all, 0)
-        .makeContentView()
-        view.frame = surfaceFrame
+        return container
+    }
+
+    private func hostedProxyView(_ content: some View) -> UIView {
+        let host = UIHostingController(rootView: content)
+        // The proxy travels through the status-bar and home-indicator insets
+        // (the compact dock row overlaps the latter); safe areas would shift
+        // it away from the real dock it lands on.
+        host.safeAreaRegions = []
+        chromeProxyHosts.append(host)
+        let view: UIView = host.view
         view.backgroundColor = .clear
         view.isUserInteractionEnabled = false
         return view
