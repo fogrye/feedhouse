@@ -35,6 +35,8 @@ struct AppShell: View {
                 onOpen: { snapshot in viewModel.playerPresentation.present(snapshot) }
             )
             .offset(y: 12)
+            // The keyboard slides over the dock instead of pushing it up.
+            .ignoresSafeArea(.keyboard, edges: .bottom)
         }
         .background {
             UIKitPlayerPresenter(
