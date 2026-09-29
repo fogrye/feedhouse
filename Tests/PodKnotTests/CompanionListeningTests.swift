@@ -164,6 +164,39 @@ final class CompanionListeningTests: XCTestCase {
         XCTAssertEqual(takenOver.snapshot?.position, 42)
     }
 
+    func testSnapshotFromBuildWithoutRateStillDecodes() throws {
+        let legacy = Data(#"{"position":12,"isPlaying":false,"queue":[]}"#.utf8)
+        let snapshot = try JSONDecoder().decode(CompanionRemoteSnapshot.self, from: legacy)
+        XCTAssertNil(snapshot.rate)
+        XCTAssertEqual(snapshot.position, 12)
+    }
+
+    @MainActor
+    func testPhoneRateCommandAppliesSupportedSpeedsOnly() async throws {
+        let library = try await LibraryStore.open(inMemory: true)
+        let url = URL(string: "https://example.com/rate.xml")!
+        let outcome = try await library.follow(Podcast(
+            requestedURL: url, effectiveURL: url, title: "Rate",
+            episodes: [Episode(guid: "episode", title: "Episode",
+                               enclosureURL: URL(string: "https://example.com/episode.mp3")!, duration: 120)]
+        ))
+        let feedID: FeedID
+        switch outcome {
+        case .followed(let id), .alreadyFollowing(let id): feedID = id
+        }
+        let controller = PlaybackController(library: library, engine: ManualPlaybackEngine())
+        let proxy = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
+        let phone = PhoneCompanion(library: library, player: proxy, controller: controller)
+        _ = await phone.execute(.select(EpisodeID(feedID: feedID, guid: "episode")))
+
+        let rejected = await phone.execute(.setRate(3))
+        XCTAssertNotNil(rejected.error)
+        XCTAssertEqual(rejected.snapshot?.rate, 1)
+        let accepted = await phone.execute(.setRate(1.5))
+        XCTAssertNil(accepted.error)
+        XCTAssertEqual(accepted.snapshot?.rate, 1.5)
+    }
+
     @MainActor
     func testPausedPhoneAdoptsCompanionBackwardSeekBeforeResuming() async throws {
         let library = try await LibraryStore.open(inMemory: true)

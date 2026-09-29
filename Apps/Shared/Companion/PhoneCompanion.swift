@@ -70,7 +70,8 @@ final class PhoneCompanion {
             isPlaying: projection.playback.state == .playing,
             queue: projection.queue.map {
                 CompanionQueueItem(episodeID: $0.episodeID, title: $0.title, podcastTitle: $0.podcastTitle)
-            }
+            },
+            rate: projection.playback.rate
         )
     }
 
@@ -111,7 +112,7 @@ final class PhoneCompanion {
             $0.episodeID != current.episodeID || $0.title != current.title ||
                 $0.podcastTitle != current.podcastTitle || $0.duration != current.duration ||
                 $0.artworkURL != current.artworkURL ||
-                $0.isPlaying != current.isPlaying || $0.queue != current.queue
+                $0.isPlaying != current.isPlaying || $0.queue != current.queue || $0.rate != current.rate
         } ?? true
         guard force || structuralChange || current != lastPublished &&
             Date().timeIntervalSince(lastPublishedAt) >= 10 else { return }
@@ -163,6 +164,11 @@ final class PhoneCompanion {
                 return CompanionReply(snapshot: snapshot(), error: "Episode is not in the iPhone library.")
             }
             player.playEpisode(id)
+        case .setRate(let rate):
+            guard CompanionPlaybackRate.isValid(rate) else {
+                return CompanionReply(snapshot: snapshot(), error: "Unsupported playback speed.")
+            }
+            player.setRate(rate)
         }
         publishObserved(force: true)
         if let error = player.actionError {

@@ -18,10 +18,18 @@ struct CompanionRemoteSnapshot: Codable, Equatable, Sendable {
     let duration: TimeInterval?
     let isPlaying: Bool
     let queue: [CompanionQueueItem]
+    /// Absent from snapshots published by builds that predate rate control.
+    let rate: Double?
 }
 
 enum CompanionCommand: Codable, Sendable {
     case play, pause, skip(TimeInterval), select(EpisodeID), takeOverIfIdle(EpisodeID, TimeInterval)
+    case setRate(Double)
+}
+
+enum CompanionPlaybackRate {
+    static let options: [Double] = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
+    static func isValid(_ rate: Double) -> Bool { options.contains(rate) }
 }
 
 struct CompanionReply: Codable {
@@ -136,6 +144,7 @@ final class CompanionSession {
     func pause() async { await send(.pause) }
     func skip(_ seconds: TimeInterval) async { await send(.skip(seconds)) }
     func select(_ id: EpisodeID) async { await send(.select(id)) }
+    func setRate(_ rate: Double) async { await send(.setRate(rate)) }
     func takeOverIfIdle(_ id: EpisodeID, at position: TimeInterval) async {
         await send(.takeOverIfIdle(id, position))
     }
@@ -289,6 +298,7 @@ enum CompanionFixtureCommands {
         var position = current.position
         var duration = current.duration
         var playing = current.isPlaying
+        var rate = current.rate
         switch command {
         case .play:
             guard episodeID != nil else { return .init(snapshot: current, error: "No episode selected.") }
@@ -325,12 +335,18 @@ enum CompanionFixtureCommands {
             duration = nil
             position = start
             playing = true
+        case .setRate(let requested):
+            guard CompanionPlaybackRate.isValid(requested) else {
+                return .init(snapshot: current, error: "Unsupported playback speed.")
+            }
+            rate = requested
         }
         return CompanionReply(
             snapshot: CompanionRemoteSnapshot(
                 episodeID: episodeID, title: title, podcastTitle: podcastTitle,
                 artworkURL: current.artworkURL,
-                position: position, duration: duration, isPlaying: playing, queue: current.queue
+                position: position, duration: duration, isPlaying: playing, queue: current.queue,
+                rate: rate
             ),
             error: nil
         )

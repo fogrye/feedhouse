@@ -40,7 +40,8 @@ final class WatchCompanion {
                             episodeID: $0.id, title: $0.title,
                             podcastTitle: library.podcast(feedID: $0.id.feedID)?.title ?? "Podcast"
                         )
-                    }
+                    },
+                    rate: 1
                 )
             } else { fixture = nil }
             session = CompanionSession(testFixture: fixture)
