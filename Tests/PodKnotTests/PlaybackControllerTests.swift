@@ -239,6 +239,25 @@ final class PlaybackControllerTests: XCTestCase {
     }
 
     @MainActor
+    func testBackgroundSaveWhilePlayingPersistsTheEnginePosition() async throws {
+        let fixture = try await makeFixture()
+        try await seedPlayback(fixture.firstEpisode, position: 12, in: fixture.store)
+        let engine = ManualPlaybackEngine(automaticallyPrepare: false)
+        let controller = PlaybackController(library: fixture.store, engine: engine)
+        let identity = try XCTUnwrap(controller.projection.playback.identity)
+        engine.emitPrepared(duration: 100, identity: identity)
+        engine.emitTime(12, identity: identity)
+        engine.emitTransport(isPlaying: false, identity: identity)
+        engine.setCurrentPositionForTesting(40)
+
+        controller.resumePlayback()
+        XCTAssertEqual(controller.projection.playback.state, .playing)
+        try await controller.saveAndFlushForBackground()
+
+        XCTAssertEqual(fixture.store.snapshot.position, 40)
+    }
+
+    @MainActor
     func testResumeRewindsOnlyAfterThirtyMinutesAndPersistsTheNewPosition() async throws {
         let fixture = try await makeFixture()
         let clock = ManualClock()

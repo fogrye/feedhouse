@@ -86,7 +86,7 @@ final class AppShellUITests: PodKnotUITestCase, @unchecked Sendable {
         app.launchArguments.append("--podknot-home-releases")
         launch(scenario: "alreadyFollowing")
         tab("Library").tap()
-        let podcast = app.buttons["Atlas Signals"]
+        let podcast = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
         XCTAssertTrue(podcast.waitForExistence(timeout: 5))
         XCTAssertEqual(podcast.value as? String, "2 new")
         attachScreenshot(named: "Library recent unplayed badge")

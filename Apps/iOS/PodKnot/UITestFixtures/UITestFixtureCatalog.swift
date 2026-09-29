@@ -255,14 +255,17 @@ enum UITestFixtureCatalog {
             if scenario == .populated || scenario == .playerPaused || scenario == .playerChapters ||
                 scenario == .buffering || scenario == .playbackFailure || scenario == .unknownDuration ||
                 scenario == .offlineDownloaded || scenario == .syncMerge {
+                // Near-end means the media actually finished; the queue only advances after a real end.
+                let nearEnd = scenario == .populated
+                    && ProcessInfo.processInfo.arguments.contains("--podknot-near-end")
                 try await seedPlayback(
                     current,
-                    position: scenario == .populated
-                        && ProcessInfo.processInfo.arguments.contains("--podknot-near-end")
+                    position: nearEnd
                         ? 1978.5
                         : scenario == .playerPaused || scenario == .playerChapters ||
                             scenario == .offlineDownloaded || scenario == .syncMerge
                             ? 768 : 0,
+                    reason: nearEnd ? .ended : .pause,
                     in: store
                 )
             }
@@ -347,7 +350,12 @@ enum UITestFixtureCatalog {
     }
 
     @MainActor
-    private static func seedPlayback(_ episodeID: EpisodeID, position: TimeInterval, in store: LibraryStore) async throws {
+    private static func seedPlayback(
+        _ episodeID: EpisodeID,
+        position: TimeInterval,
+        reason: PlaybackCheckpointReason = .pause,
+        in store: LibraryStore
+    ) async throws {
         guard let selection = try await store.selectPlaybackEpisode(episodeID) else { return }
         guard position > 0 else { return }
         let metadata = PlaybackSessionMetadata(
@@ -362,7 +370,7 @@ enum UITestFixtureCatalog {
                 position: position,
                 mediaDuration: nil,
                 occurredAt: Date(),
-                reason: .pause
+                reason: reason
             ),
             metadata: metadata
         ).value

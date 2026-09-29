@@ -312,23 +312,33 @@ final class EpisodeDetailUITests: PodKnotUITestCase, @unchecked Sendable {
 
     @MainActor
     func testRemotePartialPositionIsAppliedToPlayer() throws {
-        let server = try GPodderTestServer(remoteEpisodeActions: [
-            Self.remotePlaybackAction(position: 777, timestamp: 1)
-        ])
+        let server = try GPodderTestServer()
         defer { server.stop() }
         launch(scenario: "playerPaused")
+        // A paused player keeps its own position; remote progress applies when that episode is played.
+        let now = Int(Date().timeIntervalSince1970) + 1
+        try server.setRemoteEpisodeActions(
+            [Self.remotePlaybackAction(position: 777, timestamp: now, guid: "atlas-002", total: 1_400)],
+            serverTimestamp: now
+        )
         connect(to: server.url)
+        openLibraryEpisode(named: "Second Bearings")
+
+        let play = app.buttons["episode.play"]
+        XCTAssertTrue(play.waitForExistence(timeout: 5))
+        XCTAssertTrue(play.wait(for: \.label, toEqual: "Resume Episode", timeout: 10))
+        XCTAssertEqual(play.value as? String, "11 min left")
+        play.tap()
 
         let miniPlayer = app.buttons["player.mini"]
-        XCTAssertTrue(miniPlayer.waitForExistence(timeout: 5))
+        XCTAssertTrue(miniPlayer.wait(for: \.label, toEqual: "Second Bearings, Atlas Signals", timeout: 5))
         miniPlayer.tap()
         let progress = app.sliders["player.progress"]
         XCTAssertTrue(progress.waitForExistence(timeout: 5))
-        let applied = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "value == %@", "12:57 of 32:59"),
-            object: progress
+        let resumed = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value == %@", "12:57 of 23:20"), object: progress
         )
-        XCTAssertEqual(XCTWaiter.wait(for: [applied], timeout: 10), .completed)
+        XCTAssertEqual(XCTWaiter.wait(for: [resumed], timeout: 5), .completed)
     }
 
     @MainActor
@@ -337,8 +347,16 @@ final class EpisodeDetailUITests: PodKnotUITestCase, @unchecked Sendable {
             scenario: "playerPaused",
             environment: ["PODKNOT_UI_BACKGROUND_POSITION": "1111"]
         )
+        // Pausing saves its own checkpoint, so only playback reads the engine position on backgrounding.
+        let playPause = app.buttons["player.mini.playPause"]
+        XCTAssertTrue(playPause.waitForExistence(timeout: 5))
+        playPause.tap()
+        XCTAssertTrue(playPause.wait(for: \.label, toEqual: "Pause", timeout: 5))
         XCUIDevice.shared.press(.home)
         XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5))
+        // The background checkpoint is written asynchronously; relaunching terminates the app, so give
+        // the save time to land first, as it would before iOS suspends a real app.
+        Thread.sleep(forTimeInterval: 2)
         launch(scenario: "playerPaused", resetState: false)
         let miniPlayer = app.buttons["player.mini"]
         XCTAssertTrue(miniPlayer.waitForExistence(timeout: 5))
@@ -482,16 +500,18 @@ final class EpisodeDetailUITests: PodKnotUITestCase, @unchecked Sendable {
         return minutes * 60 + seconds
     }
 
-    private static func remotePlaybackAction(position: Int, timestamp: Int) -> [String: Any] {
+    private static func remotePlaybackAction(
+        position: Int, timestamp: Int, guid: String = "atlas-001", total: Int = 1_979
+    ) -> [String: Any] {
         [
             "podcast": "https://fixtures.podknot.example/atlas.xml",
-            "episode": "https://fixtures.podknot.example/atlas-001.mp3",
-            "guid": "atlas-001",
+            "episode": "https://fixtures.podknot.example/\(guid).mp3",
+            "guid": guid,
             "action": "play",
             "timestamp": timestamp,
             "position": position,
             "started": 0,
-            "total": 1_979,
+            "total": total,
             "device": "remote-device"
         ]
     }
@@ -500,6 +520,11 @@ final class EpisodeDetailUITests: PodKnotUITestCase, @unchecked Sendable {
     private func openLibraryEpisode(named title: String) {
         tab("Library").tap()
         let podcast = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
+        // The Library tab keeps its stack, so back out of pages an earlier step pushed.
+        for _ in 0 ..< 3 where !podcast.waitForExistence(timeout: 2) {
+            let back = app.navigationBars.buttons["BackButton"]
+            (back.exists ? back : app.navigationBars.buttons.firstMatch).tap()
+        }
         XCTAssertTrue(podcast.waitForExistence(timeout: 5))
         podcast.tap()
         let episode = app.buttons[title]
@@ -518,24 +543,8 @@ final class EpisodeDetailUITests: PodKnotUITestCase, @unchecked Sendable {
 
     @MainActor
     private func openEpisode(named title: String) {
-        let guid: String
-        switch title {
-        case "First Coordinates":
-            guid = "atlas-001"
-        case "Second Bearings":
-            guid = "atlas-002"
-        default:
-            XCTFail("Unknown fixture episode \(title)")
-            return
-        }
-
-        tab("Home").tap()
-        let episode = app.buttons.matching(
-            NSPredicate(format: "identifier ENDSWITH %@", ":\(guid)")
-        ).firstMatch
-        XCTAssertTrue(episode.waitForExistence(timeout: 5))
-        episode.tap()
-        XCTAssertTrue(app.staticTexts["episode.detail.title"].waitForExistence(timeout: 5))
+        // Home only lists continue-listening and new releases; the Library always reaches fixture episodes.
+        openLibraryEpisode(named: title)
     }
 
     @MainActor

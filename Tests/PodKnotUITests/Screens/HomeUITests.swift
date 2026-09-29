@@ -144,10 +144,12 @@ final class HomeUITests: PodKnotUITestCase, @unchecked Sendable {
 
         let section = app.staticTexts["podcast.detail.latestEpisodes"]
         XCTAssertTrue(section.waitForExistence(timeout: 5))
-        XCTAssertLessThan(section.frame.minY, app.frame.height / 2)
-        XCTAssertTrue(app.buttons["First Coordinates"].exists)
-        XCTAssertTrue(app.buttons["Second Bearings"].exists)
-        XCTAssertTrue(app.buttons["Third Horizon"].exists)
+        // The detail lists five recent episodes, so it can't always scroll the section to the very top;
+        // opening "at latest episodes" means the section and its rows are on screen without scrolling.
+        XCTAssertTrue(section.isHittable)
+        for title in ["First Coordinates", "Second Bearings", "Third Horizon"] {
+            XCTAssertTrue(app.buttons[title].isHittable, title)
+        }
         let capture = XCTAttachment(screenshot: app.screenshot())
         capture.name = "Podcast detail scrolled to latest episodes"
         capture.lifetime = .keepAlways
@@ -200,7 +202,7 @@ final class HomeUITests: PodKnotUITestCase, @unchecked Sendable {
             NSPredicate(format: "label BEGINSWITH %@", "Atlas Signals, 1 episode")
         ).firstMatch.waitForExistence(timeout: 5))
         tab("Library").tap()
-        let podcast = app.buttons["Atlas Signals"]
+        let podcast = app.descendants(matching: .any)["Atlas Signals, PodKnot"]
         XCTAssertTrue(podcast.waitForExistence(timeout: 5))
         XCTAssertEqual(podcast.value as? String, "1 new")
         attachScreenshot(named: "Library badge excludes queued release")

@@ -408,7 +408,12 @@ final class PodcastDetailUITests: PodKnotUITestCase, @unchecked Sendable {
 
     @MainActor
     func testCollapsedTitleTracksDetailHeaderVisibility() {
-        app.launchArguments.append("--podknot-dock-scroll-fixture")
+        // The detail lists five recent episodes; at default text size it is too short to scroll the
+        // title under the toolbar, which is correct. Larger text makes the header genuinely scroll away.
+        app.launchArguments += [
+            "--podknot-dock-scroll-fixture",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"
+        ]
         launch(scenario: "populated")
         tab("Library").tap()
 

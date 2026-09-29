@@ -92,7 +92,7 @@ final class PlayerUITests: PodKnotUITestCase, @unchecked Sendable {
         reveal(play, in: player)
         play.tap()
         XCTAssertTrue(player.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Second Bearings"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["player.episodeTitle"].wait(for: \.label, toEqual: "Second Bearings", timeout: 5))
         XCTAssertEqual(play.label, "Pause")
     }
 
@@ -108,7 +108,7 @@ final class PlayerUITests: PodKnotUITestCase, @unchecked Sendable {
         reveal(forward, in: player)
         forward.tap()
         XCTAssertTrue(player.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Second Bearings"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["player.episodeTitle"].wait(for: \.label, toEqual: "Second Bearings", timeout: 5))
     }
 
     @MainActor
@@ -272,7 +272,9 @@ final class PlayerUITests: PodKnotUITestCase, @unchecked Sendable {
         XCTAssertTrue(podcastTitle.waitForExistence(timeout: 5))
         XCTAssertEqual(podcastTitle.label, "Atlas Signals")
         podcastTitle.tap()
-        XCTAssertTrue(app.navigationBars["Atlas Signals"].waitForExistence(timeout: 5))
+        let detailTitle = app.staticTexts["podcast.detail.title"]
+        XCTAssertTrue(detailTitle.waitForExistence(timeout: 5))
+        XCTAssertEqual(detailTitle.label, "Atlas Signals")
     }
 
     @MainActor
@@ -521,15 +523,17 @@ final class PlayerUITests: PodKnotUITestCase, @unchecked Sendable {
         launch(scenario: "buffering")
 
         let bufferingPlayer = openPlayer()
-        XCTAssertTrue(app.staticTexts["Buffering"].waitForExistence(timeout: 5))
+        let status = app.staticTexts["player.status"]
+        reveal(status, in: bufferingPlayer)
+        XCTAssertEqual(status.label, "Buffering")
         let bufferingControl = app.buttons["player.playPause"]
         reveal(bufferingControl, in: bufferingPlayer)
         XCTAssertEqual(bufferingControl.label, "Pause")
         bufferingControl.tap()
-        XCTAssertTrue(app.staticTexts["Paused"].waitForExistence(timeout: 5))
+        XCTAssertTrue(status.waitForNonExistence(timeout: 5))
         XCTAssertEqual(bufferingControl.label, "Play")
         bufferingControl.tap()
-        XCTAssertTrue(app.staticTexts["Playing"].waitForExistence(timeout: 5))
+        XCTAssertTrue(bufferingControl.wait(for: \.label, toEqual: "Pause", timeout: 5))
         dismiss(bufferingPlayer)
 
         launch(scenario: "playbackFailure")
@@ -538,9 +542,9 @@ final class PlayerUITests: PodKnotUITestCase, @unchecked Sendable {
         let retry = app.buttons["player.playPause"]
         reveal(retry, in: failedPlayer)
         XCTAssertEqual(retry.label, "Retry playback")
+        XCTAssertEqual(app.staticTexts["player.status"].label, "Unable to play")
         retry.tap()
-        XCTAssertTrue(app.staticTexts["Loading"].waitForExistence(timeout: 5))
-        XCTAssertEqual(retry.label, "Pause")
+        XCTAssertTrue(retry.wait(for: \.label, toEqual: "Pause", timeout: 5))
     }
 
     @MainActor
@@ -555,12 +559,16 @@ final class PlayerUITests: PodKnotUITestCase, @unchecked Sendable {
     }
 
     @MainActor
-    func testMissingArtworkUsesFallbackInPreparedSnapshot() {
+    func testMissingArtworkUsesFallbackInPreparedSnapshot() throws {
         launch(scenario: "missingArtwork")
 
-        let player = openPlayer()
-        let artwork = player.descendants(matching: .any)["artwork.placeholder"]
-        XCTAssertTrue(artwork.waitForExistence(timeout: 5))
+        _ = openPlayer()
+        // The player's artwork floats above the player container for the open/close morph, and the
+        // mini player keeps its own placeholder, so pick the large one.
+        let placeholders = app.descendants(matching: .any).matching(identifier: "artwork.placeholder")
+        XCTAssertTrue(placeholders.element(boundBy: 1).waitForExistence(timeout: 5))
+        let artwork = try XCTUnwrap(placeholders.allElementsBoundByIndex.max { $0.frame.width < $1.frame.width })
+        XCTAssertGreaterThan(artwork.frame.width, 100)
         XCTAssertEqual(artwork.value as? String, "Unavailable")
     }
 
