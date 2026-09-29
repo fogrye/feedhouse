@@ -1028,7 +1028,8 @@ actor LibraryDatabase {
                 || !enclosureAliases.contains(stableID + "|" + suppliedEnclosure) {
                 record.enclosureURL = suppliedEnclosure
             }
-            record.publicationDate = episode.publicationDate
+            // A refetch that omits <pubDate> must not erase the date an earlier fetch supplied.
+            record.publicationDate = episode.publicationDate ?? record.publicationDate
             if ProgressRules.hasKnownDuration(episode.duration) || !ProgressRules.hasKnownDuration(record.duration) {
                 record.duration = episode.duration
             }

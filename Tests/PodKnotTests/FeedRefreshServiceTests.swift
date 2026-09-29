@@ -47,6 +47,26 @@ final class FeedRefreshServiceTests: XCTestCase {
     }
 
     @MainActor
+    func testRefreshWithoutPublicationDateKeepsTheKnownDate() async throws {
+        let store = try await LibraryStore.open(storeURL: directory.appendingPathComponent("library.store"))
+        let published = Date(timeIntervalSince1970: 1_704_499_200)
+        let dated = Episode(guid: "original", title: "original",
+                            enclosureURL: URL(string: "https://example.com/original.mp3")!,
+                            publicationDate: published)
+        guard case let .followed(feedID) = try await store.follow(podcast(episodes: [dated])) else {
+            return XCTFail("Expected follow")
+        }
+        let undated = podcast(episodes: [episode("original")])
+        let date = self.date
+        let service = FeedRefreshService(libraryStore: store, now: { date }, fetch: { _, _, _ in
+            .modified(undated, FeedResponseMetadata())
+        })
+        let result = await service.refresh(feedID: feedID, reason: .manual)
+        XCTAssertEqual(result.succeeded, 1)
+        XCTAssertEqual(store.episode(id: EpisodeID(feedID: feedID, guid: "original"))?.publicationDate, published)
+    }
+
+    @MainActor
     func testFailedFetchRetainsEpisodeAndDefersAttempt() async throws {
         let store = try await LibraryStore.open(storeURL: directory.appendingPathComponent("library.store"))
         guard case let .followed(feedID) = try await store.follow(podcast(episodes: [episode("original")])) else {
