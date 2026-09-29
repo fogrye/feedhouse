@@ -1,20 +1,28 @@
 import Observation
 import PodKnotCore
 
+/// A list panel that replaces the artwork and title of the expanded player.
+enum PlayerPanel: Equatable {
+    case queue
+    case chapters
+}
+
 @MainActor @Observable
 final class NowPlayingViewModel {
-    var presentingQueue = false
-    var presentingChapters = false
+    var panel: PlayerPanel?
     var markingPlayedFailed = false
 
     func toggleQueue() {
-        presentingChapters = false
-        presentingQueue.toggle()
+        panel = panel == .queue ? nil : .queue
     }
 
     func showChapters(ifCurrent identity: PlaybackIdentity, on player: PlayerProxy) {
         guard player.playback.identity == identity else { return }
-        presentingChapters = true
+        panel = .chapters
+    }
+
+    func closePanel() {
+        panel = nil
     }
 
     func isPlayed(_ episodeID: EpisodeID, in libraryStore: LibraryStore) -> Bool {

@@ -6,9 +6,6 @@ struct PlayerQueueView: View {
     @Environment(EpisodeActions.self) private var episodeActions
 
     let player: PlayerProxy
-    let prepared: PreparedSnapshot
-    let onMinimize: () -> Void
-    let onCollapseQueue: () -> Void
     let onOpenEpisode: (EpisodeID, Bool) -> Void
     let onOpenPodcast: (FeedID) -> Void
 
@@ -16,18 +13,6 @@ struct PlayerQueueView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Button(action: onMinimize) {
-                Capsule()
-                    .fill(.primary.opacity(0.55))
-                    .frame(width: 36, height: 5)
-                    .frame(width: 44, height: 26)
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("player.grabber")
-            .accessibilityLabel("Minimize player")
-            .frame(maxWidth: .infinity)
-
-            currentEpisode
             queueHeader
             Divider()
                 .padding(.horizontal, 16)
@@ -106,41 +91,6 @@ private extension PlayerQueueView {
         .padding(.horizontal, 20)
         .padding(.top, 12)
         .padding(.bottom, 4)
-    }
-
-    private var currentEpisode: some View {
-        Button(action: onCollapseQueue) {
-            HStack(spacing: 12) {
-                PreparedArtworkView(prepared: prepared, cornerRadius: 12)
-                    .frame(width: 56, height: 56)
-
-                VStack(alignment: .leading, spacing: 3) {
-                    FadingMultilineText(title: prepared.title)
-                    Text(prepared.podcastTitle)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.down")
-                    .font(.headline.weight(.semibold))
-                    .foregroundStyle(.tint)
-                    .frame(width: 44, height: 44)
-            }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 12)
-            .frame(maxWidth: .infinity)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("queue.close")
-        .accessibilityLabel("Close Up Next")
-        .background {
-            Color.clear
-                .accessibilityElement(children: .ignore)
-                .accessibilityIdentifier("queue.current")
-                .allowsHitTesting(false)
-        }
     }
 
     private func queueRow(_ row: QueueRowProjection, at index: Int) -> some View {
@@ -318,11 +268,75 @@ private extension PlayerQueueView {
 }
 
 
+/// The current episode heading the queue and chapter panels. The artwork is a
+/// slot: the player's single persistent artwork settles into `artworkFrame`,
+/// so the header keeps it top-aligned at a fixed place below the grabber.
+struct PlayerPanelHeader: View {
+    static let artworkSide: CGFloat = 56
+    private static let horizontalPadding: CGFloat = 20
+    private static let verticalPadding: CGFloat = 12
+
+    static func artworkFrame(below grabberHeight: CGFloat) -> CGRect {
+        CGRect(
+            x: horizontalPadding,
+            y: grabberHeight + verticalPadding,
+            width: artworkSide,
+            height: artworkSide
+        )
+    }
+
+    let prepared: PreparedSnapshot
+    let closeIdentifier: String
+    let closeLabel: String
+    let markerIdentifier: String?
+    let onCollapse: () -> Void
+
+    var body: some View {
+        Button(action: onCollapse) {
+            HStack(alignment: .top, spacing: 12) {
+                Color.clear
+                    .frame(width: Self.artworkSide, height: Self.artworkSide)
+                    .background {
+                        PlayerMorphEndpointProbe(endpoint: .expandedArtwork)
+                    }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    FadingMultilineText(title: prepared.title)
+                    Text(prepared.podcastTitle)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .frame(minHeight: Self.artworkSide)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.down")
+                    .font(.headline.weight(.semibold))
+                    .foregroundStyle(.tint)
+                    .frame(width: 44, height: Self.artworkSide)
+            }
+            .padding(.horizontal, Self.horizontalPadding)
+            .padding(.vertical, Self.verticalPadding)
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(closeIdentifier)
+        .accessibilityLabel(closeLabel)
+        .background {
+            if let markerIdentifier {
+                Color.clear
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityIdentifier(markerIdentifier)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+}
+
 struct PlayerChaptersView: View {
     let player: PlayerProxy
     let prepared: PreparedSnapshot
     let chapters: [Chapter]
-    let onMinimize: () -> Void
     let onCollapse: () -> Void
 
     private var activeIndex: Int {
@@ -332,43 +346,6 @@ struct PlayerChaptersView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Button(action: onMinimize) {
-                Capsule()
-                    .fill(.primary.opacity(0.55))
-                    .frame(width: 36, height: 5)
-                    .frame(width: 44, height: 26)
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("player.grabber")
-            .accessibilityLabel("Minimize player")
-            .frame(maxWidth: .infinity)
-
-            Button(action: onCollapse) {
-                HStack(spacing: 12) {
-                    PreparedArtworkView(prepared: prepared, cornerRadius: 12)
-                        .frame(width: 56, height: 56)
-                    VStack(alignment: .leading, spacing: 3) {
-                        FadingMultilineText(title: prepared.title)
-                        Text(prepared.podcastTitle)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.down")
-                        .font(.headline.weight(.semibold))
-                        .foregroundStyle(.tint)
-                        .frame(width: 44, height: 44)
-                }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 12)
-                .frame(maxWidth: .infinity)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("chapters.close")
-            .accessibilityLabel("Close Chapters")
-
             HStack {
                 Text("Chapters")
                     .font(.title3.weight(.semibold))
@@ -446,9 +423,6 @@ struct PlayerChaptersView: View {
     PreviewHost { context in
         PlayerQueueView(
             player: context.player,
-            prepared: context.prepared,
-            onMinimize: {},
-            onCollapseQueue: {},
             onOpenEpisode: { _, _ in },
             onOpenPodcast: { _ in }
         )
@@ -461,7 +435,6 @@ struct PlayerChaptersView: View {
             player: context.player,
             prepared: context.prepared,
             chapters: context.episode.chapters,
-            onMinimize: {},
             onCollapse: {}
         )
     }

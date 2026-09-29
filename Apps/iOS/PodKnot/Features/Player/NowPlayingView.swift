@@ -24,6 +24,10 @@ struct NowPlayingView: View {
     @State private var sleepMenuFormed = false
     @State private var highlightedSleepOption: SleepMenuOption?
     @State private var sleepMenuFrames: [SleepMenuOption: CGRect] = [:]
+    @State private var normalArtworkFrame: CGRect = .zero
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    static let grabberHeight: CGFloat = 26
+    private nonisolated static let contentSpace = "nowPlaying.content"
     var body: some View {
         GeometryReader { viewport in
             Group {
@@ -37,7 +41,7 @@ struct NowPlayingView: View {
         }
         .ignoresSafeArea()
         .onChange(of: player.prepared?.identity) { _, _ in
-            viewModel.presentingChapters = false
+            if viewModel.panel == .chapters { viewModel.closePanel() }
         }
         .interactiveDismissDisabled()
         .alert("Couldn’t Update Episode Status", isPresented: $viewModel.markingPlayedFailed) {
@@ -51,54 +55,57 @@ private extension NowPlayingView {
     private func playerView(_ prepared: PreparedSnapshot, in viewport: CGSize) -> some View {
         let safeArea = morph.fullscreenSafeAreaInsets
         let contentWidth = max(0, viewport.width - safeArea.leading - safeArea.trailing)
+        let panel = resolvedPanel(for: prepared)
         return ZStack {
             Color.clear
                 .frame(width: viewport.width, height: viewport.height)
                 .allowsHitTesting(false)
                 .accessibilityIdentifier("player.nowPlaying")
             ambient(for: prepared)
+            // Switching to a list panel keeps one artwork and one footer in the
+            // tree: the artwork flies to the panel header, the description
+            // slides under the controls, and only list content is inserted, so
+            // an interrupted toggle retargets instead of duplicating views.
             VStack(spacing: 0) {
-                if viewModel.presentingQueue {
-                    PlayerQueueView(
-                        player: player,
-                        prepared: prepared,
-                        onMinimize: onMinimize,
-                        onCollapseQueue: { viewModel.presentingQueue = false },
-                        onOpenEpisode: onOpenEpisode,
-                        onOpenPodcast: onOpenPodcast
-                    )
-                    .frame(width: contentWidth)
-                    .frame(maxHeight: .infinity)
-                    expandedListBoundary(width: contentWidth)
-                    expandedPlaybackFooter(prepared, width: contentWidth)
-                        .fixedSize(horizontal: false, vertical: true)
-                } else if viewModel.presentingChapters,
-                          player.playback.identity == prepared.identity,
-                          let chapters = PlaybackProgressView.availableChapters(
-                            prepared.chapters, duration: player.playback.duration
-                          ) {
-                    PlayerChaptersView(
-                        player: player,
-                        prepared: prepared,
-                        chapters: chapters,
-                        onMinimize: onMinimize,
-                        onCollapse: { viewModel.presentingChapters = false }
-                    )
-                    .frame(width: contentWidth)
-                    .frame(maxHeight: .infinity)
-                    expandedListBoundary(width: contentWidth)
-                    expandedPlaybackFooter(prepared, width: contentWidth)
-                        .fixedSize(horizontal: false, vertical: true)
-                } else {
-                    minimizeControl
-                        .frame(height: 26)
-                    playbackMode(prepared)
+                minimizeControl
+                    .frame(height: Self.grabberHeight)
+                if let panel {
+                    panelHeader(prepared, panel: panel)
                         .frame(width: contentWidth)
-                        .frame(maxHeight: .infinity)
-                        .clipped()
-                    playbackFooter(prepared, width: contentWidth)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .transition(.playerPanelFade(offsetY: 40))
                 }
+                // One persistent region between header and footer: its edges
+                // animate with the layout, so content entering or leaving is
+                // clipped to it instead of spilling over the moving footer.
+                ZStack(alignment: .top) {
+                    if let panel {
+                        VStack(spacing: 0) {
+                            panelList(prepared, panel: panel, width: contentWidth)
+                            expandedListBoundary(width: contentWidth)
+                        }
+                        .transition(.playerPanelFade(offsetY: 24))
+                    } else {
+                        playbackMode(prepared)
+                            .frame(width: contentWidth)
+                            .frame(maxHeight: .infinity)
+                            .transition(.playerPanelFade(offsetY: -40))
+                    }
+                }
+                .frame(width: contentWidth)
+                .frame(maxHeight: .infinity)
+                .clipped()
+                playbackFooter(prepared, width: contentWidth, expanded: panel != nil)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .overlay(alignment: .topLeading) {
+                floatingArtwork(prepared, expanded: panel != nil)
+            }
+            .coordinateSpace(.named(Self.contentSpace))
+            // The content opts out of implicit animation below; panel changes
+            // alone animate, with a spring so reversals keep their velocity.
+            .animation(panelAnimation, value: panel)
+            .onChange(of: panel != nil, initial: true) { _, expanded in
+                morph.expandedArtworkCornerRadius = expanded ? 12 : 24
             }
             .padding(safeArea)
             .frame(width: viewport.width, height: viewport.height)
@@ -147,7 +154,7 @@ private extension NowPlayingView {
     private func regularPlaybackMode(_ prepared: PreparedSnapshot) -> some View {
         VStack(spacing: 0) {
             Spacer(minLength: 0)
-            playerArtwork(prepared)
+            artworkSlot
                 .frame(width: 256, height: 256)
                 .layoutPriority(-1)
             Spacer(minLength: 32)
@@ -161,7 +168,7 @@ private extension NowPlayingView {
     }
     private func compactPlaybackMode(_ prepared: PreparedSnapshot) -> some View {
         HStack(spacing: 16) {
-            playerArtwork(prepared)
+            artworkSlot
                 .frame(width: 96, height: 96)
             titleBlock(prepared)
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
@@ -170,13 +177,94 @@ private extension NowPlayingView {
         .padding(.bottom, 18)
         .frame(minWidth: 0, maxWidth: .infinity)
     }
-    private func playerArtwork(_ prepared: PreparedSnapshot) -> some View {
-        PreparedArtworkView(prepared: prepared, cornerRadius: 24)
-            .shadow(color: .black.opacity(0.18), radius: 18, y: 10)
-            .opacity(morph.realArtworkVisible ? 1 : 0)
+    /// Reserves the artwork's place in the playback layout; the persistent
+    /// `floatingArtwork` is drawn at the measured frame.
+    private var artworkSlot: some View {
+        Color.clear
             .background {
                 PlayerMorphEndpointProbe(endpoint: .expandedArtwork)
             }
+            .onGeometryChange(for: CGRect.self) { geometry in
+                geometry.frame(in: .named(Self.contentSpace))
+            } action: { frame in
+                // While a panel opens, the outgoing layout is squeezed and slides
+                // away; keep the resting frame so collapsing heads straight back.
+                // Corrections that land mid-collapse retarget the spring.
+                guard viewModel.panel == nil, frame != normalArtworkFrame else { return }
+                if normalArtworkFrame.isEmpty {
+                    normalArtworkFrame = frame
+                } else {
+                    withAnimation(panelAnimation) { normalArtworkFrame = frame }
+                }
+            }
+    }
+    private func floatingArtwork(_ prepared: PreparedSnapshot, expanded: Bool) -> some View {
+        let frame = expanded
+            ? PlayerPanelHeader.artworkFrame(below: Self.grabberHeight)
+            : normalArtworkFrame
+        return PreparedArtworkView(prepared: prepared, cornerRadius: expanded ? 12 : 24)
+            .shadow(
+                color: .black.opacity(expanded ? 0 : 0.18),
+                radius: expanded ? 0 : 18,
+                y: expanded ? 0 : 10
+            )
+            .frame(width: frame.width, height: frame.height)
+            .offset(x: frame.minX, y: frame.minY)
+            .opacity(morph.realArtworkVisible && !frame.isEmpty ? 1 : 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(expanded)
+    }
+    private var panelAnimation: Animation {
+        reduceMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.42, dampingFraction: 0.88)
+    }
+    private func resolvedPanel(for prepared: PreparedSnapshot) -> PlayerPanel? {
+        switch viewModel.panel {
+        case .queue:
+            .queue
+        case .chapters where panelChapters(for: prepared) != nil:
+            .chapters
+        case .chapters, nil:
+            nil
+        }
+    }
+    private func panelChapters(for prepared: PreparedSnapshot) -> [Chapter]? {
+        guard player.playback.identity == prepared.identity else { return nil }
+        return PlaybackProgressView.availableChapters(prepared.chapters, duration: player.playback.duration)
+    }
+    private func panelHeader(_ prepared: PreparedSnapshot, panel: PlayerPanel) -> some View {
+        PlayerPanelHeader(
+            prepared: prepared,
+            closeIdentifier: panel == .queue ? "queue.close" : "chapters.close",
+            closeLabel: panel == .queue ? "Close Up Next" : "Close Chapters",
+            markerIdentifier: panel == .queue ? "queue.current" : nil,
+            onCollapse: { viewModel.closePanel() }
+        )
+    }
+    @ViewBuilder
+    private func panelList(_ prepared: PreparedSnapshot, panel: PlayerPanel, width: CGFloat) -> some View {
+        switch panel {
+        case .queue:
+            PlayerQueueView(
+                player: player,
+                onOpenEpisode: onOpenEpisode,
+                onOpenPodcast: onOpenPodcast
+            )
+            .frame(width: width)
+            .frame(maxHeight: .infinity)
+            .transition(.playerPanelFade(offsetY: 24))
+        case .chapters:
+            if let chapters = panelChapters(for: prepared) {
+                PlayerChaptersView(
+                    player: player,
+                    prepared: prepared,
+                    chapters: chapters,
+                    onCollapse: { viewModel.closePanel() }
+                )
+                .frame(width: width)
+                .frame(maxHeight: .infinity)
+                .transition(.playerPanelFade(offsetY: 24))
+            }
+        }
     }
     private func titleBlock(_ prepared: PreparedSnapshot) -> some View {
         PlayerTitleBlock(
@@ -185,21 +273,24 @@ private extension NowPlayingView {
             onOpenPodcast: onOpenPodcast
         )
     }
-    private func playbackFooter(_ prepared: PreparedSnapshot, width: CGFloat) -> some View {
+    private func playbackFooter(_ prepared: PreparedSnapshot, width: CGFloat, expanded: Bool) -> some View {
         let sectionWidth = max(0, width - 32)
         return VStack(spacing: 0) {
-            playbackProgress(prepared, width: sectionWidth)
+            playbackProgress(prepared, width: sectionWidth, showsChapterHeading: !expanded)
+            // With a panel open the description keeps its size but its frame
+            // collapses from the top, so it slides down under the controls.
             episodeContext(prepared)
                 .frame(width: sectionWidth, alignment: .leading)
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
-            playerControls(prepared, width: width)
-        }
-        .frame(width: width)
-    }
-    private func expandedPlaybackFooter(_ prepared: PreparedSnapshot, width: CGFloat) -> some View {
-        VStack(spacing: 0) {
-            playbackProgress(prepared, width: max(0, width - 32), showsChapterHeading: false)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(height: expanded ? 0 : nil, alignment: .top)
+                .clipped()
+                .animation(expanded ? PlayerPanelFade.out : PlayerPanelFade.in) {
+                    $0.opacity(expanded ? 0 : 1)
+                }
+                .allowsHitTesting(!expanded)
+                .accessibilityHidden(expanded)
             playerControls(prepared, width: width)
         }
         .frame(width: width)
@@ -702,3 +793,21 @@ private struct SleepMenuItemFramesKey: PreferenceKey {
     }
 }
 #endif
+
+/// Panel content moves with the panel spring, but outgoing views fade out
+/// quickly and incoming ones fade in late, so the two barely overlap mid-flight.
+enum PlayerPanelFade {
+    static let out = Animation.easeIn(duration: 0.1)
+    static let `in` = Animation.easeOut(duration: 0.18).delay(0.22)
+}
+
+extension AnyTransition {
+    static func playerPanelFade(offsetY: CGFloat = 0) -> AnyTransition {
+        .asymmetric(
+            insertion: AnyTransition.opacity.animation(PlayerPanelFade.in)
+                .combined(with: .offset(y: offsetY)),
+            removal: AnyTransition.opacity.animation(PlayerPanelFade.out)
+                .combined(with: .offset(y: offsetY))
+        )
+    }
+}

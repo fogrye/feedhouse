@@ -32,11 +32,7 @@ struct PlaybackProgressView: View {
     var body: some View {
         Group {
             if let chapters = validChapters {
-                if showsChapterHeading {
-                    chapterProgress(chapters)
-                } else {
-                    plainProgress(chapters: chapters)
-                }
+                chapterProgress(chapters)
             } else {
                 plainProgress(chapters: [])
             }
@@ -72,46 +68,60 @@ struct PlaybackProgressView: View {
         .frame(height: 52)
     }
 
+    /// One structure with or without the heading, so toggling it moves the same
+    /// seek bar and labels by the heading's height rather than swapping views.
     private func chapterProgress(_ chapters: [Chapter]) -> some View {
         let index = activeChapterIndex(in: chapters)
+        let headingHeight: CGFloat = showsChapterHeading ? 20 : 0
 
         return ZStack(alignment: .topLeading) {
-            seekBar(chapters: chapters, showsChapterHeading: true)
+            seekBar(chapters: chapters, showsChapterHeading: false)
+                .offset(y: headingHeight)
 
-            HStack(alignment: .top) {
-                Text(chapters[index].title)
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Spacer(minLength: 8)
-                if let onOpenChapters {
-                    Button(action: onOpenChapters) {
-                        HStack(spacing: 4) {
-                            Text("Chapter \(index + 1) of \(chapters.count)")
-                            Image(systemName: "chevron.up")
-                                .font(.system(size: 9, weight: .semibold))
-                        }
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(.tint)
-                        .padding(.trailing, 4)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("player.chapters")
-                    .accessibilityLabel("Chapters, \(index + 1) of \(chapters.count)")
-                    .accessibilityHint("Opens the chapter picker.")
-                } else {
-                    Text("Chapter \(index + 1) of \(chapters.count)")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(.secondary)
+            // Kept in the tree so it travels with the seek bar while fading.
+            chapterHeading(chapters, index: index)
+                .animation(showsChapterHeading ? PlayerPanelFade.in : PlayerPanelFade.out) {
+                    $0.opacity(showsChapterHeading ? 1 : 0)
                 }
-            }
-            .accessibilityElement(children: .contain)
+                .allowsHitTesting(showsChapterHeading)
+                .accessibilityHidden(!showsChapterHeading)
 
             timeLabels
-                .offset(y: 51)
+                .offset(y: 31 + headingHeight)
         }
-        .frame(height: 88)
+        .frame(height: showsChapterHeading ? 88 : 52, alignment: .top)
+    }
+
+    private func chapterHeading(_ chapters: [Chapter], index: Int) -> some View {
+        HStack(alignment: .top) {
+            Text(chapters[index].title)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            Spacer(minLength: 8)
+            if let onOpenChapters {
+                Button(action: onOpenChapters) {
+                    HStack(spacing: 4) {
+                        Text("Chapter \(index + 1) of \(chapters.count)")
+                        Image(systemName: "chevron.up")
+                            .font(.system(size: 9, weight: .semibold))
+                    }
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.tint)
+                    .padding(.trailing, 4)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("player.chapters")
+                .accessibilityLabel("Chapters, \(index + 1) of \(chapters.count)")
+                .accessibilityHint("Opens the chapter picker.")
+            } else {
+                Text("Chapter \(index + 1) of \(chapters.count)")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .contain)
     }
 
     private func seekBar(chapters: [Chapter], showsChapterHeading: Bool) -> some View {
