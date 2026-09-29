@@ -76,6 +76,35 @@ final class GPodderSyncServiceTests: XCTestCase {
     }
 
     @MainActor
+    func testFirstConnectionDoesNotEchoRemoteListeningBackToTheServer() async throws {
+        let feedURL = URL(string: "https://example.com/echo.xml")!
+        let feed = Podcast(
+            requestedURL: feedURL, effectiveURL: feedURL, title: "echo",
+            episodes: [Episode(guid: "one", title: "One", enclosureURL: URL(string: "https://example.com/one.mp3")!,
+                               duration: 100)]
+        )
+        let library = try await openLibrary()
+        guard case .followed(let feedID) = try await library.follow(feed) else {
+            return XCTFail("Expected followed feed")
+        }
+        let transport = RecordingTransport(
+            current: .init(add: [feedURL.absoluteString], remove: [], timestamp: 4),
+            delta: .init(add: [], remove: [], timestamp: 7),
+            fullActions: .init(actions: [
+                .init(podcast: feedURL.absoluteString, episode: "https://example.com/one.mp3",
+                      guid: "one", action: "play", timestamp: 8, position: 100, total: 100)
+            ], serverTimestamp: 9, responseServerTime: Date(timeIntervalSince1970: 10))
+        )
+        let service = makeService(library, TransportFactoryBox(transport))
+
+        await service.connect(serverURL: syncURL, username: "alice", secret: "secret")
+
+        XCTAssertTrue(library.episode(id: EpisodeID(feedID: feedID, guid: "one"))?.isPlayed == true)
+        let events = await transport.events
+        XCTAssertFalse(events.contains(.pushActions), "Remote completion must not be uploaded again: \(events)")
+    }
+
+    @MainActor
     func testIncrementalUsesOverlappingCursorsAndFullRepairReadsCompleteHistory() async throws {
         let library = try await openLibrary()
         let transport = RecordingTransport(

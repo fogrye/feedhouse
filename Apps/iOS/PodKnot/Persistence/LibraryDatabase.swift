@@ -457,13 +457,17 @@ actor LibraryDatabase {
                 try setServerSubscription(record.feedID, membership: true, generation: generation)
             }
         }
+        // Only listening that existed here before the merge is local work to upload; state the server
+        // just supplied must not be echoed back under this device.
+        let locallyListened = Set(try context.fetch(FetchDescriptor<StoredEpisodeRecord>())
+            .filter { $0.furthestProgress > 0 || $0.playedState == true || $0.lastLocalExplicitAt != nil }
+            .map(\.stableID))
         _ = try applyRemoteActions(
             actions.actions, generation: generation, serverTime: actions.responseServerTime,
             activeEpisodeID: activeEpisodeID
         )
         for episode in try context.fetch(FetchDescriptor<StoredEpisodeRecord>())
-        where episode.furthestProgress > 0 || episode.playedState == true
-            || episode.lastLocalExplicitAt != nil {
+        where locallyListened.contains(episode.stableID) {
             let kind: String
             if episode.lastLocalExplicitAt != nil && episode.playedState != true
                 && episode.furthestProgress == 0 {
