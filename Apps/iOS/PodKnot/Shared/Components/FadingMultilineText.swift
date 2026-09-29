@@ -29,6 +29,9 @@ final class FadingMultilineLabel: UIView {
     private let second = UILabel()
     private let fade = CAGradientLayer()
     private var title = ""
+    private var measuredTitle = ""
+    private var measuredFont: UIFont?
+    private var lineBreaks: [CGFloat: (length: Int, secondLineFits: Bool)] = [:]
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -61,18 +64,33 @@ final class FadingMultilineLabel: UIView {
         setNeedsLayout()
     }
 
-    private func firstLineLength(for width: CGFloat) -> Int {
-        let string = NSAttributedString(string: title, attributes: [.font: first.font!])
-        return CTTypesetterSuggestLineBreak(
+    /// Lazy stacks size every row several times per layout pass, at more than one width, so the
+    /// typesetting is memoized per width until the title or font (Dynamic Type) changes.
+    private func measuredLineBreak(for width: CGFloat) -> (length: Int, secondLineFits: Bool) {
+        let font = first.font!
+        if measuredTitle != title || measuredFont != font {
+            measuredTitle = title
+            measuredFont = font
+            lineBreaks.removeAll(keepingCapacity: true)
+        }
+        if let lineBreak = lineBreaks[width] {
+            return lineBreak
+        }
+        let string = NSAttributedString(string: title, attributes: [.font: font])
+        let length = CTTypesetterSuggestLineBreak(
             CTTypesetterCreateWithAttributedString(string),
             0,
             Double(width)
         )
+        let remaining = (title as NSString).substring(from: length) as NSString
+        let secondLineFits = remaining.size(withAttributes: [.font: font]).width <= width
+        lineBreaks[width] = (length, secondLineFits)
+        return (length, secondLineFits)
     }
 
     func titleSize(for width: CGFloat) -> CGSize {
         guard width > 0 else { return .zero }
-        let lines = firstLineLength(for: width) == (title as NSString).length ? 1 : 2
+        let lines = measuredLineBreak(for: width).length == (title as NSString).length ? 1 : 2
         return CGSize(width: width, height: first.font.lineHeight * CGFloat(lines))
     }
 
@@ -82,16 +100,15 @@ final class FadingMultilineLabel: UIView {
 
         let font = first.font!
         let string = title as NSString
-        let count = firstLineLength(for: bounds.width)
-        first.text = string.substring(to: count)
-        let remaining = string.substring(from: count)
-        second.text = remaining
+        let lineBreak = measuredLineBreak(for: bounds.width)
+        first.text = string.substring(to: lineBreak.length)
+        second.text = string.substring(from: lineBreak.length)
 
         let lineHeight = font.lineHeight
         first.frame = CGRect(x: 0, y: 0, width: bounds.width, height: lineHeight)
         second.frame = CGRect(x: 0, y: lineHeight, width: bounds.width, height: lineHeight)
 
-        if (remaining as NSString).size(withAttributes: [.font: font]).width <= bounds.width {
+        if lineBreak.secondLineFits {
             second.layer.mask = nil
             return
         }

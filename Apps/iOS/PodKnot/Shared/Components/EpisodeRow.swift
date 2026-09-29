@@ -1,5 +1,6 @@
 import PodKnotCore
 import SwiftUI
+import UIKit
 enum EpisodeRowState: Equatable, Sendable {
     case available
     case inProgress(progress: Double)
@@ -351,30 +352,104 @@ extension EpisodeRowState {
         }
     }
 }
+/// The bars animate in Core Animation rather than a SwiftUI TimelineView: a per-frame timeline
+/// kept the lazy stack around the row re-measuring every title for as long as an episode played.
 private struct PlayingBarsView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
-        if reduceMotion {
-            bars(time: 0)
-        } else {
-            TimelineView(.animation(minimumInterval: 1 / 30)) { context in
-                bars(time: context.date.timeIntervalSinceReferenceDate)
-            }
+        PlayingBarsLayer(animates: !reduceMotion)
+            .frame(width: 16, height: 16)
+            .accessibilityHidden(true)
+    }
+}
+
+private struct PlayingBarsLayer: UIViewRepresentable {
+    let animates: Bool
+
+    func makeUIView(context _: Context) -> PlayingBarsUIView {
+        PlayingBarsUIView()
+    }
+
+    func updateUIView(_ view: PlayingBarsUIView, context: Context) {
+        view.update(color: Color.accentColor.resolve(in: context.environment), animates: animates)
+    }
+}
+
+private final class PlayingBarsUIView: UIView {
+    private static let barWidth: CGFloat = 4
+    private static let spacing: CGFloat = 2
+    /// Matches the original sin(t * 4.5 + index * 2.1) wave between half and full height.
+    private static let angularSpeed = 4.5
+    private static let phaseStep = 2.1
+
+    private let bars = (0..<3).map { _ in CALayer() }
+    private var animates: Bool?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        for bar in bars {
+            bar.cornerRadius = 2
+            layer.addSublayer(bar)
         }
     }
-    private func bars(time: TimeInterval) -> some View {
-        HStack(alignment: .center, spacing: 2) {
-            ForEach(0..<3, id: \.self) { index in
-                RoundedRectangle(cornerRadius: 2)
-                    .fill(Color.accentColor)
-                    .frame(width: 4, height: height(for: index, time: time))
-            }
-        }
-        .frame(width: 16, height: 16)
-        .accessibilityHidden(true)
+
+    required init?(coder: NSCoder) {
+        nil
     }
-    private func height(for index: Int, time: TimeInterval) -> CGFloat {
-        let wave = (sin(time * 4.5 + Double(index) * 2.1) + 1) / 2; return 8 + 8 * wave
+
+    func update(color: Color.Resolved, animates: Bool) {
+        let cgColor = UIColor(Color(color)).cgColor
+        for bar in bars {
+            bar.backgroundColor = cgColor
+        }
+        guard animates != self.animates else { return }
+        self.animates = animates
+        applyAnimations()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let height = bounds.height
+        for (index, bar) in bars.enumerated() {
+            bar.bounds = CGRect(x: 0, y: 0, width: Self.barWidth, height: height)
+            bar.position = CGPoint(
+                x: CGFloat(index) * (Self.barWidth + Self.spacing) + Self.barWidth / 2,
+                y: height / 2
+            )
+        }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        // Core Animation drops animations when a layer leaves the window (e.g. lazy row reuse).
+        if window != nil { applyAnimations() }
+    }
+
+    private func applyAnimations() {
+        let period = 2 * Double.pi / Self.angularSpeed
+        for (index, bar) in bars.enumerated() {
+            bar.removeAnimation(forKey: "wave")
+            guard animates == true else {
+                let wave = (sin(Double(index) * Self.phaseStep) + 1) / 2
+                bar.transform = CATransform3DMakeScale(1, 0.5 + 0.5 * wave, 1)
+                continue
+            }
+            bar.transform = CATransform3DIdentity
+            let wave = CABasicAnimation(keyPath: "transform.scale.y")
+            wave.fromValue = 0.5
+            wave.toValue = 1
+            wave.duration = period / 2
+            wave.autoreverses = true
+            wave.repeatCount = .infinity
+            wave.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            // The animation starts at the wave's minimum (phase -π/2); offset each bar to its phase.
+            let phase = (Double(index) * Self.phaseStep + Double.pi / 2)
+                .truncatingRemainder(dividingBy: 2 * Double.pi)
+            wave.timeOffset = phase / Self.angularSpeed
+            wave.isRemovedOnCompletion = false
+            bar.add(wave, forKey: "wave")
+        }
     }
 }
 
