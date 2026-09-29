@@ -183,8 +183,25 @@ struct PlaybackProgressView: View {
             ) } ?? "Unavailable")
             .accessibilityHint("Double tap to show \(showTotalDuration ? "time remaining" : "total duration").")
         }
+        .overlay {
+            if let transientStatus {
+                Text(transientStatus)
+                    .lineLimit(1)
+                    .accessibilityIdentifier("player.status")
+            }
+        }
         .font(.system(size: 12).monospacedDigit())
         .foregroundStyle(.secondary)
+    }
+
+    /// Playing and paused already show on the transport button; only waiting and failure need words.
+    private var transientStatus: String? {
+        switch player.playback.state {
+        case .buffering: "Buffering"
+        case .loading: "Loading"
+        case .failed: "Unable to play"
+        case .idle, .playing, .paused: nil
+        }
     }
 
     private var duration: TimeInterval? {
