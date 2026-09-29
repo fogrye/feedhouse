@@ -454,7 +454,7 @@ final class PodcastDetailUITests: PodKnotUITestCase, @unchecked Sendable {
         XCTAssertGreaterThan(titleFrame.width, app.frame.width * 0.75)
         XCTAssertTrue(app.frame.contains(titleFrame))
 
-        let episodes = app.staticTexts["Episodes"]
+        let episodes = app.staticTexts["Latest episodes"]
         XCTAssertTrue(episodes.waitForExistence(timeout: 5))
         XCTAssertLessThan(titleFrame.maxY, episodes.frame.minY)
     }
