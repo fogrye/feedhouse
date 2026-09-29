@@ -65,7 +65,8 @@ struct EpisodeRowPresentation {
            ) {
             return resolution
         }
-        let position = player.clock.identity?.episodeID == episode.id
+        // Only the current row may read the clock: every row that reads it re-renders on each tick.
+        let position = isCurrent && player.clock.identity?.episodeID == episode.id
             ? player.clock.position
             : episode.progress
         if episode.isPlayed
@@ -178,6 +179,25 @@ struct EpisodeRowPresentation {
         if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
            calendar.isDate(date, inSameDayAs: yesterday) { return "Yesterday" }
         return date.formatted(.dateTime.month(.abbreviated).day().year())
+    }
+}
+/// Resolves an episode's row presentation in its own body. The current episode's presentation follows
+/// the playback clock, so resolving it here keeps ticks from rebuilding the enclosing row, its context
+/// menu and its NavigationLink destination.
+struct EpisodeRowPresentationReader<Content: View>: View {
+    @Environment(PlayerProxy.self) private var player
+    @Environment(DownloadService.self) private var downloads
+    let episode: StoredEpisode
+    let isQueued: Bool
+    @ViewBuilder let content: (EpisodeRowPresentation) -> Content
+
+    var body: some View {
+        content(EpisodeRowPresentation(
+            episode: episode,
+            player: player,
+            downloads: downloads,
+            isQueued: isQueued
+        ))
     }
 }
 enum EpisodeRowLayout: Equatable, Sendable {

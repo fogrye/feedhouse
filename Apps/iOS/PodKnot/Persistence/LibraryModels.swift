@@ -203,6 +203,24 @@ extension LibrarySnapshot {
         )
     }
 
+    func replacingPlaybackSession(
+        position: TimeInterval,
+        queue: [EpisodeID],
+        rate: Double,
+        sleepDeadline: Date?,
+        sleepEndEpisode: EpisodeID?,
+        didReachEnd: Bool,
+        pausedAt: Date?
+    ) -> LibrarySnapshot {
+        LibrarySnapshot(
+            podcasts: podcasts, episodes: episodes, current: current, position: position,
+            queue: queue, downloads: downloads, rate: rate,
+            sleepDeadline: sleepDeadline, sleepEndEpisode: sleepEndEpisode,
+            sessionRevision: sessionRevision, didReachEnd: didReachEnd,
+            pausedAt: pausedAt
+        )
+    }
+
     static func downloadMetadata(from episodes: [StoredEpisode]) -> [EpisodeID: DownloadMetadata] {
         Dictionary(uniqueKeysWithValues: episodes.compactMap { episode in
             episode.download.map { (episode.id, $0) }

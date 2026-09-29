@@ -831,7 +831,22 @@ actor LibraryDatabase {
                 releasingPlaybackBoundaryFor: checkpoint.token.episodeID
             )
         }
-        try saveAndPublish(publishLibraryList: valid)
+        // Periodic checkpoints run every minute while playing. Patching the one episode and the session
+        // keeps every other episode's (bridged) strings identical, so publishing skips a full rebuild and
+        // the store's equality check doesn't compare every title and description in the library.
+        let updatedSnapshot = checkpoint.reason == .periodic && valid
+            ? record.flatMap { snapshot.replacingEpisode(Self.storedEpisodes(from: [$0])[0]) }?
+                .replacingPlaybackSession(
+                    position: playback.position,
+                    queue: queue,
+                    rate: playback.rate,
+                    sleepDeadline: playback.sleepDeadline,
+                    sleepEndEpisode: metadata.sleepEndEpisode,
+                    didReachEnd: playback.didReachEnd,
+                    pausedAt: playback.pausedAt
+                )
+            : nil
+        try saveAndPublish(updatedSnapshot: updatedSnapshot, publishLibraryList: valid)
     }
 
     func beginListeningPass(_ episodeID: EpisodeID, at date: Date) throws -> ListeningState {

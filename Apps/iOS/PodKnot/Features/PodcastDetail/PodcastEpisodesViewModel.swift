@@ -72,7 +72,10 @@ final class PodcastEpisodeRowsViewModel {
 
     func playLabel(for episode: StoredEpisode, player: PlayerProxy) -> String {
         if episode.isPlayed { return "Play Again" }
-        if episode.progress > 0 || (player.clock.identity?.episodeID == episode.id && player.clock.position > 0) {
+        // Check the non-ticking playback identity first so rows for other episodes never read the clock.
+        if episode.progress > 0
+            || (player.playback.identity?.episodeID == episode.id
+                && player.clock.identity?.episodeID == episode.id && player.clock.position > 0) {
             return "Resume"
         }
         return "Play"

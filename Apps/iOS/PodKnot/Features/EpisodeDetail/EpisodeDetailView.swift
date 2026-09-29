@@ -33,42 +33,8 @@ struct EpisodeDetailView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
                         episodeHeader(episode)
-                        let time = viewModel.primaryTime(for: episode, player: player)
-                        let playing = viewModel.isPlaying(episode, player: player)
-
-                        Button {
-                            viewModel.primaryAction(for: episode, player: player)
-                        } label: {
-                            HStack(spacing: 12) {
-                                Text(time)
-                                    .font(.title3.weight(.medium))
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.8)
-                                Spacer(minLength: 8)
-                                Text(viewModel.primaryButtonTitle(for: episode, player: player))
-                                    .font(.body.weight(.semibold))
-                                    .foregroundStyle(playing ? Color.primary : .white)
-                                    .frame(minWidth: 108)
-                                    .frame(height: 48)
-                                    .padding(.horizontal, 12)
-                                    .background(
-                                        playing ? Color(uiColor: .systemGroupedBackground) : Color.accentColor,
-                                        in: Capsule()
-                                    )
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(16)
-                            .background(
-                                Color(uiColor: .secondarySystemGroupedBackground),
-                                in: RoundedRectangle(cornerRadius: 20, style: .continuous)
-                            )
-                            .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                        }
-                        .accessibilityLabel(viewModel.primaryLabel(for: episode, player: player))
-                        .accessibilityValue(time)
-                        .accessibilityIdentifier("episode.play")
-                        .buttonStyle(.plain)
-                        .padding(.top, 22)
+                        EpisodePrimaryButton(episode: episode, viewModel: viewModel)
+                            .padding(.top, 22)
 
                         if let notes = episode.description, !notes.isEmpty {
                             EpisodeAboutSection(notes: notes, initiallyShowsNotes: initiallyShowsNotes)
@@ -79,8 +45,12 @@ struct EpisodeDetailView: View {
                             EpisodeChaptersUnavailable()
                                 .padding(.top, 20)
                         } else {
-                            chapterSection(for: episode)
-                                .padding(.top, 10)
+                            EpisodeChapterSection(
+                                episode: episode,
+                                viewModel: viewModel,
+                                timestampWidth: chapterTimestampWidth
+                            )
+                            .padding(.top, 10)
                         }
                     }
                     .padding(.horizontal, 20)
@@ -187,42 +157,6 @@ private extension EpisodeDetailView {
 
 
     @ViewBuilder
-    func chapterSection(for episode: StoredEpisode) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            EpisodeSectionLabel(title: "CHAPTERS")
-
-            VStack(spacing: 0) {
-                ForEach(Array(episode.chapters.enumerated()), id: \.offset) { index, chapter in
-                    let active = viewModel.activeChapterIndex(for: episode, player: player) == index
-                    Button {
-                        viewModel.play(episode, from: chapter, player: player)
-                    } label: {
-                        ChapterRowContent(
-                            chapter: chapter,
-                            active: active,
-                            layout: .episodeDetail(timestampWidth: chapterTimestampWidth)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("episode.chapter.\(index)")
-                    .accessibilityValue(active ? "Playing" : "")
-
-                    if index < episode.chapters.endIndex - 1 {
-                        Divider()
-                            .padding(.horizontal, 16)
-                    }
-                }
-            }
-            .background(
-                Color(uiColor: .secondarySystemGroupedBackground),
-                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-            )
-            .padding(.horizontal, -4)
-        }
-    }
-
-
-    @ViewBuilder
     func episodeActions(for episode: StoredEpisode) -> some View {
         let isQueued = player.queue.contains { $0.episodeID == episode.id }
 
@@ -287,6 +221,94 @@ private extension EpisodeDetailView {
         }
     }
 
+}
+
+/// Reads the playback clock on its own so clock ticks re-render only the button, not the whole page.
+private struct EpisodePrimaryButton: View {
+    @Environment(PlayerProxy.self) private var player
+    let episode: StoredEpisode
+    let viewModel: EpisodeDetailViewModel
+
+    var body: some View {
+        let time = viewModel.primaryTime(for: episode, player: player)
+        let playing = viewModel.isPlaying(episode, player: player)
+
+        Button {
+            viewModel.primaryAction(for: episode, player: player)
+        } label: {
+            HStack(spacing: 12) {
+                Text(time)
+                    .font(.title3.weight(.medium))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Spacer(minLength: 8)
+                Text(viewModel.primaryButtonTitle(for: episode, player: player))
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(playing ? Color.primary : .white)
+                    .frame(minWidth: 108)
+                    .frame(height: 48)
+                    .padding(.horizontal, 12)
+                    .background(
+                        playing ? Color(uiColor: .systemGroupedBackground) : Color.accentColor,
+                        in: Capsule()
+                    )
+            }
+            .frame(maxWidth: .infinity)
+            .padding(16)
+            .background(
+                Color(uiColor: .secondarySystemGroupedBackground),
+                in: RoundedRectangle(cornerRadius: 20, style: .continuous)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
+        .accessibilityLabel(viewModel.primaryLabel(for: episode, player: player))
+        .accessibilityValue(time)
+        .accessibilityIdentifier("episode.play")
+        .buttonStyle(.plain)
+    }
+}
+
+/// Resolves the active chapter once per clock tick instead of once per row.
+private struct EpisodeChapterSection: View {
+    @Environment(PlayerProxy.self) private var player
+    let episode: StoredEpisode
+    let viewModel: EpisodeDetailViewModel
+    let timestampWidth: CGFloat
+
+    var body: some View {
+        let activeIndex = viewModel.activeChapterIndex(for: episode, player: player)
+        VStack(alignment: .leading, spacing: 8) {
+            EpisodeSectionLabel(title: "CHAPTERS")
+
+            VStack(spacing: 0) {
+                ForEach(Array(episode.chapters.enumerated()), id: \.offset) { index, chapter in
+                    let active = activeIndex == index
+                    Button {
+                        viewModel.play(episode, from: chapter, player: player)
+                    } label: {
+                        ChapterRowContent(
+                            chapter: chapter,
+                            active: active,
+                            layout: .episodeDetail(timestampWidth: timestampWidth)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("episode.chapter.\(index)")
+                    .accessibilityValue(active ? "Playing" : "")
+
+                    if index < episode.chapters.endIndex - 1 {
+                        Divider()
+                            .padding(.horizontal, 16)
+                    }
+                }
+            }
+            .background(
+                Color(uiColor: .secondarySystemGroupedBackground),
+                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+            )
+            .padding(.horizontal, -4)
+        }
+    }
 }
 
 struct EpisodeDetailHeader<Artwork: View, PodcastName: View, Publisher: View>: View {

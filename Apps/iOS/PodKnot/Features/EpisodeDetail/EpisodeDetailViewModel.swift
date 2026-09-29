@@ -18,7 +18,8 @@ final class EpisodeDetailViewModel {
         isCurrent(episode, player: player) && (player.playback.state == .playing || player.playback.state == .buffering)
     }
     func hasProgress(_ episode: StoredEpisode, player: PlayerProxy) -> Bool {
-        episode.progress > 0 || (player.clock.identity?.episodeID == episode.id && player.clock.position > 0)
+        episode.progress > 0 || (isCurrent(episode, player: player) && player.clock.identity?.episodeID == episode.id
+            && player.clock.position > 0)
     }
     func primaryButtonTitle(for episode: StoredEpisode, player: PlayerProxy) -> String {
         if isPlaying(episode, player: player) { return "Pause" }
@@ -32,7 +33,8 @@ final class EpisodeDetailViewModel {
         if !isPlaying(episode, player: player) && (episode.isPlayed || !hasProgress(episode, player: player)) {
             return "\(Int(ceil(duration / 60))) min"
         }
-        let position = player.clock.identity?.episodeID == episode.id ? player.clock.position : episode.progress
+        let position = isCurrent(episode, player: player) && player.clock.identity?.episodeID == episode.id
+            ? player.clock.position : episode.progress
         let remaining = max(0, duration - (position.isFinite ? position : 0))
         return "\(Int(ceil(remaining / 60))) min left"
     }

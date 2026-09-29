@@ -49,6 +49,29 @@ final class LibraryStoreIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testPeriodicCheckpointPublishesTheSameSnapshotAsAFullReload() async throws {
+        let store = try await LibraryStore.open(storeURL: storeURL)
+        let outcome = try await store.follow(podcast)
+        let feedID = try XCTUnwrap(followID(outcome))
+        let episodeID = EpisodeID(feedID: feedID, guid: "one")
+        let nextID = EpisodeID(feedID: feedID, guid: "two")
+        let selected = try await store.selectPlaybackEpisode(episodeID)
+        let selection = try XCTUnwrap(selected)
+        let metadata = PlaybackSessionMetadata(queue: [nextID], rate: 1.25,
+                                               sleepDeadline: Date(timeIntervalSinceReferenceDate: 1_000),
+                                               sleepEndEpisode: nil)
+        try await store.enqueuePlaybackCheckpoint(PlaybackCheckpoint(
+            token: selection.token, position: 33, mediaDuration: 80,
+            occurredAt: Date(), reason: .periodic
+        ), metadata: metadata).value
+
+        XCTAssertEqual(store.episode(id: episodeID)?.progress, 33)
+        let reopened = try await LibraryStore.open(storeURL: storeURL)
+        XCTAssertEqual(store.snapshot, reopened.snapshot)
+        XCTAssertEqual(store.libraryList, reopened.libraryList)
+    }
+
+    @MainActor
     func testMetadataAfterExplicitPlayedAndStaleCheckpointCannotRewind() async throws {
         let store = try await LibraryStore.open(storeURL: storeURL)
         let outcome = try await store.follow(podcast)

@@ -9,7 +9,6 @@ struct HomeView: View {
         self.onPlaybackDockScroll = onPlaybackDockScroll
     }
 
-    @Environment(DownloadService.self) private var downloads
     @Environment(LibraryStore.self) private var libraryStore
     @Environment(PlayerProxy.self) private var player
     @Environment(EpisodeActions.self) private var episodeActions
@@ -152,45 +151,44 @@ struct HomeView: View {
     }
 
     private func episodeLink(_ episode: StoredEpisode, identifier: String) -> some View {
-        let presentation = EpisodeRowPresentation(
-            episode: episode,
-            player: player,
-            downloads: downloads,
-            isQueued: player.queue.contains { $0.episodeID == episode.id }
-        )
+        let isQueued = player.queue.contains { $0.episodeID == episode.id }
 
         return HStack(spacing: 0) {
             NavigationLink {
                 EpisodeDetailView(episodeID: episode.id, onPlaybackDockScroll: onPlaybackDockScroll)
             } label: {
-                EpisodeRow(
-                    title: episode.title,
-                    subtitle: presentation.subtitle,
-                    artworkURL: episode.artworkURL ?? libraryStore.podcast(feedID: episode.id.feedID)?.artworkURL,
-                    state: presentation.state,
-                    showsAction: false
-                )
-                .frame(maxWidth: .infinity, alignment: .leading)
+                EpisodeRowPresentationReader(episode: episode, isQueued: isQueued) { presentation in
+                    EpisodeRow(
+                        title: episode.title,
+                        subtitle: presentation.subtitle,
+                        artworkURL: episode.artworkURL ?? libraryStore.podcast(feedID: episode.id.feedID)?.artworkURL,
+                        state: presentation.state,
+                        showsAction: false
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("\(identifier).\(episode.id.feedID.rawValue):\(episode.id.guid)")
 
-            Button {
-                viewModel.play(episode.id, player: player)
-            } label: {
-                VStack(spacing: 3) {
-                    Image(systemName: presentation.state.actionSymbol)
-                        .font(.system(size: 21, weight: .medium))
-                    if let caption = presentation.state.actionCaption {
-                        Text(caption).font(.system(size: 10))
+            EpisodeRowPresentationReader(episode: episode, isQueued: isQueued) { presentation in
+                Button {
+                    viewModel.play(episode.id, player: player)
+                } label: {
+                    VStack(spacing: 3) {
+                        Image(systemName: presentation.state.actionSymbol)
+                            .font(.system(size: 21, weight: .medium))
+                        if let caption = presentation.state.actionCaption {
+                            Text(caption).font(.system(size: 10))
+                        }
                     }
+                    .foregroundStyle(presentation.state.actionColor)
+                    .frame(width: 52, height: 52)
                 }
-                .foregroundStyle(presentation.state.actionColor)
-                .frame(width: 52, height: 52)
+                .accessibilityLabel(
+                    "\(presentation.state == .queued ? "Play Now" : presentation.state.actionLabel) \(episode.title)"
+                )
             }
-            .accessibilityLabel(
-                "\(presentation.state == .queued ? "Play Now" : presentation.state.actionLabel) \(episode.title)"
-            )
         }
         .contextMenu {
             Button("Mark as Played", systemImage: "checkmark.circle") {

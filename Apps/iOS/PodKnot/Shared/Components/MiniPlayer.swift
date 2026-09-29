@@ -94,24 +94,7 @@ struct MiniPlayer: View {
                 PlayerMorphEndpointProbe(endpoint: .miniSurface, placement: placement)
             }
             .overlay(alignment: placement == .inline ? .top : .bottom) {
-                if let duration = player.playback.duration,
-                   ProgressRules.canSeek(duration: duration) {
-                    let fraction = CGFloat(min(1, max(0, player.clock.position / duration)))
-                    GeometryReader { geometry in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(Color(uiColor: .systemGray4))
-                            Capsule().fill(primary)
-                                .frame(width: geometry.size.width * fraction)
-                            if player.playback.state == .buffering {
-                                WaitingProgressShimmer(fraction: fraction, color: primary)
-                            }
-                        }
-                    }
-                    .frame(height: 3)
-                    .padding(.top, placement == .inline ? 34 : 0)
-                    .padding(.leading, placement == .inline ? 44 : 50)
-                    .padding(.trailing, placement == .inline ? 68 : 54)
-                }
+                MiniPlayerProgressBar(player: player, primary: primary, placement: placement)
             }
             // Keep the native accessory in layout while UIKit owns its frozen
             // proxy; this prevents the tab bar from relaying out mid-morph.
@@ -172,6 +155,34 @@ struct MiniPlayer: View {
             player.retryPlayback()
         default:
             player.togglePlayPause()
+        }
+    }
+}
+
+/// Reads the playback clock on its own so each tick redraws only the bar, not the mini player chrome.
+private struct MiniPlayerProgressBar: View {
+    let player: PlayerProxy
+    let primary: Color
+    let placement: MiniPlayerChromePlacement
+
+    var body: some View {
+        if let duration = player.playback.duration,
+           ProgressRules.canSeek(duration: duration) {
+            let fraction = CGFloat(min(1, max(0, player.clock.position / duration)))
+            GeometryReader { geometry in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color(uiColor: .systemGray4))
+                    Capsule().fill(primary)
+                        .frame(width: geometry.size.width * fraction)
+                    if player.playback.state == .buffering {
+                        WaitingProgressShimmer(fraction: fraction, color: primary)
+                    }
+                }
+            }
+            .frame(height: 3)
+            .padding(.top, placement == .inline ? 34 : 0)
+            .padding(.leading, placement == .inline ? 44 : 50)
+            .padding(.trailing, placement == .inline ? 68 : 54)
         }
     }
 }
