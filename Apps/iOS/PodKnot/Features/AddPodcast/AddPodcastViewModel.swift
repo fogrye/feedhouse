@@ -23,10 +23,15 @@ final class AddPodcastViewModel {
     private var requestTask: Task<Void, Never>?
     private var selectedFeedURL: URL?
     private var selectedRSSResult = false
+    private var selectedCategories: [PodcastCategory]?
 
     init(directoryClient: PodcastDirectoryClient, rssClient: RSSClient) {
         self.directoryClient = directoryClient
         self.rssClient = rssClient
+    }
+
+    var showsSearchResult: Bool {
+        directoryOutcome != nil || rssPodcast != nil
     }
 
     var canRetryFeed: Bool {
@@ -54,6 +59,17 @@ final class AddPodcastViewModel {
         } else {
             destination = .preview(rssPodcast, [])
         }
+    }
+
+    /// Clearing the search field returns the screen to Discover.
+    func queryChanged() {
+        guard query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              showsSearchResult || feedFailure != nil || loading
+        else { return }
+        cancelSearch()
+        directoryOutcome = nil
+        rssPodcast = nil
+        feedFailure = nil
     }
 
     func changeSearch() {
@@ -110,7 +126,12 @@ final class AddPodcastViewModel {
         }
     }
 
-    func previewFeed(at url: URL, showRSSResult: Bool = false, in libraryStore: LibraryStore) {
+    func previewFeed(
+        at url: URL,
+        showRSSResult: Bool = false,
+        categories: [PodcastCategory]? = nil,
+        in libraryStore: LibraryStore
+    ) {
         requestTask?.cancel()
         let id = UUID()
         requestID = id
@@ -125,10 +146,13 @@ final class AddPodcastViewModel {
         loading = true
         loadingFeed = true
         selectedFeedURL = url
+        selectedCategories = categories
         let client = rssClient
 
         let directoryCategories: [PodcastCategory]
-        if !showRSSResult, case .success(let results) = directoryOutcome {
+        if let categories {
+            directoryCategories = categories
+        } else if !showRSSResult, case .success(let results) = directoryOutcome {
             directoryCategories = results.first { $0.feedURL == url }?.categories ?? []
         } else {
             directoryCategories = []
@@ -164,7 +188,12 @@ final class AddPodcastViewModel {
 
     func retryFeed(in libraryStore: LibraryStore) {
         if let selectedFeedURL {
-            previewFeed(at: selectedFeedURL, showRSSResult: selectedRSSResult, in: libraryStore)
+            previewFeed(
+                at: selectedFeedURL,
+                showRSSResult: selectedRSSResult,
+                categories: selectedCategories,
+                in: libraryStore
+            )
         }
     }
 
@@ -175,6 +204,14 @@ final class AddPodcastViewModel {
             .first
             .map(String.init) ?? "podcast"
         return "directory.result.\(firstWord)"
+    }
+
+    func discoverIdentifier(for section: DiscoverSection) -> String {
+        switch section.kind {
+        case .genre(let id): "discover.genre.\(id)"
+        case .language(let code): "discover.language.\(code)"
+        case .region(let code): "discover.region.\(code)"
+        }
     }
 
     func directoryFailureDescription(for failure: LoadingFailure) -> String {

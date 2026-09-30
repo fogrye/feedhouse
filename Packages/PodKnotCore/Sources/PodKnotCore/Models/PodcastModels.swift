@@ -164,6 +164,21 @@ public struct DirectoryPodcast: Codable, Hashable, Sendable {
     }
 }
 
+/// A ranked entry from Apple's top-podcasts chart; the feed comes from a separate lookup by `appleID`.
+public struct ChartPodcast: Hashable, Sendable {
+    public let appleID: Int
+    public let title: String
+    public let author: String?
+    public let summary: String?
+
+    public init(appleID: Int, title: String, author: String? = nil, summary: String? = nil) {
+        self.appleID = appleID
+        self.title = title
+        self.author = author
+        self.summary = summary
+    }
+}
+
 public enum LoadingFailure: Error, Sendable, Equatable {
     case invalidInput
     case transport(URLError.Code)

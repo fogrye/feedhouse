@@ -14,7 +14,7 @@ struct AddPodcastCard<Content: View>: View {
             .padding(16)
             .background(
                 Color(uiColor: .secondarySystemGroupedBackground),
-                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                in: RoundedRectangle(cornerRadius: 26, style: .continuous)
             )
     }
 }

@@ -23,6 +23,7 @@ final class PreviewContext {
     let episodeActions: EpisodeActions
     let discoveryClients: DiscoveryClients
     let studioDirectory: StudioDirectory
+    let discoverDirectory: DiscoverDirectory
     let morph: PlayerMorphCoordinator
     let podcast: StoredPodcast
     let episode: StoredEpisode
@@ -89,6 +90,7 @@ final class PreviewContext {
         episodeActions = EpisodeActions(library: library, player: player)
         discoveryClients = clients
         studioDirectory = StudioDirectory(client: clients.directory)
+        discoverDirectory = DiscoverDirectory(client: clients.directory)
         morph = PlayerMorphCoordinator()
         podcast = samples.podcast
         episode = samples.episode
@@ -133,6 +135,7 @@ struct PreviewHost<Content: View>: View {
                     .environment(context.episodeActions)
                     .environment(context.discoveryClients)
                     .environment(context.studioDirectory)
+                    .environment(context.discoverDirectory)
                     .environment(context.morph)
                     .defaultAppStorage(context.defaults)
                     .tint(AppTheme.petrol.primary)

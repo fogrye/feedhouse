@@ -52,4 +52,21 @@ final class AddPodcastViewModelTests: XCTestCase {
         XCTAssertNil(model.directoryOutcome)
         XCTAssertFalse(model.canRetryFeed)
     }
+
+    @MainActor
+    func testClearingQueryReturnsToDiscover() async throws {
+        let library = try await LibraryStore.open(inMemory: true)
+        let model = AddPodcastViewModel(directoryClient: PodcastDirectoryClient(), rssClient: RSSClient())
+        model.query = "https://"
+        model.search(in: library)
+        XCTAssertEqual(model.feedFailure, .invalidInput)
+
+        model.query = "   "
+        model.queryChanged()
+
+        XCTAssertNil(model.feedFailure)
+        XCTAssertNil(model.directoryOutcome)
+        XCTAssertFalse(model.showsSearchResult)
+        XCTAssertFalse(model.loading)
+    }
 }

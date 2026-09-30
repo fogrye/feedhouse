@@ -729,6 +729,10 @@ private final class FixtureURLProtocol: URLProtocol {
         else {
             return nil
         }
+        // Discover's chart and lookup requests have no fixtures; they fail so the screen keeps its idle state.
+        if url.host == "itunes.apple.com", url.path != "/search" {
+            return FixtureResponse(status: 404, contentType: "text/plain", body: "")
+        }
         switch (url.host, scenario) {
         case ("itunes.apple.com", .directorySearch), ("itunes.apple.com", .alreadyFollowing):
             return FixtureResponse(

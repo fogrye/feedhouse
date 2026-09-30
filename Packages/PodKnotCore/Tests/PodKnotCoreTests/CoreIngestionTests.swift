@@ -402,6 +402,78 @@ final class CoreIngestionTests: XCTestCase {
         await StubURLProtocol.remove(token: route.token)
     }
 
+    func testChartRequestsGenreStorefrontAndAcceptsSingleEntry() async throws {
+        let route = try await makeSession { _ in
+            .response(200, """
+            {"feed":{"entry":{"im:name":{"label":"Field Atlas"},"im:artist":{"label":"Aster"},
+            "summary":{"label":"Maps."},"id":{"label":"https://podcasts.apple.com/id42","attributes":{"im:id":"42"}}}}}
+            """)
+        }
+
+        let outcome = try await PodcastDirectoryClient(session: route.session)
+            .topPodcasts(country: "UA", genreID: 1318, limit: 500)
+        let requests = await StubURLProtocol.requests(for: route.token)
+        let request = try XCTUnwrap(requests.last)
+        XCTAssertEqual(request.url?.absoluteString, "https://itunes.apple.com/ua/rss/toppodcasts/limit=100/genre=1318/json")
+        XCTAssertEqual(try outcome.get(), [ChartPodcast(appleID: 42, title: "Field Atlas", author: "Aster", summary: "Maps.")])
+        await StubURLProtocol.remove(token: route.token)
+    }
+
+    func testChartKeepsRankOrderAndHandlesEmptyAndInvalidStorefronts() async throws {
+        let route = try await makeSession { request in
+            request.url!.path.hasPrefix("/us/")
+                ? .response(200, """
+                {"feed":{"entry":[
+                {"im:name":{"label":"Second"},"id":{"attributes":{"im:id":"2"}}},
+                {"im:name":{"label":" "},"id":{"attributes":{"im:id":"3"}}},
+                {"im:name":{"label":"First"},"id":{"attributes":{"im:id":"1"}}}]}}
+                """)
+                : .response(200, #"{"feed":{"author":{"name":{"label":"iTunes Store"}}}}"#)
+        }
+        let client = PodcastDirectoryClient(session: route.session)
+
+        let ranked = try await client.topPodcasts(country: "us")
+        let empty = try await client.topPodcasts(country: "is", genreID: 1511)
+        let invalid = try await client.topPodcasts(country: "usa")
+
+        XCTAssertEqual(try ranked.get().map(\.appleID), [2, 1])
+        XCTAssertEqual(try empty.get(), [])
+        XCTAssertEqual(invalid, .failure(.invalidInput))
+        await StubURLProtocol.remove(token: route.token)
+    }
+
+    func testLookupMapsCollectionIDsAndDropsEntriesWithoutFeeds() async throws {
+        let route = try await makeSession { _ in
+            .response(200, """
+            {"results":[{"collectionId":7,"collectionName":"Field Atlas","feedUrl":"https://example.com/feed.xml","genres":["History"]},
+            {"collectionId":8,"collectionName":"No Feed"},
+            {"collectionName":"No ID","feedUrl":"https://example.com/other.xml"}]}
+            """)
+        }
+
+        let outcome = try await PodcastDirectoryClient(session: route.session).lookup(ids: [7, 8, 7], country: "ua")
+        let requests = await StubURLProtocol.requests(for: route.token)
+        let request = try XCTUnwrap(requests.last)
+        let components = try XCTUnwrap(URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false))
+        XCTAssertEqual(components.queryItems?.first(where: { $0.name == "id" })?.value, "7,8")
+        XCTAssertEqual(components.queryItems?.first(where: { $0.name == "country" })?.value, "UA")
+        XCTAssertEqual(try outcome.get(), [7: DirectoryPodcast(
+            title: "Field Atlas",
+            feedURL: URL(string: "https://example.com/feed.xml")!,
+            categories: [PodcastCategory(name: "History")]
+        )])
+        await StubURLProtocol.remove(token: route.token)
+    }
+
+    func testApplePodcastGenreResolvesFeedAndDirectoryCategories() {
+        XCTAssertEqual(ApplePodcastGenre(category: PodcastCategory(name: "Technology"))?.id, 1318)
+        XCTAssertEqual(ApplePodcastGenre(category: PodcastCategory(name: "Daily News"))?.id, 1489)
+        XCTAssertEqual(ApplePodcastGenre(category: PodcastCategory(name: "Physics", parent: "Science"))?.id, 1533)
+        XCTAssertEqual(ApplePodcastGenre(category: PodcastCategory(name: "Hobbies", parent: "Leisure"))?.name, "Leisure")
+        XCTAssertEqual(ApplePodcastGenre(category: PodcastCategory(name: "games & hobbies"))?.id, 1502)
+        XCTAssertNil(ApplePodcastGenre(category: PodcastCategory(name: "Podcasts")))
+    }
+
     func testDirectoryOutcomesRemainDistinct() async throws {
         let route = try await makeSession { request in
             switch URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!.queryItems!.first(where: { $0.name == "term" })!.value! {

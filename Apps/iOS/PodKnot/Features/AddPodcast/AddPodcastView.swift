@@ -4,6 +4,7 @@ import SwiftUI
 struct AddPodcastView: View {
 
     @Environment(LibraryStore.self) private var libraryStore
+    @Environment(DiscoverDirectory.self) private var discoverDirectory
 
     private let onPlaybackDockScroll: @MainActor @Sendable (PlaybackDockScrollDirection) -> Void
 
@@ -43,7 +44,7 @@ struct AddPodcastView: View {
                 Text("Search by name. RSS links work too.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                if viewModel.loading {
+                if viewModel.loading, viewModel.showsSearchResult {
                     loadingStatusCard
                 } else if let directoryOutcome = viewModel.directoryOutcome {
                     directoryContent(for: directoryOutcome)
@@ -63,17 +64,23 @@ struct AddPodcastView: View {
                     .buttonStyle(.plain)
                     .padding(.horizontal, -20)
                     .accessibilityIdentifier("rss.result")
-                } else if let feedFailure = viewModel.feedFailure {
-                    feedFailureCard(feedFailure)
                 } else {
-                    VStack(alignment: .leading, spacing: 20) {
-                        Text("What do you want to listen to?")
-                            .font(.largeTitle.weight(.bold))
-                            .accessibilityAddTraits(.isHeader)
-                        Text("Find a favorite show, or bring a podcast with its RSS feed link.")
-                            .foregroundStyle(.secondary)
+                    // Discover stays below pending and failed requests so it is never lost.
+                    if viewModel.loading {
+                        loadingStatusCard
+                    } else if let feedFailure = viewModel.feedFailure {
+                        feedFailureCard(feedFailure)
+                    } else {
+                        VStack(alignment: .leading, spacing: 20) {
+                            Text("What do you want to listen to?")
+                                .font(.largeTitle.weight(.bold))
+                                .accessibilityAddTraits(.isHeader)
+                            Text("Find a favorite show, or bring a podcast with its RSS feed link.")
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.top, discoverDirectory.sections.isEmpty ? 64 : 24)
                     }
-                    .padding(.top, 64)
+                    discoverContent
                 }
             }
             .padding(.horizontal, 20)
@@ -88,6 +95,70 @@ struct AddPodcastView: View {
         .textInputAutocapitalization(.never)
         .submitLabel(.search)
         .onSubmit(of: .search) { viewModel.search(in: libraryStore) }
+        .onChange(of: viewModel.query) { viewModel.queryChanged() }
+        .task(id: libraryStore.snapshot.podcasts) {
+            await discoverDirectory.load(library: libraryStore.snapshot.podcasts)
+        }
+    }
+
+    @ViewBuilder
+    private var discoverContent: some View {
+        if discoverDirectory.sections.isEmpty, discoverDirectory.state == .loading {
+            HStack(spacing: 12) {
+                ProgressView()
+                Text("Finding popular shows")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.top, 8)
+            .accessibilityElement(children: .combine)
+        }
+        ForEach(discoverDirectory.sections) { section in
+            VStack(alignment: .leading, spacing: 12) {
+                Text(section.title)
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                ScrollView(.horizontal) {
+                    LazyHStack(alignment: .top, spacing: 12) {
+                        ForEach(section.podcasts, id: \.feedURL) { podcast in
+                            discoverCard(podcast)
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                }
+                .scrollIndicators(.hidden)
+                .padding(.horizontal, -20)
+                .accessibilityIdentifier(viewModel.discoverIdentifier(for: section))
+            }
+            .padding(.top, 8)
+        }
+    }
+
+    private func discoverCard(_ podcast: DirectoryPodcast) -> some View {
+        Button {
+            viewModel.previewFeed(at: podcast.feedURL, categories: podcast.categories, in: libraryStore)
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                ArtworkView(url: podcast.artworkURL, size: 132, accessibilityLabel: "Artwork for \(podcast.title)")
+                Text(podcast.title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2, reservesSpace: true)
+                if let author = podcast.author {
+                    Text(author)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .frame(width: 132, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel([podcast.title, podcast.author].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityHint("Previews this podcast before following.")
+        .accessibilityAddTraits(.isButton)
     }
 
     private var loadingStatusCard: some View {

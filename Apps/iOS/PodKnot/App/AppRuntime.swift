@@ -17,6 +17,7 @@ final class AppRuntime {
     let episodeActions: EpisodeActions
     let discoveryClients: DiscoveryClients
     let studioDirectory: StudioDirectory
+    let discoverDirectory: DiscoverDirectory
     private let usesConnectedGPodderFixture: Bool
 
     private init(
@@ -49,6 +50,7 @@ final class AppRuntime {
         self.discoveryClients = discoveryClients
         self.episodeActions = EpisodeActions(library: libraryStore, player: playerProxy)
         self.studioDirectory = StudioDirectory(client: discoveryClients.directory)
+        self.discoverDirectory = DiscoverDirectory(client: discoveryClients.directory)
         self.usesConnectedGPodderFixture = usesConnectedGPodderFixture
     }
 

@@ -71,6 +71,7 @@ struct PodKnotApp: App {
         .environment(runtime.feedRefreshService)
         .environment(runtime.notificationService)
         .environment(runtime.studioDirectory)
+        .environment(runtime.discoverDirectory)
         .environment(runtime.episodeActions)
         .environment(runtime.discoveryClients)
         .task {
