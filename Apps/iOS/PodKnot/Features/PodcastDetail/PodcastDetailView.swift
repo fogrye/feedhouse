@@ -47,6 +47,7 @@ struct PodcastDetailView: View {
 
     @State private var titleMinY = CGFloat.infinity
     @State private var toolbarBottomY: CGFloat = 0
+    @State private var showsFollowingMenu = false
     private var podcast: StoredPodcast? {
         guard let feedID else { return nil }
         return libraryStore.podcast(feedID: feedID)
@@ -132,6 +133,10 @@ struct PodcastDetailView: View {
                     proxy.scrollTo("podcast.detail.latestEpisodes", anchor: .top)
                 }
                 }
+                .overlayPreferenceValue(FollowingPillAnchorKey.self) { pill in
+                    followingMenuOverlay(podcast, pill: pill)
+                }
+                .animation(.snappy(duration: 0.2), value: showsFollowingMenu)
                 .background(Color(uiColor: .systemGroupedBackground))
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -155,25 +160,6 @@ struct PodcastDetailView: View {
 
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu {
-                            Button("About this podcast", systemImage: "info.circle") {
-                                viewModel.showsAbout = true
-                            }
-                            .accessibilityIdentifier("podcast.detail.about")
-                            if let feedID {
-                                let notifies = NotificationPreferences.decode(notificationPodcastsData)?.contains(podcast.podcastGUID) ?? false
-                                Button(
-                                    "New Episode Notifications",
-                                    systemImage: notifies ? "bell.fill" : "bell.slash"
-                                ) {
-                                    viewModel.toggleNotifications(for: feedID, enabled: !notifies,
-                                                                  notifications: notifications, refresh: feedRefresh)
-                                }
-                                .disabled(viewModel.isChangingNotifications)
-                                .accessibilityValue(notifies ? "On" : "Off")
-                                .accessibilityIdentifier("podcast.notifications.toggle")
-                                PodcastAutoDownloadMenuItem(podcastGUID: podcast.podcastGUID)
-                            }
-                            Divider()
                             PodcastActionMenu(
                                 episodes: podcastEpisodes,
                                 current: player.playback.identity?.episodeID ?? libraryStore.snapshot.current,
@@ -181,14 +167,13 @@ struct PodcastDetailView: View {
                                 isUnfollowing: viewModel.isUnfollowing,
                                 identifierPrefix: "podcast",
                                 studioName: viewModel.studioName(for: podcast, directory: studioDirectory, library: libraryStore),
-                                openStudio: { viewModel.showsStudio = true },
-                                unfollow: {
-                                    if let feedID {
-                                        viewModel.unfollow(feedID, library: libraryStore,
-                                                           notifications: notifications, onSuccess: { dismiss() })
-                                    }
-                                }
+                                openStudio: { viewModel.showsStudio = true }
                             )
+                            Divider()
+                            Button("About this podcast", systemImage: "info.circle") {
+                                viewModel.showsAbout = true
+                            }
+                            .accessibilityIdentifier("podcast.detail.about")
                         } label: {
                             Image(systemName: "ellipsis")
                         }
@@ -262,11 +247,19 @@ struct PodcastDetailView: View {
                     categories: podcast.categories.isEmpty ? previewCategories : podcast.categories,
                     websiteURL: podcast.websiteURL
                 ) {
-                    Button("Follow") {
+                    Button {
                         viewModel.follow(podcast, library: libraryStore, onFollow: onFollow)
+                    } label: {
+                        Text("Follow")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 16)
+                            .frame(height: 34)
+                            .background(.tint, in: Capsule(style: .continuous))
                     }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.plain)
                         .disabled(viewModel.isFollowing)
+                        .opacity(viewModel.isFollowing ? 0.5 : 1)
                         .accessibilityIdentifier("podcast.follow")
                         .accessibilityLabel("Follow \(podcast.title)")
                 } extra: {
@@ -338,27 +331,118 @@ struct PodcastDetailView: View {
                     titleMinY = minY
                 }
             },
-            status: {
-                Text("Following")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 10)
-                    .frame(height: 26)
-                    .background(
-                        Color(uiColor: .secondarySystemGroupedBackground),
-                        in: Capsule(style: .continuous)
-                    )
-                    .accessibilityIdentifier("podcast.detail.following")
-            },
+            status: { followingMenu(podcast) },
             extra: { EmptyView() }
         )
     }
 
 
+    private func followingMenu(_ podcast: StoredPodcast) -> some View {
+        Button {
+            showsFollowingMenu = true
+        } label: {
+            HStack(spacing: 6) {
+                Text("Following")
+                    .font(.body)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 12, weight: .semibold))
+            }
+            .foregroundStyle(.tint)
+            .padding(.horizontal, 12)
+            .frame(height: 34)
+            .background(.tint.opacity(0.12), in: Capsule(style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Following")
+        .accessibilityIdentifier("podcast.detail.following")
+        .anchorPreference(key: FollowingPillAnchorKey.self, value: .bounds) { $0 }
+    }
+
+    /// The Following menu, drawn under the pill like the design (no popover arrow) over a light dim that closes it.
+    @ViewBuilder
+    private func followingMenuOverlay(_ podcast: StoredPodcast, pill: Anchor<CGRect>?) -> some View {
+        if showsFollowingMenu, let pill {
+            let notifies = NotificationPreferences.decode(notificationPodcastsData)?.contains(podcast.podcastGUID) ?? false
+            GeometryReader { proxy in
+                let rect = proxy[pill]
+                ZStack(alignment: .topLeading) {
+                    Color.black.opacity(0.08)
+                        .ignoresSafeArea()
+                        .contentShape(Rectangle())
+                        .onTapGesture { showsFollowingMenu = false }
+                        .accessibilityHidden(true)
+                    VStack(spacing: 0) {
+                        Button {
+                            showsFollowingMenu = false
+                            viewModel.toggleNotifications(for: podcast.feedID, enabled: !notifies,
+                                                          notifications: notifications, refresh: feedRefresh)
+                        } label: {
+                            FollowingMenuRow(title: "New Episode Alerts", systemImage: notifies ? "checkmark" : nil)
+                        }
+                        .disabled(viewModel.isChangingNotifications)
+                        .accessibilityValue(notifies ? "On" : "Off")
+                        .accessibilityIdentifier("podcast.notifications.toggle")
+                        PodcastAutoDownloadToggle(podcastGUID: podcast.podcastGUID) { showsFollowingMenu = false }
+                        Divider()
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 4)
+                        Button(role: .destructive) {
+                            showsFollowingMenu = false
+                            viewModel.unfollow(podcast.feedID, library: libraryStore,
+                                               notifications: notifications, onSuccess: { dismiss() })
+                        } label: {
+                            FollowingMenuRow(title: "Unfollow", systemImage: "minus.circle")
+                                .foregroundStyle(.red)
+                        }
+                        .disabled(viewModel.isUnfollowing)
+                        .accessibilityIdentifier("podcast.unfollow")
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.vertical, 6)
+                    .frame(width: 250)
+                    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+                    .shadow(color: .black.opacity(0.14), radius: 16, y: 8)
+                    .offset(x: max(16, rect.maxX - 250), y: rect.maxY + 8)
+                    .transition(.scale(scale: 0.8, anchor: .topTrailing).combined(with: .opacity))
+                }
+            }
+        }
+    }
+
     private func episodeSummary(for episodes: [StoredEpisode]) -> String {
         "\(episodes.count) \(episodes.count == 1 ? "episode" : "episodes")"
     }
 
+}
+
+private struct FollowingPillAnchorKey: PreferenceKey {
+    static let defaultValue: Anchor<CGRect>? = nil
+
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = value ?? nextValue()
+    }
+}
+
+/// A row of the Following menu: a fixed icon slot (a checkmark, an icon or nothing) and a title, inset 16pt on each side.
+struct FollowingMenuRow: View {
+    let title: String
+    let systemImage: String?
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: systemImage ?? "checkmark")
+                .font(.system(size: 17, weight: .medium))
+                .frame(width: 20, height: 20)
+                .opacity(systemImage == nil ? 0 : 1)
+            Text(title)
+                .font(.body)
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(.primary)
+        .padding(.horizontal, 16)
+        .frame(height: 44)
+        .contentShape(Rectangle())
+    }
 }
 
 struct PodcastOverviewHeader<Status: View, Extra: View>: View {
@@ -652,7 +736,7 @@ struct PodcastActionMenu: View {
     let identifierPrefix: String
     let studioName: String?
     let openStudio: () -> Void
-    let unfollow: () -> Void
+    var unfollow: (() -> Void)?
 
     var body: some View {
         let latest = episodes.max {
@@ -687,12 +771,14 @@ struct PodcastActionMenu: View {
                 .accessibilityIdentifier("\(identifierPrefix).viewStudio")
         }
 
-        Divider()
+        if let unfollow {
+            Divider()
 
-        Button("Unfollow", systemImage: "minus.circle", role: .destructive, action: unfollow)
-            .tint(.red)
-            .disabled(isUnfollowing)
-            .accessibilityIdentifier("\(identifierPrefix).unfollow")
+            Button("Unfollow", systemImage: "minus.circle", role: .destructive, action: unfollow)
+                .tint(.red)
+                .disabled(isUnfollowing)
+                .accessibilityIdentifier("\(identifierPrefix).unfollow")
+        }
     }
 
     private var catchUpEpisodeIDs: [EpisodeID] {

@@ -31,7 +31,7 @@ final class PodcastDetailUITests: PodKnotUITestCase, @unchecked Sendable {
         XCTAssertTrue(app.staticTexts["PodKnot"].waitForExistence(timeout: 5))
         let summary = app.staticTexts["3 episodes"]
         XCTAssertTrue(summary.exists)
-        let following = app.staticTexts["podcast.detail.following"]
+        let following = app.buttons["podcast.detail.following"]
         XCTAssertTrue(following.exists)
         XCTAssertGreaterThan(following.frame.midX, summary.frame.midX)
         XCTAssertLessThan(abs(following.frame.midY - summary.frame.midY), 12)
@@ -473,10 +473,12 @@ final class PodcastDetailUITests: PodKnotUITestCase, @unchecked Sendable {
         XCTAssertTrue(podcast.waitForExistence(timeout: 5))
         podcast.tap()
 
-        let more = app.buttons["podcast.more"]
-        XCTAssertTrue(more.waitForExistence(timeout: 5))
-        more.tap()
+        let following = app.buttons["podcast.detail.following"]
+        XCTAssertTrue(following.waitForExistence(timeout: 5))
+        following.tap()
 
+        XCTAssertTrue(app.descendants(matching: .any)["podcast.notifications.toggle"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["podcast.autoDownload.toggle"].exists)
         let unfollow = app.buttons["podcast.unfollow"]
         XCTAssertTrue(unfollow.waitForExistence(timeout: 5))
         XCTAssertTrue(unfollow.isHittable)

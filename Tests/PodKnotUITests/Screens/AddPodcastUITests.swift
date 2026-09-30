@@ -98,7 +98,7 @@ final class AddPodcastUITests: PodKnotUITestCase, @unchecked Sendable {
         let follow = app.buttons["podcast.follow"]
         XCTAssertTrue(follow.waitForExistence(timeout: 5))
         follow.tap()
-        XCTAssertTrue(app.staticTexts["podcast.detail.following"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["podcast.detail.following"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.descendants(matching: .any)["podcast.preview"].exists)
         app.navigationBars.buttons["Find Podcasts"].tap()
         XCTAssertTrue(app.staticTexts["Podcasts"].waitForExistence(timeout: 5))
@@ -185,7 +185,7 @@ final class AddPodcastUITests: PodKnotUITestCase, @unchecked Sendable {
         let result = app.buttons["directory.result.atlas"]
         XCTAssertTrue(result.waitForExistence(timeout: 5))
         result.tap()
-        XCTAssertTrue(app.staticTexts["podcast.detail.following"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["podcast.detail.following"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.descendants(matching: .any)["podcast.preview"].exists)
         app.navigationBars.buttons["Find Podcasts"].tap()
         XCTAssertEqual(search.value as? String, "Atlas")
@@ -204,7 +204,7 @@ final class AddPodcastUITests: PodKnotUITestCase, @unchecked Sendable {
         XCTAssertTrue(result.waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["podcast.detail.title"].exists)
         result.tap()
-        XCTAssertTrue(app.staticTexts["podcast.detail.following"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["podcast.detail.following"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.descendants(matching: .any)["podcast.preview"].exists)
         app.navigationBars.buttons["Find Podcasts"].tap()
         XCTAssertEqual(search.value as? String, link)
