@@ -92,6 +92,16 @@ final class TranscriptService {
         }
     }
 
+    /// Whether the episode has a transcript saved on this device, without loading it.
+    func hasSavedTranscript(_ episodeID: EpisodeID) -> Bool {
+        documents[episodeID] != nil || store.contains(episodeID)
+    }
+
+    /// Waits for the episode's current load or transcription, if any, to finish.
+    func finish(_ episodeID: EpisodeID) async {
+        await tasks[episodeID]?.value
+    }
+
     func cancel(_ episodeID: EpisodeID) {
         tasks[episodeID]?.cancel()
     }

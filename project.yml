@@ -61,6 +61,7 @@ targets:
         BGTaskSchedulerPermittedIdentifiers:
           - xyz.kuvshynov.PodKnot.next.sync
           - xyz.kuvshynov.PodKnot.next.sync-repair
+          - xyz.kuvshynov.PodKnot.next.transcribe
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
         UILaunchScreen: {}

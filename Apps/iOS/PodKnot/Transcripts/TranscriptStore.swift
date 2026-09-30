@@ -48,6 +48,10 @@ struct TranscriptStore: Sendable {
         DownloadFilesystem.excludeFromBackup(url)
     }
 
+    func contains(_ episodeID: EpisodeID) -> Bool {
+        FileManager.default.fileExists(atPath: fileURL(for: episodeID).path)
+    }
+
     func remove(_ episodeID: EpisodeID) {
         try? FileManager.default.removeItem(at: fileURL(for: episodeID))
     }

@@ -173,6 +173,12 @@ private struct WhisperEngine {
         let whisper = try await WhisperKit(WhisperKitConfig(
             modelFolder: modelFolder.path,
             tokenizerFolder: modelsDirectory,
+            // iOS stops GPU work in the background, so every stage avoids it and overnight runs can proceed.
+            computeOptions: ModelComputeOptions(
+                melCompute: .cpuAndNeuralEngine,
+                audioEncoderCompute: .cpuAndNeuralEngine,
+                textDecoderCompute: .cpuAndNeuralEngine
+            ),
             verbose: false,
             logLevel: .none,
             prewarm: false,

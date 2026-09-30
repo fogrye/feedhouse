@@ -9,6 +9,7 @@ struct DownloadsSettingsSection: View {
     @AppStorage(DownloadPreferences.autoDownloadKey) private var autoDownload = false
     @AppStorage(DownloadPreferences.wifiOnlyKey) private var wifiOnly = true
     @AppStorage(DownloadPreferences.playedCleanupKey) private var playedCleanup = PlayedDownloadCleanup.afterOneDay
+    @AppStorage(OvernightTranscription.enabledKey) private var overnightTranscription = false
 
     var body: some View {
         Section {
@@ -45,12 +46,17 @@ struct DownloadsSettingsSection: View {
             .pickerStyle(.navigationLink)
             .accessibilityIdentifier("settings.downloads.playedCleanup")
 
+            Toggle("Transcribe downloads while charging", isOn: $overnightTranscription)
+                .accessibilityIdentifier("settings.downloads.overnightTranscription")
+
             NavigationLink("Download Settings") {
                 DownloadSettingsView(onPlaybackDockScroll: onPlaybackDockScroll)
             }
             .accessibilityIdentifier("settings.downloads.settings")
         } header: {
             Text("Downloads")
+        } footer: {
+            Text("Downloaded episodes without a publisher transcript are transcribed on this iPhone while it charges, usually overnight. The first run may download a speech model of up to about 650 MB.")
         }
     }
 

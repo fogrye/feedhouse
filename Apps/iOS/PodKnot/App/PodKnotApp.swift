@@ -17,6 +17,7 @@ struct PodKnotApp: App {
         runtimeLoader = loader
         _loadTask = State(initialValue: loader.start())
         appDelegate.setRuntimeLoader { loader.start() }
+        OvernightTranscription.register { loader.start() }
     }
 
     var body: some Scene {
@@ -84,13 +85,17 @@ struct PodKnotApp: App {
             runtime.maintenance.audioChanged(active: runtime.playerProxy.playback.state == .playing
                 || runtime.playerProxy.playback.state == .buffering)
             await runtime.start(appDelegate: appDelegate)
+            OvernightTranscription.schedule(runtime)
             if scenePhase == .active { runtime.maintenance.foregroundEntered() }
         }
         .onChange(of: scenePhase) {
             let phase = scenePhase
             // The checkpoint grant must exist before the scene change suspends execution.
             if phase == .inactive { runtime.playbackController.listeningStatistics.flush() }
-            if phase == .background { appDelegate.saveAndSyncPlaybackForBackground(UIApplication.shared) }
+            if phase == .background {
+                appDelegate.saveAndSyncPlaybackForBackground(UIApplication.shared)
+                OvernightTranscription.schedule(runtime)
+            }
             runtime.maintenance.scenePhaseChanged(phase)
             if phase == .active {
                 Task { await runtime.notificationService.deliverPending() }
