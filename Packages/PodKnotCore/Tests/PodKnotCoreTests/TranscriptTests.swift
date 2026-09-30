@@ -87,12 +87,32 @@ final class TranscriptTests: XCTestCase {
         ]
         let paragraphs = TranscriptParagraphs.group(segments)
         XCTAssertEqual(paragraphs, [
-            TranscriptSegment(
-                start: 0, end: 22,
-                text: "Every ring is a year of weather written in wood. Wide rings mean rain."
-            ),
+            TranscriptSegment(start: 0, end: 16, text: "Every ring is a year of weather written in wood."),
+            TranscriptSegment(start: 16, end: 22, text: "Wide rings mean rain."),
             TranscriptSegment(start: 22, end: 30, text: "Next thought")
         ])
+    }
+
+    func testParagraphsNeverRunPastTheMaximumWithoutASentenceEnd() {
+        let segments = (0..<10).map { TranscriptSegment(start: Double($0) * 4, end: Double($0) * 4 + 4, text: "and") }
+        let paragraphs = TranscriptParagraphs.group(segments)
+        XCTAssertTrue(paragraphs.allSatisfy { $0.end - $0.start <= TranscriptParagraphs.maximumDuration + 4 })
+        XCTAssertEqual(paragraphs.first?.end, 16)
+    }
+
+    func testTimedWordsSplitIntoSentences() {
+        let words = [
+            ("Inflation ", 0.0), ("rose. ", 0.8), ("Prices ", 1.6), ("climbed ", 2.2), ("3,3%. ", 2.9), ("Weather", 4.0)
+        ].map { TranscriptSegment(start: $0.1, end: $0.1 + 0.5, text: $0.0) }
+        XCTAssertEqual(TranscriptParagraphs.sentences(from: words), [
+            TranscriptSegment(start: 0, end: 1.3, text: "Inflation rose."),
+            TranscriptSegment(start: 1.6, end: 3.4, text: "Prices climbed 3,3%."),
+            TranscriptSegment(start: 4, end: 4.5, text: "Weather")
+        ])
+        let rambling = (0..<40).map { TranscriptSegment(start: Double($0), end: Double($0) + 1, text: "um ") }
+        XCTAssertTrue(TranscriptParagraphs.sentences(from: rambling).allSatisfy {
+            $0.end - $0.start <= TranscriptParagraphs.maximumDuration
+        })
     }
 
     func testParagraphsBreakOnSpeakerChangeAndJoinCJKWithoutSpaces() {

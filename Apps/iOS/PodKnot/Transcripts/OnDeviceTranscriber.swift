@@ -65,6 +65,30 @@ struct OnDeviceTranscriber: Sendable {
 private struct AppleSpeechEngine {
     let locale: Locale
 
+    /// Apple reports a stretch of speech that can run 20 seconds or more; each word carries its own time range,
+    /// so the result is split into sentences.
+    static func sentences(in text: AttributedString, fallbackStart: Double, fallbackEnd: Double) -> [TranscriptSegment] {
+        var words = [TranscriptSegment]()
+        for run in text.runs {
+            let word = String(text[run.range].characters)
+            guard let range = run.audioTimeRange else {
+                // Untimed text, such as punctuation, belongs to the word before it.
+                if let last = words.popLast() {
+                    words.append(TranscriptSegment(start: last.start, end: last.end, text: last.text + word))
+                }
+                continue
+            }
+            words.append(TranscriptSegment(start: range.start.seconds, end: range.end.seconds, text: word))
+        }
+        guard !words.isEmpty, words.allSatisfy({ $0.start.isFinite && $0.end.isFinite }) else {
+            let whole = String(text.characters).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !whole.isEmpty else { return [] }
+            let start = fallbackStart.isFinite ? fallbackStart : 0
+            return [TranscriptSegment(start: start, end: fallbackEnd.isFinite ? fallbackEnd : start, text: whole)]
+        }
+        return TranscriptParagraphs.sentences(from: words)
+    }
+
     func transcribe(
         audioURL: URL,
         duration: TimeInterval?,
@@ -92,15 +116,9 @@ private struct AppleSpeechEngine {
         let collector = Task {
             var segments = [TranscriptSegment]()
             for try await result in transcriber.results where result.isFinal {
-                let text = String(result.text.characters).trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !text.isEmpty else { continue }
                 let start = result.range.start.seconds
                 let end = result.range.end.seconds
-                segments.append(TranscriptSegment(
-                    start: start.isFinite ? start : 0,
-                    end: end.isFinite ? end : start,
-                    text: text
-                ))
+                segments.append(contentsOf: Self.sentences(in: result.text, fallbackStart: start, fallbackEnd: end))
                 if total > 0, end.isFinite {
                     progress(.transcribing(fraction: min(1, end / total)))
                 }
