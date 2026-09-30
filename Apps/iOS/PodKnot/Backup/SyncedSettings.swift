@@ -31,6 +31,26 @@ enum SyncedSettings {
 
     static let fileName = "Settings.plist"
 
+    /// Choices stored per podcast, as JSON arrays of podcast GUIDs.
+    static let perPodcastKeys = [NotificationPreferences.enabledPodcastsKey, DownloadPreferences.excludedPodcastsKey]
+
+    /// Moves per-podcast choices to a podcast's new GUID, such as when its feed starts declaring
+    /// `<podcast:guid>` or moves to another URL. Keyed old → new.
+    static func movePodcastSettings(_ changes: [String: String], in defaults: UserDefaults) {
+        guard !changes.isEmpty else { return }
+        for key in perPodcastKeys {
+            guard let data = defaults.data(forKey: key),
+                  let stored = try? JSONDecoder().decode([String].self, from: data) else { continue }
+            var podcasts = Set(stored)
+            var moved = false
+            for (old, new) in changes where podcasts.remove(old) != nil {
+                podcasts.insert(new)
+                moved = true
+            }
+            if moved { defaults.set(try? JSONEncoder().encode(podcasts.sorted()), forKey: key) }
+        }
+    }
+
     /// The listed values currently set on this device, as a property list.
     static func encoded(from defaults: UserDefaults) throws -> Data {
         var values: [String: Any] = [:]

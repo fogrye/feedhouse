@@ -17,6 +17,8 @@ final class LibraryStore {
     @ObservationIgnored var onListeningStateChanged: (@MainActor (EpisodeListeningChange) -> Void)?
     @ObservationIgnored var onCompanionListeningChanged: (@MainActor (EpisodeListeningChange) -> Void)?
     @ObservationIgnored var onNotificationsSuppressed: (@MainActor (FeedID) -> Void)?
+    /// A followed podcast's GUID changed (its feed started declaring one, or moved), keyed old → new.
+    @ObservationIgnored var onPodcastGUIDsChanged: (@MainActor ([String: String]) -> Void)?
 
     private init(
         database: LibraryDatabase, storeURL: URL?, snapshot: LibrarySnapshot, libraryList: LibraryListProjection
@@ -53,7 +55,11 @@ final class LibraryStore {
             if let previous { await previous.value }
             try validate?()
             let result = try await database.perform(operation)
-            if let snapshot = result.snapshot { self.snapshot = snapshot }
+            if let snapshot = result.snapshot {
+                let guidChanges = Self.podcastGUIDChanges(from: self.snapshot, to: snapshot)
+                self.snapshot = snapshot
+                if !guidChanges.isEmpty { onPodcastGUIDsChanged?(guidChanges) }
+            }
             if let libraryList = result.libraryList { self.libraryList = libraryList }
             for request in result.syncRequests { onSyncNeeded?(request.domain, request.urgency) }
             for change in result.listeningChanges {
@@ -64,6 +70,15 @@ final class LibraryStore {
         }
         submissionTail = Task { _ = await task.result }
         return task
+    }
+
+    static func podcastGUIDChanges(from old: LibrarySnapshot, to new: LibrarySnapshot) -> [String: String] {
+        let previous = Dictionary(old.podcasts.map { ($0.feedID, $0.podcastGUID) }, uniquingKeysWith: { first, _ in first })
+        var changes: [String: String] = [:]
+        for podcast in new.podcasts {
+            if let guid = previous[podcast.feedID], guid != podcast.podcastGUID { changes[guid] = podcast.podcastGUID }
+        }
+        return changes
     }
 
     func flushPersistence() async {

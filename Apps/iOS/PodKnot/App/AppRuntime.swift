@@ -136,6 +136,8 @@ final class AppRuntime {
 #endif
         let feedRefreshService = FeedRefreshService(libraryStore: libraryStore, rssClient: discoveryClients.rss)
         let notificationService = EpisodeNotificationService(libraryStore: libraryStore)
+        // Per-podcast settings follow a podcast whose feed starts declaring its GUID (or moves).
+        libraryStore.onPodcastGUIDsChanged = { SyncedSettings.movePodcastSettings($0, in: .standard) }
         libraryStore.onNotificationsSuppressed = { [weak notificationService] feedID in
             Task { @MainActor in await notificationService?.suppressPending(for: feedID) }
         }
