@@ -55,13 +55,29 @@ struct CrashReportsView: View {
 
 private struct CrashReportDetailView: View {
     let report: CrashReport
+    private let lines: [String]
+    private let widestLine: String
+
+    init(report: CrashReport) {
+        self.report = report
+        lines = report.detail.components(separatedBy: "\n")
+        widestLine = lines.max { $0.count < $1.count } ?? ""
+    }
 
     var body: some View {
+        // One Text per line: a single Text holding a full MetricKit payload exceeds the maximum
+        // layer size and renders blank.
         ScrollView([.vertical, .horizontal]) {
-            Text(report.detail)
-                .font(.caption2.monospaced())
-                .textSelection(.enabled)
-                .padding()
+            LazyVStack(alignment: .leading, spacing: 0) {
+                // Pins the stack to the widest line so horizontal scrolling doesn't jump as rows load.
+                Text(widestLine).hidden().frame(height: 0)
+                ForEach(lines.indices, id: \.self) { index in
+                    Text(lines[index]).fixedSize()
+                }
+            }
+            .font(.caption2.monospaced())
+            .textSelection(.enabled)
+            .padding()
         }
         .navigationTitle(report.title)
         .navigationBarTitleDisplayMode(.inline)
