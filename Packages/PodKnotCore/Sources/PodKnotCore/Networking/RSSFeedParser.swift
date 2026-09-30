@@ -60,7 +60,8 @@ public struct RSSFeedParser: Sendable {
                 publicationDate: date(from: item.publicationDate),
                 duration: episodeDuration,
                 artworkURL: item.artworkURL,
-                chapters: explicitChapters.isEmpty ? notes?.chapters ?? [] : explicitChapters
+                chapters: explicitChapters.isEmpty ? notes?.chapters ?? [] : explicitChapters,
+                transcripts: item.transcripts
             ))
         }
         let parser = XMLParser(data: data)
@@ -80,6 +81,7 @@ public struct RSSFeedParser: Sendable {
             categories: delegate.channel.categories,
             copyright: delegate.channel.copyright,
             declaredGUID: delegate.channel.guid,
+            language: delegate.channel.language?.lowercased(),
             episodes: episodes
         ))
     }
@@ -148,6 +150,7 @@ private final class Delegate: NSObject, XMLParserDelegate {
         var categories = [PodcastCategory]()
         var copyright: String?
         var guid: String?
+        var language: String?
         private var seenCategories = Set<PodcastCategory>()
 
         mutating func addCategory(_ category: PodcastCategory) {
@@ -168,6 +171,7 @@ private final class Delegate: NSObject, XMLParserDelegate {
         var duration: String?
         var artworkURL: URL?
         var chapterAttributes = [(title: String, start: String)]()
+        var transcripts = [TranscriptLink]()
     }
 
     var channel = Channel()
@@ -220,6 +224,15 @@ private final class Delegate: NSObject, XMLParserDelegate {
                   let start = attributeDict["start"],
                   let title = attributeDict["title"] {
             currentItem?.chapterAttributes.append((title: title, start: start))
+        } else if elements == ["rss", "channel", "item", "podcast:transcript"],
+                  let url = URL(string: attributeDict["url"]?.nonEmpty ?? ""), url.scheme != nil,
+                  let type = attributeDict["type"]?.nonEmpty {
+            currentItem?.transcripts.append(TranscriptLink(
+                url: url,
+                mimeType: type,
+                language: attributeDict["language"]?.nonEmpty?.lowercased(),
+                rel: attributeDict["rel"]?.nonEmpty
+            ))
         }
 
     }
@@ -297,6 +310,7 @@ private final class Delegate: NSObject, XMLParserDelegate {
             channel.description = value
         case ["rss", "channel", "copyright"]: channel.copyright = value
         case ["rss", "channel", "podcast:guid"]: channel.guid = value
+        case ["rss", "channel", "language"]: channel.language = value
         case ["rss", "channel", "image", "url"]:
             channel.artworkURL = value.flatMap(URL.init(string:))
         case ["rss", "channel", "link"]:

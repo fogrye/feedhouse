@@ -7,7 +7,7 @@ import SwiftData
 // swiftlint:disable:next type_body_length
 actor LibraryDatabase {
     private typealias StoredPodcastRecord = SchemaV8.StoredPodcastRecord
-    private typealias StoredEpisodeRecord = SchemaV6.StoredEpisodeRecord
+    private typealias StoredEpisodeRecord = SchemaV9.StoredEpisodeRecord
     private typealias StoredPlaybackRecord = SchemaV7.StoredPlaybackRecord
     private typealias StoredSyncMarkerRecord = SchemaV6.StoredSyncMarkerRecord
     private typealias StoredSyncAccountRecord = SchemaV6.StoredSyncAccountRecord
@@ -41,7 +41,7 @@ actor LibraryDatabase {
         saveHook: (@Sendable () throws -> Void)? = nil
     ) throws -> LibraryDatabaseResult<Void> {
         precondition(openedContext == nil, "LibraryDatabase can only be opened once")
-        let schema = Schema(versionedSchema: SchemaV8.self)
+        let schema = Schema(versionedSchema: SchemaV9.self)
         let configuration: ModelConfiguration
         if inMemory {
             configuration = ModelConfiguration(
@@ -693,7 +693,7 @@ actor LibraryDatabase {
         record.copyright = podcast.copyright
         try insertAlias(kind: "feed", url: requestedURL, feedID: nil, target: record.feedID)
         try insertAlias(kind: "feed", url: effectiveURL, feedID: nil, target: record.feedID)
-        try upsert(podcast.episodes, feedID: record.feedID)
+        try upsert(podcast.episodes, feedID: record.feedID, language: podcast.language)
         let syncNeeded: Bool
         if case .followed = follow.outcome {
             syncNeeded = try upsertSyncMarker(domain: .subscriptions, entityID: record.feedID)
@@ -1007,7 +1007,7 @@ actor LibraryDatabase {
     }
 
     @discardableResult
-    private func upsert(_ episodes: [Episode], feedID: String) throws -> [StoredEpisodeRecord] {
+    private func upsert(_ episodes: [Episode], feedID: String, language: String?) throws -> [StoredEpisodeRecord] {
         var records = try context.fetch(FetchDescriptor<StoredEpisodeRecord>(
             predicate: #Predicate { $0.feedID == feedID }
         ))
@@ -1047,6 +1047,8 @@ actor LibraryDatabase {
             record.artworkURL = episode.artworkURL?.absoluteString
             record.sourceOrder = sourceOrder
             record.chaptersData = try chapterEncoder.encode(episode.chapters)
+            record.transcriptsData = episode.transcripts.isEmpty ? nil : try chapterEncoder.encode(episode.transcripts)
+            record.language = language
             try insertAlias(
                 kind: "episode", url: episode.enclosureURL,
                 feedID: feedID, target: stableID
@@ -1395,7 +1397,9 @@ actor LibraryDatabase {
                     controlRevision: record.controlRevision,
                     lastListenedAt: record.lastListenedAt,
                     download: download,
-                    chaptersData: record.chaptersData
+                    chaptersData: record.chaptersData,
+                    transcriptsData: record.transcriptsData,
+                    language: record.language
                 )
             }
     }
@@ -1973,7 +1977,7 @@ actor LibraryDatabase {
                 try insertAlias(kind: "feed", url: url, feedID: nil, target: record.feedID)
             }
             updateFeedMetadata(record, metadata: metadata)
-            let rows = try upsert(podcast.episodes, feedID: record.feedID)
+            let rows = try upsert(podcast.episodes, feedID: record.feedID, language: podcast.language)
             if let account = try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first,
                let generation = UUID(uuidString: account.generation) {
                 _ = try applyRemoteActions([], generation: generation, serverTime: nil, activeEpisodeID: nil)

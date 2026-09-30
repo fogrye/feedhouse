@@ -52,13 +52,20 @@ struct StoredEpisode: Equatable, Sendable {
     let listening: ListeningState
     let controlRevision: Int64
     let lastListenedAt: Date?
-    private let chapterStorage: StoredEpisodeChapterStorage
+    private let chapterStorage: StoredEpisodeDecodedStorage<[Chapter]>
+    private let transcriptStorage: StoredEpisodeDecodedStorage<[TranscriptLink]>
     let download: DownloadMetadata?
+    /// The feed's language, lowercased (for example `en-us`).
+    let language: String?
     var isPlayed: Bool { listening.isPlayed }
     var isListened: Bool { listening.isPlayed || listening.furthestPosition > 0 }
 
     var chapters: [Chapter] {
-        chapterStorage.chapters
+        chapterStorage.value
+    }
+
+    var transcripts: [TranscriptLink] {
+        transcriptStorage.value
     }
 
     init(
@@ -75,7 +82,9 @@ struct StoredEpisode: Equatable, Sendable {
         controlRevision: Int64,
         lastListenedAt: Date?,
         download: DownloadMetadata?,
-        chaptersData: Data?
+        chaptersData: Data?,
+        transcriptsData: Data? = nil,
+        language: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -90,31 +99,35 @@ struct StoredEpisode: Equatable, Sendable {
         self.progress = progress
         self.lastListenedAt = lastListenedAt
         self.download = download
-        chapterStorage = StoredEpisodeChapterStorage(data: chaptersData)
+        chapterStorage = StoredEpisodeDecodedStorage(data: chaptersData)
+        transcriptStorage = StoredEpisodeDecodedStorage(data: transcriptsData)
+        self.language = language
     }
 }
 
-private final class StoredEpisodeChapterStorage: @unchecked Sendable, Equatable {
+/// Decodes an encoded episode list on first read, so building a library snapshot doesn't decode every episode's.
+private final class StoredEpisodeDecodedStorage<Value: RangeReplaceableCollection & Decodable & Sendable>:
+    @unchecked Sendable, Equatable {
     private let data: Data?
     private let lock = NSLock()
-    private var cachedChapters: [Chapter]?
+    private var cachedValue: Value?
 
     init(data: Data?) {
         self.data = data
     }
 
-    var chapters: [Chapter] {
+    var value: Value {
         lock.withLock {
-            if let cachedChapters {
-                return cachedChapters
+            if let cachedValue {
+                return cachedValue
             }
-            let decoded = data.flatMap { try? JSONDecoder().decode([Chapter].self, from: $0) } ?? []
-            cachedChapters = decoded
+            let decoded = data.flatMap { try? JSONDecoder().decode(Value.self, from: $0) } ?? Value()
+            cachedValue = decoded
             return decoded
         }
     }
 
-    static func == (lhs: StoredEpisodeChapterStorage, rhs: StoredEpisodeChapterStorage) -> Bool {
+    static func == (lhs: StoredEpisodeDecodedStorage, rhs: StoredEpisodeDecodedStorage) -> Bool {
         lhs === rhs || lhs.data == rhs.data
     }
 }

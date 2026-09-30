@@ -25,6 +25,7 @@ final class PreviewContext {
     let studioDirectory: StudioDirectory
     let discoverDirectory: DiscoverDirectory
     let backup: ICloudBackupService
+    let transcripts: TranscriptService
     let morph: PlayerMorphCoordinator
     let podcast: StoredPodcast
     let episode: StoredEpisode
@@ -92,6 +93,13 @@ final class PreviewContext {
         discoveryClients = clients
         studioDirectory = StudioDirectory(client: clients.directory)
         discoverDirectory = DiscoverDirectory(client: clients.directory)
+        transcripts = TranscriptService(
+            store: TranscriptStore(directory: resources.directory.appendingPathComponent("Transcripts")),
+            transcriber: OnDeviceTranscriber(
+                modelsDirectory: resources.directory.appendingPathComponent("TranscriptionModels")
+            ),
+            session: session
+        )
         morph = PlayerMorphCoordinator()
         podcast = samples.podcast
         episode = samples.episode
@@ -142,6 +150,7 @@ struct PreviewHost<Content: View>: View {
                     .environment(context.studioDirectory)
                     .environment(context.discoverDirectory)
                     .environment(context.backup)
+                    .environment(context.transcripts)
                     .environment(context.morph)
                     .defaultAppStorage(context.defaults)
                     .tint(AppTheme.petrol.primary)

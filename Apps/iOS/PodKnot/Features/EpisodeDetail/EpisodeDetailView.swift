@@ -52,6 +52,15 @@ struct EpisodeDetailView: View {
                             )
                             .padding(.top, 10)
                         }
+
+                        NavigationLink {
+                            TranscriptView(episodeID: episode.id, onPlaybackDockScroll: onPlaybackDockScroll)
+                        } label: {
+                            EpisodeTranscriptLinkLabel()
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("episode.transcript")
+                        .padding(.top, 16)
                     }
                     .padding(.horizontal, 20)
                     .padding(.top, 2)
@@ -395,10 +404,33 @@ struct EpisodeAboutSection: View {
 
 struct EpisodeChaptersUnavailable: View {
     var body: some View {
-        Text("Chapters and transcript aren’t available for this episode.")
+        Text("Chapters aren’t available for this episode.")
             .font(.subheadline)
             .foregroundStyle(.secondary)
             .accessibilityIdentifier("episode.noChapters")
+    }
+}
+
+/// Transcripts are being tried out, so the episode page links to them from a single row.
+struct EpisodeTranscriptLinkLabel: View {
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "text.quote")
+                .foregroundStyle(.tint)
+            Text("Transcript")
+                .font(.body.weight(.semibold))
+            Spacer(minLength: 8)
+            Image(systemName: "chevron.right")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.tertiary)
+        }
+        .padding(16)
+        .background(
+            Color(uiColor: .secondarySystemGroupedBackground),
+            in: RoundedRectangle(cornerRadius: 26, style: .continuous)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .padding(.horizontal, -4)
     }
 }
 

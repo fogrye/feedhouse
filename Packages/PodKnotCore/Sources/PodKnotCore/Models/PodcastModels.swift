@@ -26,6 +26,8 @@ public struct Podcast: Codable, Hashable, Sendable {
     public let copyright: String?
     /// The feed's own `<podcast:guid>`, when it declares one.
     public let declaredGUID: String?
+    /// The channel's `<language>`, lowercased (for example `en-us`).
+    public let language: String?
     public let episodes: [Episode]
 
     /// The podcast's identity across devices: its declared guid, or the one derived from its feed URL.
@@ -44,6 +46,7 @@ public struct Podcast: Codable, Hashable, Sendable {
         categories: [PodcastCategory] = [],
         copyright: String? = nil,
         declaredGUID: String? = nil,
+        language: String? = nil,
         episodes: [Episode]
     ) {
         self.requestedURL = requestedURL
@@ -57,11 +60,12 @@ public struct Podcast: Codable, Hashable, Sendable {
         self.categories = categories
         self.copyright = copyright
         self.declaredGUID = PodcastGUID.declared(declaredGUID)
+        self.language = language
     }
 
     private enum CodingKeys: String, CodingKey {
         case requestedURL, effectiveURL, title, author, description, artworkURL, websiteURL, episodes, categories, copyright
-        case declaredGUID
+        case declaredGUID, language
     }
 
     public init(from decoder: Decoder) throws {
@@ -77,6 +81,7 @@ public struct Podcast: Codable, Hashable, Sendable {
         categories = try container.decodeIfPresent([PodcastCategory].self, forKey: .categories) ?? []
         copyright = try container.decodeIfPresent(String.self, forKey: .copyright)
         declaredGUID = try container.decodeIfPresent(String.self, forKey: .declaredGUID)
+        language = try container.decodeIfPresent(String.self, forKey: .language)
     }
 
 }
@@ -92,6 +97,7 @@ public struct Episode: Codable, Hashable, Sendable {
     public let duration: TimeInterval?
     public let artworkURL: URL?
     public let chapters: [Chapter]
+    public let transcripts: [TranscriptLink]
 
     public init(
         guid: String,
@@ -102,7 +108,8 @@ public struct Episode: Codable, Hashable, Sendable {
         publicationDate: Date? = nil,
         duration: TimeInterval? = nil,
         artworkURL: URL? = nil,
-        chapters: [Chapter] = []
+        chapters: [Chapter] = [],
+        transcripts: [TranscriptLink] = []
     ) {
         self.guid = guid
         self.title = title
@@ -113,10 +120,12 @@ public struct Episode: Codable, Hashable, Sendable {
         self.duration = duration
         self.artworkURL = artworkURL
         self.chapters = chapters
+        self.transcripts = transcripts
     }
 
     private enum CodingKeys: String, CodingKey {
         case guid, title, author, description, enclosureURL, publicationDate, duration, artworkURL, chapters
+        case transcripts
     }
 
     public init(from decoder: Decoder) throws {
@@ -130,6 +139,7 @@ public struct Episode: Codable, Hashable, Sendable {
         duration = try container.decodeIfPresent(TimeInterval.self, forKey: .duration)
         artworkURL = try container.decodeIfPresent(URL.self, forKey: .artworkURL)
         chapters = try container.decodeIfPresent([Chapter].self, forKey: .chapters) ?? []
+        transcripts = try container.decodeIfPresent([TranscriptLink].self, forKey: .transcripts) ?? []
     }
     public func id(for feedID: FeedID) -> EpisodeID {
         EpisodeID(feedID: feedID, guid: guid)

@@ -19,6 +19,7 @@ final class AppRuntime {
     let studioDirectory: StudioDirectory
     let discoverDirectory: DiscoverDirectory
     let backupService: ICloudBackupService
+    let transcriptService: TranscriptService
     private let usesConnectedGPodderFixture: Bool
 
     private init(
@@ -34,6 +35,7 @@ final class AppRuntime {
         maintenance: AppMaintenanceCoordinator,
         discoveryClients: DiscoveryClients,
         backupService: ICloudBackupService,
+        transcriptService: TranscriptService,
         usesConnectedGPodderFixture: Bool
     ) {
         self.downloadService = downloadService
@@ -54,6 +56,7 @@ final class AppRuntime {
         self.studioDirectory = StudioDirectory(client: discoveryClients.directory)
         self.discoverDirectory = DiscoverDirectory(client: discoveryClients.directory)
         self.backupService = backupService
+        self.transcriptService = transcriptService
         self.usesConnectedGPodderFixture = usesConnectedGPodderFixture
     }
 
@@ -74,6 +77,7 @@ final class AppRuntime {
         let fixtureEngine = scenario.map { UITestFixtureCatalog.playbackEngine(for: $0) }
         let engine: any PlaybackEngine = fixtureEngine ?? AVPlayerPlaybackEngine()
         let downloadDirectory = try scenario.map { try UITestFixtureCatalog.downloadsDirectory(for: $0) }
+        let transcriptsDirectory = try scenario.map { try UITestFixtureCatalog.transcriptsDirectory(for: $0) }
         let downloadSessionConfiguration = scenario.map {
             UITestFixtureCatalog.downloadSessionConfiguration(for: $0)
         }
@@ -85,6 +89,7 @@ final class AppRuntime {
         let (libraryStore, restoredFromBackup) = try await openLibrary()
         let engine: any PlaybackEngine = AVPlayerPlaybackEngine()
         let downloadDirectory: URL? = nil
+        let transcriptsDirectory: URL? = nil
         let downloadSessionConfiguration: URLSessionConfiguration? = nil
         let discoveryClients = DiscoveryClients(directory: PodcastDirectoryClient(), rss: RSSClient())
 #endif
@@ -173,6 +178,9 @@ final class AppRuntime {
             feedRefreshService: feedRefreshService, notificationService: notificationService,
             maintenance: maintenance, discoveryClients: discoveryClients,
             backupService: backupService,
+            transcriptService: TranscriptService(store: TranscriptStore(
+                directory: transcriptsDirectory ?? TranscriptStore.applicationSupport("Transcripts")
+            )),
             usesConnectedGPodderFixture: usesConnectedGPodderFixture
         )
     }

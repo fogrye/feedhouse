@@ -75,6 +75,7 @@ struct PodKnotApp: App {
         .environment(runtime.episodeActions)
         .environment(runtime.discoveryClients)
         .environment(runtime.backupService)
+        .environment(runtime.transcriptService)
         .task {
             appDelegate.connect(runtime)
             guard !didStartRuntime else { return }

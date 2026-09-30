@@ -16,7 +16,7 @@ final class EpisodeDetailUITests: PodKnotUITestCase, @unchecked Sendable {
 
         let unavailable = app.descendants(matching: .any)["episode.noChapters"]
         XCTAssertTrue(unavailable.waitForExistence(timeout: 5))
-        XCTAssertEqual(unavailable.label, "Chapters and transcript aren’t available for this episode.")
+        XCTAssertEqual(unavailable.label, "Chapters aren’t available for this episode.")
 
         let renderedNotes = app.staticTexts.matching(
             NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "episode.notes", "first dispatch")

@@ -148,7 +148,7 @@ final class LibraryBackupTests: XCTestCase {
         )).value
         await library.flushPersistence()
         // A gPodder account written the way the sync service stores it.
-        let schema = Schema(versionedSchema: SchemaV8.self)
+        let schema = Schema(versionedSchema: SchemaV9.self)
         let container = try ModelContainer(
             for: schema, migrationPlan: PodKnotMigrationPlan.self,
             configurations: [ModelConfiguration("Seed", schema: schema, url: storeURL, cloudKitDatabase: .none)]
@@ -230,13 +230,13 @@ final class LibraryBackupTests: XCTestCase {
     }
 
     private func recordDownload(of episode: EpisodeID, path: String, inStoreAt url: URL) throws {
-        let schema = Schema(versionedSchema: SchemaV8.self)
+        let schema = Schema(versionedSchema: SchemaV9.self)
         let container = try ModelContainer(
             for: schema, migrationPlan: PodKnotMigrationPlan.self,
             configurations: [ModelConfiguration("Seed", schema: schema, url: url, cloudKitDatabase: .none)]
         )
         let context = ModelContext(container)
-        let record = try XCTUnwrap(try context.fetch(FetchDescriptor<SchemaV6.StoredEpisodeRecord>())
+        let record = try XCTUnwrap(try context.fetch(FetchDescriptor<SchemaV9.StoredEpisodeRecord>())
             .first { $0.feedID == episode.feedID.rawValue && $0.guid == episode.guid })
         record.downloadRelativePath = path
         record.downloadByteCount = 7

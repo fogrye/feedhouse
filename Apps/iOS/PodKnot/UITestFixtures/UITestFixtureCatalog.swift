@@ -232,6 +232,11 @@ enum UITestFixtureCatalog {
         try fixtureDirectory(for: scenario).appendingPathComponent("Downloads", isDirectory: true)
     }
 
+    /// Saved transcripts stay with the scenario so a reset clears them; speech models are shared across scenarios.
+    static func transcriptsDirectory(for scenario: Scenario) throws -> URL {
+        try fixtureDirectory(for: scenario).appendingPathComponent("Transcripts", isDirectory: true)
+    }
+
     static func fixtureDirectory(for scenario: Scenario) throws -> URL {
         let directory = try FileManager.default
             .url(

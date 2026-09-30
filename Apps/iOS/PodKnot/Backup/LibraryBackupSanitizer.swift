@@ -12,7 +12,7 @@ import SwiftData
 /// Uses the current schema's record types; update them together with `LibraryDatabase` on a schema change.
 enum LibraryBackupSanitizer {
     private typealias PodcastRecord = SchemaV8.StoredPodcastRecord
-    private typealias EpisodeRecord = SchemaV6.StoredEpisodeRecord
+    private typealias EpisodeRecord = SchemaV9.StoredEpisodeRecord
     private typealias PlaybackRecord = SchemaV7.StoredPlaybackRecord
 
     struct Download: Sendable {
@@ -61,7 +61,7 @@ enum LibraryBackupSanitizer {
     }
 
     private static func context(forStoreAt url: URL) throws -> ModelContext {
-        let schema = Schema(versionedSchema: SchemaV8.self)
+        let schema = Schema(versionedSchema: SchemaV9.self)
         let configuration = ModelConfiguration("Backup", schema: schema, url: url, cloudKitDatabase: .none)
         let container = try ModelContainer(
             for: schema, migrationPlan: PodKnotMigrationPlan.self, configurations: [configuration]

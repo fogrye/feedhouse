@@ -49,6 +49,32 @@ final class LibraryStoreIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testTranscriptLinksAndFeedLanguageSurviveRelaunch() async throws {
+        let link = TranscriptLink(
+            url: URL(string: "https://example.com/one.vtt")!, mimeType: "text/vtt", language: "en", rel: "captions"
+        )
+        let store = try await LibraryStore.open(storeURL: storeURL)
+        let outcome = try await store.follow(Podcast(
+            requestedURL: URL(string: "https://example.com/feed.xml")!,
+            effectiveURL: URL(string: "https://example.com/feed.xml")!,
+            title: "Example",
+            language: "en-us",
+            episodes: [
+                Episode(guid: "one", title: "One",
+                        enclosureURL: URL(string: "https://example.com/one.mp3")!, transcripts: [link]),
+                Episode(guid: "two", title: "Two", enclosureURL: URL(string: "https://example.com/two.mp3")!)
+            ]
+        ))
+        let feedID = try XCTUnwrap(followID(outcome))
+        let reopened = try await LibraryStore.open(storeURL: storeURL)
+        let one = try XCTUnwrap(reopened.episode(id: EpisodeID(feedID: feedID, guid: "one")))
+        let two = try XCTUnwrap(reopened.episode(id: EpisodeID(feedID: feedID, guid: "two")))
+        XCTAssertEqual(one.transcripts, [link])
+        XCTAssertEqual(one.language, "en-us")
+        XCTAssertEqual(two.transcripts, [])
+    }
+
+    @MainActor
     func testPeriodicCheckpointPublishesTheSameSnapshotAsAFullReload() async throws {
         let store = try await LibraryStore.open(storeURL: storeURL)
         let outcome = try await store.follow(podcast)
