@@ -363,10 +363,7 @@ final class GPodderProtocolUITests: PodKnotUITestCase, @unchecked Sendable {
             $0.method == "GET" && $0.path == "/api/2/episodes/\(username).json"
         }
         XCTAssertTrue(episodeActionRequests.allSatisfy { $0.query?.contains("aggregated=true") != true })
-        tab("Settings").tap()
-        let downloads = app.buttons["settings.downloads"]
-        XCTAssertTrue(downloads.waitForExistence(timeout: 5))
-        downloads.tap()
+        openDownloadsFromLibrary()
         XCTAssertTrue(availableOfflineStatus.waitForExistence(timeout: 5))
     }
 

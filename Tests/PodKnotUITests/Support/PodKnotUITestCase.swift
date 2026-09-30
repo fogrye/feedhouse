@@ -205,6 +205,16 @@ class PodKnotUITestCase: XCTestCase, @unchecked Sendable {
         return app.buttons[identifier]
     }
 
+    /// Downloads opens from Library's shortcuts, above the podcast list.
+    @MainActor
+    func openDownloadsFromLibrary() {
+        tab("Library").tap()
+        let downloads = app.buttons["library.downloads"]
+        XCTAssertTrue(downloads.waitForExistence(timeout: 5))
+        downloads.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["downloads.list"].waitForExistence(timeout: 5))
+    }
+
     /// A Downloads row subtitle, matched by its leading status or podcast ("Storage full · 52 MB").
     @MainActor
     func downloadStatus(_ prefix: String) -> XCUIElement {

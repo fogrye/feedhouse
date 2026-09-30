@@ -11,13 +11,7 @@ final class RestorationUITests: PodKnotUITestCase, @unchecked Sendable {
 
         assertQueue(["atlas-002", "atlas-003"], on: .upNext)
 
-        tab("Settings").tap()
-        app.descendants(matching: .any)["settings.root"].swipeUp()
-        let downloads = app.buttons["settings.downloads"]
-        XCTAssertTrue(downloads.waitForExistence(timeout: 5))
-        XCTAssertTrue(downloads.isHittable)
-        downloads.tap()
-        XCTAssertTrue(app.descendants(matching: .any)["downloads.list"].waitForExistence(timeout: 5))
+        openDownloadsFromLibrary()
         XCTAssertTrue(availableOfflineStatus.waitForExistence(timeout: 5))
     }
 
