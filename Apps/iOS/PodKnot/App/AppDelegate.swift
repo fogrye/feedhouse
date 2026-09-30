@@ -44,25 +44,21 @@ final class AppDelegate: NSObject, UIApplicationDelegate, @preconcurrency UNUser
     ) -> Bool {
         crashReporter.start()
         UNUserNotificationCenter.current().delegate = self
-        BGTaskScheduler.shared.register(forTaskWithIdentifier: BackgroundRequestScheduler.syncTaskIdentifier, using: nil) { [weak self] task in
-            guard let refresh = task as? BGAppRefreshTask else {
+        // Launch handlers written here inherit @MainActor isolation, which Swift 6 checks at entry:
+        // they must be delivered on the main queue, or the isolation assertion traps.
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: BackgroundRequestScheduler.syncTaskIdentifier, using: .main) { [weak self] task in
+            guard let self, let refresh = task as? BGAppRefreshTask else {
                 task.setTaskCompleted(success: false)
                 return
             }
-            Task { @MainActor [weak self] in
-                guard let self else { refresh.setTaskCompleted(success: false); return }
-                self.handleBackgroundTask(refresh, work: .short, budget: 25)
-            }
+            self.handleBackgroundTask(refresh, work: .short, budget: 25)
         }
-        BGTaskScheduler.shared.register(forTaskWithIdentifier: BackgroundRequestScheduler.repairTaskIdentifier, using: nil) { [weak self] task in
-            guard let processing = task as? BGProcessingTask else {
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: BackgroundRequestScheduler.repairTaskIdentifier, using: .main) { [weak self] task in
+            guard let self, let processing = task as? BGProcessingTask else {
                 task.setTaskCompleted(success: false)
                 return
             }
-            Task { @MainActor [weak self] in
-                guard let self else { processing.setTaskCompleted(success: false); return }
-                self.handleBackgroundTask(processing, work: .repair, budget: 60)
-            }
+            self.handleBackgroundTask(processing, work: .repair, budget: 60)
         }
         return true
     }
@@ -104,7 +100,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, @preconcurrency UNUser
                                       budget: TimeInterval) {
         let id = UUID()
         let deadline = Date().addingTimeInterval(budget)
-        task.expirationHandler = { [weak self] in
+        // Called on an arbitrary queue: @Sendable keeps it from inheriting (and asserting) @MainActor.
+        task.expirationHandler = { @Sendable [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 Diagnostics.log(.background, "\(work) task expiring")
