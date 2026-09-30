@@ -15,6 +15,7 @@ struct LibraryView: View {
     @Environment(DiscoveryClients.self) private var discoveryClients
 
     @State private var viewModel = LibraryViewModel()
+    @State private var shortcut: LibraryShortcut?
 
     var body: some View {
         let visiblePodcasts = viewModel.podcasts(in: libraryStore)
@@ -33,47 +34,52 @@ struct LibraryView: View {
             } else if visiblePodcasts.isEmpty {
                 ContentUnavailableView.search(text: viewModel.searchText)
             } else {
-                List(visiblePodcasts, id: \.feedID) { podcast in
-                    NavigationLink(value: podcast.feedID) {
-                        PodcastRow(
-                            title: podcast.title,
-                            subtitle: podcast.author,
-                            artworkURL: podcast.artworkURL,
-                            newEpisodeCount: libraryStore.libraryList.recentUnplayedCountByFeed[podcast.feedID] ?? 0
+                List {
+                    if viewModel.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        shortcuts
+                    }
+                    ForEach(visiblePodcasts, id: \.feedID) { podcast in
+                        NavigationLink(value: podcast.feedID) {
+                            PodcastRow(
+                                title: podcast.title,
+                                subtitle: podcast.author,
+                                artworkURL: podcast.artworkURL,
+                                newEpisodeCount: libraryStore.libraryList.recentUnplayedCountByFeed[podcast.feedID] ?? 0
+                            )
+                        }
+                        .task(id: podcast.author) {
+                            if let author = podcast.author {
+                                studioDirectory.load(author: author)
+                            }
+                        }
+                        .contextMenu {
+                            PodcastActionMenu(
+                                episodes: libraryStore.snapshot.episodes.filter { $0.id.feedID == podcast.feedID },
+                                current: player.playback.identity?.episodeID ?? libraryStore.snapshot.current,
+                                player: player,
+                                isUnfollowing: viewModel.pendingUnfollows.contains(podcast.feedID),
+                                identifierPrefix: "library.podcast",
+                                studioName: viewModel.studioName(
+                                    for: podcast, directory: studioDirectory, libraryStore: libraryStore
+                                ),
+                                openStudio: { viewModel.openStudio(for: podcast) },
+                                unfollow: { viewModel.unfollow(podcast, libraryStore: libraryStore) }
+                            )
+                        }
+                        .overlay(alignment: .bottom) {
+                            if podcast.feedID != visiblePodcasts.last?.feedID {
+                                Divider()
+                                    .padding(.leading, 68)
+                            }
+                        }
+                        .listRowSeparator(.hidden)
+                        .listRowInsets(.init(top: 0, leading: 20, bottom: 0, trailing: 20))
+                        .accessibilityLabel([podcast.title, podcast.author].compactMap { $0 }.joined(separator: ", "))
+                        .accessibilityValue(
+                            libraryStore.libraryList.recentUnplayedCountByFeed[podcast.feedID]
+                                .map { PodcastRow.badgeLabel(for: $0) } ?? ""
                         )
                     }
-                    .task(id: podcast.author) {
-                        if let author = podcast.author {
-                            studioDirectory.load(author: author)
-                        }
-                    }
-                    .contextMenu {
-                        PodcastActionMenu(
-                            episodes: libraryStore.snapshot.episodes.filter { $0.id.feedID == podcast.feedID },
-                            current: player.playback.identity?.episodeID ?? libraryStore.snapshot.current,
-                            player: player,
-                            isUnfollowing: viewModel.pendingUnfollows.contains(podcast.feedID),
-                            identifierPrefix: "library.podcast",
-                            studioName: viewModel.studioName(
-                                for: podcast, directory: studioDirectory, libraryStore: libraryStore
-                            ),
-                            openStudio: { viewModel.openStudio(for: podcast) },
-                            unfollow: { viewModel.unfollow(podcast, libraryStore: libraryStore) }
-                        )
-                    }
-                    .overlay(alignment: .bottom) {
-                        if podcast.feedID != visiblePodcasts.last?.feedID {
-                            Divider()
-                                .padding(.leading, 68)
-                        }
-                    }
-                    .listRowSeparator(.hidden)
-                    .listRowInsets(.init(top: 0, leading: 20, bottom: 0, trailing: 20))
-                    .accessibilityLabel([podcast.title, podcast.author].compactMap { $0 }.joined(separator: ", "))
-                    .accessibilityValue(
-                        libraryStore.libraryList.recentUnplayedCountByFeed[podcast.feedID]
-                            .map { PodcastRow.badgeLabel(for: $0) } ?? ""
-                    )
                 }
                 .listStyle(.plain)
                 .listSectionSeparator(.hidden, edges: .top)
@@ -113,11 +119,59 @@ struct LibraryView: View {
         .navigationDestination(for: FeedID.self) { feedID in
             PodcastDetailView(feedID: feedID, onPlaybackDockScroll: onPlaybackDockScroll)
         }
+        .navigationDestination(item: $shortcut) { shortcut in
+            switch shortcut {
+            case .downloads:
+                DownloadsView(onPlaybackDockScroll: onPlaybackDockScroll)
+            case .history:
+                HistoryView(onPlaybackDockScroll: onPlaybackDockScroll)
+            }
+        }
         .navigationDestination(item: $viewModel.selectedStudio) { studio in
             StudioView(name: studio.name, onPlaybackDockScroll: onPlaybackDockScroll)
         }
     }
 
+    private var shortcuts: some View {
+        HStack(spacing: 8) {
+            shortcutPill("Downloads", systemImage: "arrow.down.circle", destination: .downloads)
+                .accessibilityIdentifier("library.downloads")
+            shortcutPill("History", systemImage: "arrow.counterclockwise", destination: .history)
+                .accessibilityIdentifier("library.history")
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, 8)
+        .listRowInsets(.init(top: 0, leading: 16, bottom: 0, trailing: 16))
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+    }
+
+    private func shortcutPill(_ title: String, systemImage: String, destination: LibraryShortcut) -> some View {
+        Button {
+            shortcut = destination
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 20))
+                    .foregroundStyle(.tint)
+                    .frame(width: 22, height: 22)
+                Text(title)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Color(uiColor: .label))
+            }
+            .padding(.leading, 12)
+            .padding(.trailing, 16)
+            .frame(height: 44)
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule(style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+}
+
+private enum LibraryShortcut: Hashable {
+    case downloads
+    case history
 }
 
 #if DEBUG
