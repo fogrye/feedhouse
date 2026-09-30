@@ -170,6 +170,9 @@ final class AppMaintenanceCoordinator {
         grants.removeValue(forKey: id)
         environment.setBackgroundGrant(!grants.isEmpty)
         await cancelUnownedWork()
+        // In the foreground the grant does not change execution, so the environment will not wake the
+        // scheduler that the grant was holding back.
+        opportunity()
     }
 
     /// Recomputes due dates inline, so a BG launch can publish its successor before completing
@@ -230,7 +233,23 @@ final class AppMaintenanceCoordinator {
         nextRefreshDate = minDate(feedDue, incremental, nil)
         onScheduleChanged?(nextRefreshDate, nextRepairDate)
         DiagnosticsLog.shared.recordSchedule(refresh: nextRefreshDate, repair: nextRepairDate)
-        guard environment.snapshot.mayExecute, grants.isEmpty else { return }
+        // A grant past its deadline is abandoned; it must not hold foreground work back indefinitely.
+        let expired = grants.filter { $0.value.deadline <= date }.map(\.key)
+        if !expired.isEmpty {
+            Diagnostics.log(.schedule, "dropped \(expired.count) expired background grant(s)")
+            for id in expired { grants.removeValue(forKey: id) }
+            environment.setBackgroundGrant(!grants.isEmpty)
+        }
+        guard environment.snapshot.mayExecute else { return }
+        // A live grant owns the work; look again once it runs out in case nobody revokes it.
+        if let grantDeadline = grants.values.map(\.deadline).min() {
+            timer = Task { [sleep, now] in
+                try? await sleep(.seconds(max(0, grantDeadline.timeIntervalSince(now()))))
+                guard !Task.isCancelled else { return }
+                await self.reschedule(revision: revision)
+            }
+            return
+        }
         if feedDue.map({ $0 <= date }) == true && environment.snapshot.networkSatisfied && feedTask == nil {
             Diagnostics.log(.schedule, "feed refresh started")
             feedTask = Task { @MainActor [weak self] in

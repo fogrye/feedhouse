@@ -169,6 +169,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, @preconcurrency UNUser
             self.maintenance?.flushBackgroundBoundary()
             if let maintenance = self.maintenance, deadline > Date() {
                 _ = await maintenance.runBackground(.short, deadline: deadline, id: grantID)
+            } else {
+                // Suspended past the deadline before syncing: an unrevoked grant would stall foreground work.
+                await self.maintenance?.revokeBackgroundGrant(grantID)
             }
             guard self.playbackTaskGeneration == generation else { return }
             self.endPlaybackTask(application)

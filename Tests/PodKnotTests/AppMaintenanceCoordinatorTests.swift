@@ -258,6 +258,46 @@ final class AppMaintenanceCoordinatorTests: XCTestCase {
         await fixture.coordinator.stop()
     }
 
+    /// A grant that is revoked, or abandoned past its deadline, must not keep due feeds from refreshing.
+    @MainActor
+    func testReleasedOrExpiredBackgroundGrantDoesNotStallForegroundFeedRefresh() async throws {
+        for revoke in [true, false] {
+            let library = try await LibraryStore.open(inMemory: true)
+            let url = URL(string: "https://example.com/feed.xml")!
+            let feed = Podcast(requestedURL: url, effectiveURL: url, title: "Example", episodes: [])
+            _ = try await library.follow(feed)
+            let fetches = FetchCounter()
+            let feeds = FeedRefreshService(libraryStore: library, fetch: { _, _, _ in
+                await fetches.increment()
+                return .notModified(FeedResponseMetadata(etag: "v1"))
+            })
+            let sync = GPodderSyncService(
+                libraryStore: library, playbackController: PlaybackController(library: library, engine: ManualPlaybackEngine())
+            )
+            let environment = MaintenanceEnvironment(monitorSystem: false)
+            environment.updateNetwork(satisfied: true, constrained: false, expensive: false)
+            let coordinator = AppMaintenanceCoordinator(library: library, sync: sync, feeds: feeds, environment: environment)
+            let grant = UUID()
+            coordinator.beginBackgroundGrant(grant, deadline: Date().addingTimeInterval(revoke ? 60 : -1))
+            coordinator.start()
+            coordinator.scenePhaseChanged(.active)
+            if revoke {
+                try await Task.sleep(for: .milliseconds(200))
+                let held = await fetches.count
+                XCTAssertEqual(held, 0, "A live grant owns the work")
+                await coordinator.revokeBackgroundGrant(grant)
+            }
+            var count = 0
+            for _ in 0..<40 where count == 0 {
+                try await Task.sleep(for: .milliseconds(50))
+                count = await fetches.count
+            }
+            XCTAssertGreaterThan(count, 0, revoke ? "Revoking a grant must resume scheduling"
+                                                   : "An expired grant must not block scheduling")
+            await coordinator.stop()
+        }
+    }
+
     private struct ConnectedFixture {
         let coordinator: AppMaintenanceCoordinator
         let environment: MaintenanceEnvironment
@@ -295,6 +335,11 @@ final class AppMaintenanceCoordinatorTests: XCTestCase {
         return ConnectedFixture(coordinator: coordinator, environment: environment,
                                 transport: transport, future: future)
     }
+}
+
+private actor FetchCounter {
+    private(set) var count = 0
+    func increment() { count += 1 }
 }
 
 private actor MaintenanceTransport: GPodderTransport {

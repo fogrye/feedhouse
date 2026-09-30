@@ -74,7 +74,7 @@ struct DiagnosticsView: View {
                         .frame(width: 18)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(podcast.title).lineLimit(1)
-                        Text("checked \(relative(podcast.lastFeedCheckedAt)) · next \(relative(podcast.nextFeedAttemptAt))")
+                        Text("checked \(relative(podcast.lastFeedCheckedAt)) · \(nextAttempt(podcast.nextFeedAttemptAt))")
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -148,6 +148,14 @@ struct DiagnosticsView: View {
     private func relative(_ date: Date?, none: String = "never") -> String {
         guard let date else { return none }
         return date.formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated))
+    }
+
+    private func nextAttempt(_ date: Date?) -> String {
+        guard let date else { return "due now" }
+        guard date < .now else { return "next \(relative(date))" }
+        let late = Duration.seconds(Date.now.timeIntervalSince(date))
+        return "overdue " + late.formatted(.units(allowed: [.days, .hours, .minutes, .seconds],
+                                                  width: .abbreviated, maximumUnitCount: 1))
     }
 
     private func run(_ work: @escaping @MainActor () async -> Void) {
