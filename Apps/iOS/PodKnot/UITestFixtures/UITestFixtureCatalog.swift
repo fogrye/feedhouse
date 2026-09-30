@@ -188,8 +188,20 @@ enum UITestFixtureCatalog {
         if resetsState {
             UserDefaults.standard.removeObject(forKey: "podknot.theme")
             UserDefaults.standard.removeObject(forKey: DurationDisplayStyle.storageKey)
-            UserDefaults.standard.removeObject(forKey: "playback.showTotalDuration")
+            UserDefaults.standard.removeObject(forKey: PlaybackPreferences.showTotalDurationKey)
+            UserDefaults.standard.removeObject(forKey: PlaybackPreferences.defaultRateKey)
+            UserDefaults.standard.removeObject(forKey: PlaybackPreferences.customRateKey)
+            UserDefaults.standard.removeObject(forKey: ICloudBackupService.enabledKey)
             UserDefaults.standard.removeObject(forKey: AddPodcastViewModel.recentSearchesKey)
+            for key in [
+                DownloadPreferences.autoDownloadKey, DownloadPreferences.autoDownloadSinceKey,
+                DownloadPreferences.wifiOnlyKey, DownloadPreferences.chargingOnlyKey,
+                DownloadPreferences.playedCleanupKey, DownloadPreferences.expiryKey,
+                DownloadPreferences.handledKey, DownloadPreferences.excludedPodcastsKey,
+                NotificationPreferences.enabledPodcastsKey
+            ] {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
             if ProcessInfo.processInfo.arguments.contains("--podknot-minutes-duration") {
                 UserDefaults.standard.set(
                     DurationDisplayStyle.minutes.rawValue,

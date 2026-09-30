@@ -42,13 +42,13 @@ final class PlaybackSpeedUITests: PodKnotUITestCase, @unchecked Sendable {
         XCTAssertEqual(speed.value as? String, "1.05×")
         app.buttons["player.grabber"].tap()
         tab("Settings").tap()
+        // The dialled speed lasts for this episode only; the default for new episodes is unchanged.
         let setting = app.descendants(matching: .any)["settings.rate"]
         XCTAssertTrue(setting.waitForExistence(timeout: 5))
-        setting.tap()
-        let custom = app.buttons["1.05×"]
-        XCTAssertTrue(custom.waitForExistence(timeout: 5))
-        custom.tap()
         XCTAssertTrue(setting.label.contains("1×"))
+        setting.tap()
+        XCTAssertTrue(app.buttons["1.5×"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["1.05×"].exists)
     }
 
     @MainActor

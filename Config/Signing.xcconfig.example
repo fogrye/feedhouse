@@ -1,2 +1,7 @@
 // Simulator builds need no team. For a device build or archive, add:
 // DEVELOPMENT_TEAM = ABCDE12345
+
+// iCloud (settings sync through key-value storage and the iCloud Backup folder) needs a paid developer team;
+// a Personal Team can't sign iCloud entitlements. Without this line the app builds without iCloud, everything
+// stays on the device, and the iCloud Backup toggle shows as unavailable.
+// PODKNOT_ICLOUD_ENTITLEMENTS = Apps/iOS/PodKnot/Supporting/PodKnot.entitlements

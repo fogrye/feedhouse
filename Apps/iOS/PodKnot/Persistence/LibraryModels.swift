@@ -12,14 +12,15 @@ struct StoredPodcast: Equatable, Sendable {
     let websiteURL: URL?
     let categories: [PodcastCategory]
     let copyright: String?
-    let notificationsEnabled: Bool
+    /// Identity across devices (`PodcastGUID`); `feedID` is only meaningful in this library.
+    let podcastGUID: String
     let lastFeedCheckedAt: Date?
     let nextFeedAttemptAt: Date?
     init(
         feedID: FeedID, requestedURL: URL, effectiveURL: URL, title: String,
         author: String?, description: String?, artworkURL: URL?, websiteURL: URL?,
         categories: [PodcastCategory], copyright: String?,
-        notificationsEnabled: Bool = false, lastFeedCheckedAt: Date? = nil,
+        podcastGUID: String? = nil, lastFeedCheckedAt: Date? = nil,
         nextFeedAttemptAt: Date? = nil
     ) {
         self.feedID = feedID
@@ -32,7 +33,7 @@ struct StoredPodcast: Equatable, Sendable {
         self.websiteURL = websiteURL
         self.categories = categories
         self.copyright = copyright
-        self.notificationsEnabled = notificationsEnabled
+        self.podcastGUID = podcastGUID ?? PodcastGUID.derived(from: effectiveURL)
         self.lastFeedCheckedAt = lastFeedCheckedAt
         self.nextFeedAttemptAt = nextFeedAttemptAt
     }

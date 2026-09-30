@@ -40,6 +40,8 @@ final class AppMaintenanceCoordinator {
     private(set) var nextRefreshDate: Date?
     private(set) var nextRepairDate: Date?
     var onScheduleChanged: (@MainActor (Date?, Date?) -> Void)?
+    /// Automatic downloads and cleanup share maintenance's power and network opportunities.
+    var downloadAutomation: DownloadAutomation?
 
     init(library: LibraryStore, sync: GPodderSyncService, feeds: FeedRefreshService,
          environment: MaintenanceEnvironment = MaintenanceEnvironment(),
@@ -197,6 +199,7 @@ final class AppMaintenanceCoordinator {
 
     private func opportunity() {
         guard started else { return }
+        downloadAutomation?.environmentChanged(environment.snapshot)
         scheduleRevision &+= 1
         let revision = scheduleRevision
         timer?.cancel()

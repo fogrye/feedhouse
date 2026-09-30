@@ -127,6 +127,7 @@ struct QueueView: View {
                             }
                             .accessibilityIdentifier(isPlayed ? "queue.markUnplayed" : "queue.markPlayed")
                             .disabled(episodeActions.pendingPlayedMutations.contains(row.episodeID))
+                            EpisodeDownloadMenuItem(episodeID: row.episodeID)
                             NavigationLink {
                                 EpisodeDetailView(
                                     episodeID: row.episodeID,

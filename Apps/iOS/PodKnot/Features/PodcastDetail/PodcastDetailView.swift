@@ -7,6 +7,7 @@ struct PodcastDetailView: View {
     @Environment(LibraryStore.self) private var libraryStore
     @Environment(FeedRefreshService.self) private var feedRefresh
     @Environment(EpisodeNotificationService.self) private var notifications
+    @AppStorage(NotificationPreferences.enabledPodcastsKey) private var notificationPodcastsData = Data()
     @Environment(PlayerProxy.self) private var player
     @Environment(StudioDirectory.self) private var studioDirectory
     let feedID: FeedID?
@@ -159,16 +160,18 @@ struct PodcastDetailView: View {
                             }
                             .accessibilityIdentifier("podcast.detail.about")
                             if let feedID {
+                                let notifies = NotificationPreferences.decode(notificationPodcastsData)?.contains(podcast.podcastGUID) ?? false
                                 Button(
                                     "New Episode Notifications",
-                                    systemImage: podcast.notificationsEnabled ? "bell.fill" : "bell.slash"
+                                    systemImage: notifies ? "bell.fill" : "bell.slash"
                                 ) {
-                                    viewModel.toggleNotifications(for: feedID, enabled: !podcast.notificationsEnabled,
+                                    viewModel.toggleNotifications(for: feedID, enabled: !notifies,
                                                                   notifications: notifications, refresh: feedRefresh)
                                 }
                                 .disabled(viewModel.isChangingNotifications)
-                                .accessibilityValue(podcast.notificationsEnabled ? "On" : "Off")
+                                .accessibilityValue(notifies ? "On" : "Off")
                                 .accessibilityIdentifier("podcast.notifications.toggle")
+                                PodcastAutoDownloadMenuItem(podcastGUID: podcast.podcastGUID)
                             }
                             Divider()
                             PodcastActionMenu(

@@ -144,6 +144,7 @@ struct HomeView: View {
                 viewModel.markPlayed(episode.id, actions: episodeActions)
             }
             .disabled(episodeActions.pendingPlayedMutations.contains(episode.id))
+            EpisodeDownloadMenuItem(episodeID: episode.id)
         }
         .accessibilityActions {
             Button("Add to Queue") {
@@ -189,6 +190,7 @@ struct HomeView: View {
                 Button("Add to Queue", systemImage: "text.badge.plus") {
                     player.addToQueue(episode.id)
                 }
+                EpisodeDownloadMenuItem(episodeID: episode.id)
             }
             .accessibilityActions {
                 Button("Mark as Played") {

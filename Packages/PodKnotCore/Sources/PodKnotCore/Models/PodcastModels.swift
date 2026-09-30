@@ -24,7 +24,14 @@ public struct Podcast: Codable, Hashable, Sendable {
     public let websiteURL: URL?
     public let categories: [PodcastCategory]
     public let copyright: String?
+    /// The feed's own `<podcast:guid>`, when it declares one.
+    public let declaredGUID: String?
     public let episodes: [Episode]
+
+    /// The podcast's identity across devices: its declared guid, or the one derived from its feed URL.
+    public var guid: String {
+        declaredGUID ?? PodcastGUID.derived(from: effectiveURL)
+    }
 
     public init(
         requestedURL: URL,
@@ -36,6 +43,7 @@ public struct Podcast: Codable, Hashable, Sendable {
         websiteURL: URL? = nil,
         categories: [PodcastCategory] = [],
         copyright: String? = nil,
+        declaredGUID: String? = nil,
         episodes: [Episode]
     ) {
         self.requestedURL = requestedURL
@@ -48,10 +56,12 @@ public struct Podcast: Codable, Hashable, Sendable {
         self.episodes = episodes
         self.categories = categories
         self.copyright = copyright
+        self.declaredGUID = PodcastGUID.declared(declaredGUID)
     }
 
     private enum CodingKeys: String, CodingKey {
         case requestedURL, effectiveURL, title, author, description, artworkURL, websiteURL, episodes, categories, copyright
+        case declaredGUID
     }
 
     public init(from decoder: Decoder) throws {
@@ -66,6 +76,7 @@ public struct Podcast: Codable, Hashable, Sendable {
         episodes = try container.decode([Episode].self, forKey: .episodes)
         categories = try container.decodeIfPresent([PodcastCategory].self, forKey: .categories) ?? []
         copyright = try container.decodeIfPresent(String.self, forKey: .copyright)
+        declaredGUID = try container.decodeIfPresent(String.self, forKey: .declaredGUID)
     }
 
 }

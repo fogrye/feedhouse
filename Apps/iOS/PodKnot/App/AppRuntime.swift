@@ -18,6 +18,7 @@ final class AppRuntime {
     let discoveryClients: DiscoveryClients
     let studioDirectory: StudioDirectory
     let discoverDirectory: DiscoverDirectory
+    let backupService: ICloudBackupService
     private let usesConnectedGPodderFixture: Bool
 
     private init(
@@ -32,6 +33,7 @@ final class AppRuntime {
         notificationService: EpisodeNotificationService,
         maintenance: AppMaintenanceCoordinator,
         discoveryClients: DiscoveryClients,
+        backupService: ICloudBackupService,
         usesConnectedGPodderFixture: Bool
     ) {
         self.downloadService = downloadService
@@ -51,6 +53,7 @@ final class AppRuntime {
         self.episodeActions = EpisodeActions(library: libraryStore, player: playerProxy)
         self.studioDirectory = StudioDirectory(client: discoveryClients.directory)
         self.discoverDirectory = DiscoverDirectory(client: discoveryClients.directory)
+        self.backupService = backupService
         self.usesConnectedGPodderFixture = usesConnectedGPodderFixture
     }
 
@@ -59,13 +62,14 @@ final class AppRuntime {
 #if DEBUG
         let scenario = UITestFixtureCatalog.currentScenario
         let libraryStore: LibraryStore
+        var restoredFromBackup = false
         if let scenario {
             libraryStore = try await UITestFixtureCatalog.makeLibraryStore(for: scenario)
             if UITestFixtureCatalog.resetsState {
                 try await UITestFixtureCatalog.seed(scenario, into: libraryStore)
             }
         } else {
-            libraryStore = try await LibraryStore.open()
+            (libraryStore, restoredFromBackup) = try await openLibrary()
         }
         let fixtureEngine = scenario.map { UITestFixtureCatalog.playbackEngine(for: $0) }
         let engine: any PlaybackEngine = fixtureEngine ?? AVPlayerPlaybackEngine()
@@ -78,7 +82,7 @@ final class AppRuntime {
             rss: scenario.map { UITestFixtureCatalog.rssClient(for: $0) } ?? RSSClient()
         )
 #else
-        let libraryStore = try await LibraryStore.open()
+        let (libraryStore, restoredFromBackup) = try await openLibrary()
         let engine: any PlaybackEngine = AVPlayerPlaybackEngine()
         let downloadDirectory: URL? = nil
         let downloadSessionConfiguration: URLSessionConfiguration? = nil
@@ -97,8 +101,19 @@ final class AppRuntime {
 #else
         downloadService.restore()
 #endif
+        if restoredFromBackup {
+            // Downloaded audio isn't in the backup; drop records whose files aren't on this device.
+            for (episodeID, item) in downloadService.items where item.state == .failed(.missingFile) {
+                await downloadService.remove(episodeID)
+            }
+        }
+        migrateLegacyDefaultRate(from: libraryStore)
+        let statistics = ListeningStatistics(
+            fileURL: libraryStore.storeURL == nil ? nil : try? ListeningStatistics.defaultFileURL
+        )
         let playbackController = PlaybackController(
-            library: libraryStore, downloads: downloadService, engine: engine
+            library: libraryStore, downloads: downloadService, engine: engine, statistics: statistics,
+            defaultRate: { PlaybackPreferences.defaultRate() }
         )
         let playerProxy = PlayerProxy(controller: playbackController, artworkStore: artworkStore)
         let systemAudioBridge = SystemAudioBridge(controller: playbackController, artworkStore: artworkStore)
@@ -128,6 +143,24 @@ final class AppRuntime {
         let maintenance = AppMaintenanceCoordinator(
             library: libraryStore, sync: syncService, feeds: feedRefreshService
         )
+        let downloadAutomation = DownloadAutomation(library: libraryStore, downloads: downloadService)
+        feedRefreshService.attachDownloadAutomation(downloadAutomation)
+        maintenance.downloadAutomation = downloadAutomation
+#if DEBUG
+        // Fixture runs reset download settings; they must not reach the listener's iCloud.
+        let syncsSettings = scenario == nil
+#else
+        let syncsSettings = true
+#endif
+        // Seeds the notification setting from the library before iCloud's copy is read.
+        await notificationService.migrateLegacyPreference()
+        // Settings follow the listener only while iCloud Backup is on; the backup service starts and stops it.
+        let cloudSettings = syncsSettings ? CloudSettingsSync(keys: SyncedSettings.keys) : nil
+        downloadAutomation.cloudSettings = cloudSettings
+        let backupService = ICloudBackupService(
+            library: libraryStore, statistics: statistics,
+            staging: syncsSettings ? try? restoreStaging() : nil, settingsSync: cloudSettings
+        )
         playbackController.bindPlaybackBoundary { [weak maintenance] in
             maintenance?.playbackBoundary()
         }
@@ -137,14 +170,63 @@ final class AppRuntime {
             playerProxy: playerProxy, systemAudioBridge: systemAudioBridge,
             feedRefreshService: feedRefreshService, notificationService: notificationService,
             maintenance: maintenance, discoveryClients: discoveryClients,
+            backupService: backupService,
             usesConnectedGPodderFixture: usesConnectedGPodderFixture
         )
+    }
+
+    private static func restoreStaging() throws -> LibraryRestoreStaging {
+        try LibraryRestoreStaging.standard(
+            storeURL: LibraryDatabase.defaultStoreURL(), statisticsURL: ListeningStatistics.defaultFileURL
+        )
+    }
+
+    /// Applies a restore staged from iCloud before the store opens, falling back to the replaced library.
+    private static func openLibrary() async throws -> (LibraryStore, restored: Bool) {
+        let staging = try restoreStaging()
+        let restored: Bool
+        do {
+            restored = try staging.apply()
+        } catch {
+            Diagnostics.log(.lifecycle, "Restore from backup could not be applied: \(error)")
+            restored = false
+        }
+        guard restored else { return (try await LibraryStore.open(), false) }
+        let libraryStore: LibraryStore
+        do {
+            libraryStore = try await LibraryStore.open()
+        } catch {
+            Diagnostics.log(.lifecycle, "Restored library failed to open: \(error)")
+            staging.rollback()
+            return (try await LibraryStore.open(), false)
+        }
+        // Downloads aren't in a backup: keep this iPhone's own files where the restored library has the episode.
+        let known = Set(libraryStore.snapshot.episodes.map(\.id))
+        for (episodeID, download) in staging.replacedDownloads() where known.contains(episodeID) {
+            try? await libraryStore.recordDownload(
+                episodeID: episodeID, relativePath: download.relativePath, byteCount: download.byteCount
+            )
+        }
+        if let settings = staging.stagedSettings { SyncedSettings.apply(settings, to: .standard) }
+        staging.commit()
+        // Backups made before sanitizing carried the source device's gPodder account; it belongs to that device.
+        try? await libraryStore.removeSyncAccount()
+        return (libraryStore, true)
+    }
+
+    /// The default speed used to be the last speed saved with the playback session; it's a setting now.
+    private static func migrateLegacyDefaultRate(from library: LibraryStore, defaults: UserDefaults = .standard) {
+        guard library.storeURL != nil, defaults.object(forKey: PlaybackPreferences.defaultRateKey) == nil else { return }
+        let rate = library.snapshot.rate
+        defaults.set(rate.isFinite && rate > 0 ? rate : 1, forKey: PlaybackPreferences.defaultRateKey)
     }
 
     func start(appDelegate: AppDelegate) async {
         await artworkStore.maintain()
         await gPodderSyncService.restore()
         appDelegate.connect(self)
+        // Resolving iCloud can wait on the network; keep it off the launch path.
+        Task { await backupService.refresh() }
         if !usesConnectedGPodderFixture { maintenance.start() }
         companion.start()
         await notificationService.deliverPending()

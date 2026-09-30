@@ -79,6 +79,7 @@ public struct RSSFeedParser: Sendable {
             websiteURL: delegate.channel.websiteURL,
             categories: delegate.channel.categories,
             copyright: delegate.channel.copyright,
+            declaredGUID: delegate.channel.guid,
             episodes: episodes
         ))
     }
@@ -146,6 +147,7 @@ private final class Delegate: NSObject, XMLParserDelegate {
         var websiteURL: URL?
         var categories = [PodcastCategory]()
         var copyright: String?
+        var guid: String?
         private var seenCategories = Set<PodcastCategory>()
 
         mutating func addCategory(_ category: PodcastCategory) {
@@ -294,6 +296,7 @@ private final class Delegate: NSObject, XMLParserDelegate {
         case ["rss", "channel", "description"], ["rss", "channel", "itunes:summary"]:
             channel.description = value
         case ["rss", "channel", "copyright"]: channel.copyright = value
+        case ["rss", "channel", "podcast:guid"]: channel.guid = value
         case ["rss", "channel", "image", "url"]:
             channel.artworkURL = value.flatMap(URL.init(string:))
         case ["rss", "channel", "link"]:

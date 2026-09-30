@@ -8,7 +8,7 @@ struct PlaybackProgressView: View {
     let chapters: [Chapter]
     let onOpenChapters: (() -> Void)?
     let showsChapterHeading: Bool
-    @AppStorage("playback.showTotalDuration") private var showTotalDuration = false
+    @AppStorage(PlaybackPreferences.showTotalDurationKey) private var showTotalDuration = false
     @AppStorage(AppTheme.storageKey) private var themeRawValue = AppTheme.petrol.rawValue
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 

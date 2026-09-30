@@ -1121,6 +1121,69 @@ final class PlaybackControllerTests: XCTestCase {
     }
 
     @MainActor
+    func testEachEpisodeStartsAtTheDefaultSpeedWhilePlayerSpeedLastsForItsSession() async throws {
+        let fixture = try await makeFixture()
+        let engine = ManualPlaybackEngine()
+        var defaultRate = 1.5
+        let controller = PlaybackController(library: fixture.store, engine: engine, defaultRate: { defaultRate })
+
+        controller.playEpisode(fixture.firstEpisode)
+        XCTAssertEqual(controller.projection.playback.rate, 1.5)
+        controller.setRate(2)
+        controller.pausePlayback()
+        controller.playEpisode(fixture.firstEpisode)
+        XCTAssertEqual(controller.projection.playback.rate, 2, "the same episode keeps its session speed")
+
+        defaultRate = 1.25
+        controller.playEpisode(fixture.secondEpisode)
+        XCTAssertEqual(controller.projection.playback.rate, 1.25)
+        try await controller.flushPersistence()
+
+        let relaunched = PlaybackController(library: fixture.store, engine: ManualPlaybackEngine(), defaultRate: { 1 })
+        XCTAssertEqual(relaunched.projection.playback.rate, 1.25, "a restored session keeps its speed")
+    }
+
+    @MainActor
+    func testListeningStatisticsCountsPlaybackButNotPauseBufferOrSeek() async throws {
+        let fixture = try await makeFixture()
+        let statisticsURL = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: statisticsURL) }
+        var uptime: TimeInterval = 1_000
+        let statistics = ListeningStatistics(fileURL: statisticsURL, clock: { uptime })
+        let engine = ManualPlaybackEngine()
+        let controller = PlaybackController(library: fixture.store, engine: engine, statistics: statistics)
+        controller.playEpisode(fixture.firstEpisode)
+        let identity = try XCTUnwrap(controller.projection.playback.identity)
+        engine.emitPrepared(duration: 100, identity: identity)
+
+        uptime += 5
+        engine.emitTime(5)
+        XCTAssertEqual(statistics.secondsListened(to: fixture.firstEpisode.feedID), 5)
+        engine.emitBuffering()
+        uptime += 8
+        engine.emitTime(5)
+        engine.emitBuffering(false)
+        uptime += 3
+        engine.emitTime(8)
+        controller.pausePlayback()
+        uptime += 12
+        engine.emitTime(8)
+        XCTAssertEqual(statistics.secondsListened(to: fixture.firstEpisode.feedID), 8)
+
+        controller.seek(to: 75)
+        controller.resumePlayback()
+        uptime += 4
+        engine.emitTime(79)
+        controller.saveForBackground()
+        XCTAssertEqual(statistics.secondsListened(to: fixture.firstEpisode.feedID), 12)
+        let restored = ListeningStatistics(fileURL: statisticsURL)
+        XCTAssertEqual(restored.secondsListened(to: fixture.firstEpisode.feedID), 12)
+
+        engine.emitTime(10, identity: PlaybackIdentity(episodeID: fixture.firstEpisode, itemGeneration: 0))
+        XCTAssertEqual(statistics.secondsListened(to: fixture.firstEpisode.feedID), 12)
+    }
+
+    @MainActor
     private func commitRemoteActions(
         in store: LibraryStore,
         _ actions: [GPodderEpisodeAction],

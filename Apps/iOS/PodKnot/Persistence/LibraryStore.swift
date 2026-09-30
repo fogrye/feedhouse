@@ -8,6 +8,8 @@ private struct CompanionPlaybackActive: Error {}
 @Observable
 final class LibraryStore {
     @ObservationIgnored private let database: LibraryDatabase
+    /// The on-disk SwiftData store, or nil for an in-memory library.
+    @ObservationIgnored let storeURL: URL?
     @ObservationIgnored private var submissionTail: Task<Void, Never>?
     private(set) var snapshot: LibrarySnapshot
     private(set) var libraryList: LibraryListProjection
@@ -16,8 +18,11 @@ final class LibraryStore {
     @ObservationIgnored var onCompanionListeningChanged: (@MainActor (EpisodeListeningChange) -> Void)?
     @ObservationIgnored var onNotificationsSuppressed: (@MainActor (FeedID) -> Void)?
 
-    private init(database: LibraryDatabase, snapshot: LibrarySnapshot, libraryList: LibraryListProjection) {
+    private init(
+        database: LibraryDatabase, storeURL: URL?, snapshot: LibrarySnapshot, libraryList: LibraryListProjection
+    ) {
         self.database = database
+        self.storeURL = storeURL
         self.snapshot = snapshot
         self.libraryList = libraryList
     }
@@ -28,9 +33,11 @@ final class LibraryStore {
         saveHook: (@Sendable () throws -> Void)? = nil
     ) async throws -> LibraryStore {
         let database = LibraryDatabase()
-        let initial = try await database.open(storeURL: storeURL, inMemory: inMemory, saveHook: saveHook)
+        let resolvedURL = inMemory ? nil : try storeURL ?? LibraryDatabase.defaultStoreURL()
+        let initial = try await database.open(storeURL: resolvedURL, inMemory: inMemory, saveHook: saveHook)
         return LibraryStore(
             database: database,
+            storeURL: resolvedURL,
             snapshot: initial.snapshot!,
             libraryList: initial.libraryList!
         )
@@ -297,33 +304,39 @@ final class LibraryStore {
     }
 
     @discardableResult
+    /// `notificationsEnabled` is the podcast's notification setting; the watch, which has no alerts, leaves it off.
     func commitFeedRefresh(
         feedID: FeedID, outcome: FeedRefreshCommitOutcome,
-        at date: Date, alertsAuthorized: Bool
+        at date: Date, alertsAuthorized: Bool, notificationsEnabled: Bool = false
     ) async throws -> FeedRefreshCommitResult {
         try await submit { try $0.commitFeedRefresh(
-            feedID: feedID, outcome: outcome, at: date, alertsAuthorized: alertsAuthorized
+            feedID: feedID, outcome: outcome, at: date,
+            alertsAuthorized: alertsAuthorized, notificationsEnabled: notificationsEnabled
         ) }.value
     }
 
-    func setNotificationsEnabled(_ enabled: Bool, for feedID: FeedID) async throws {
-        try await submit { try $0.setNotificationsEnabled(enabled, for: feedID) }.value
+    func notificationsChanged(_ enabled: Bool, for feedID: FeedID) async throws {
+        try await submit { try $0.notificationsChanged(enabled, for: feedID) }.value
         if !enabled { onNotificationsSuppressed?(feedID) }
+    }
+
+    func legacyNotificationFeeds() async throws -> [FeedID] {
+        try await submit { try $0.legacyNotificationFeeds() }.value
     }
 
     func notificationIdentifiers(for feedID: FeedID) async throws -> [String] {
         try await submit { try $0.notificationIdentifiers(for: feedID) }.value
     }
 
-    func pendingNotificationCandidates() async throws -> [EpisodeNotificationCandidate] {
-        try await submit { try $0.pendingNotificationCandidates() }.value
+    func pendingNotificationCandidates(enabledFeeds: Set<FeedID>) async throws -> [EpisodeNotificationCandidate] {
+        try await submit { try $0.pendingNotificationCandidates(enabledFeeds: enabledFeeds) }.value
     }
 
-    func notificationEligibility(id: EpisodeID) async throws -> Bool {
-        try await submit { try $0.notificationEligibility(id: id) }.value
+    func notificationEligibility(id: EpisodeID, enabledFeeds: Set<FeedID>) async throws -> Bool {
+        try await submit { try $0.notificationEligibility(id: id, enabledFeeds: enabledFeeds) }.value
     }
 
-    func markNotificationSubmitted(id: EpisodeID) async throws -> Bool {
-        try await submit { try $0.markNotificationSubmitted(id: id) }.value
+    func markNotificationSubmitted(id: EpisodeID, enabledFeeds: Set<FeedID>) async throws -> Bool {
+        try await submit { try $0.markNotificationSubmitted(id: id, enabledFeeds: enabledFeeds) }.value
     }
 }

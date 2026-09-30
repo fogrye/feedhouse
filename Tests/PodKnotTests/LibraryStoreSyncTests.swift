@@ -175,11 +175,12 @@ final class LibraryStoreSyncTests: XCTestCase {
         let library = try await LibraryStore.open(storeURL: storeURL)
         let followed = try await library.follow(localPodcast)
         let feedID = try XCTUnwrap(followID(followed))
-        try await library.setNotificationsEnabled(true, for: feedID)
+        try await library.notificationsChanged(true, for: feedID)
         let time = Date()
         try await library.commitFeedRefresh(feedID: feedID,
-            outcome: .modified(localPodcast, FeedResponseMetadata()), at: time, alertsAuthorized: true)
-        let initial = try await library.pendingNotificationCandidates()
+            outcome: .modified(localPodcast, FeedResponseMetadata()), at: time, alertsAuthorized: true,
+            notificationsEnabled: true)
+        let initial = try await library.pendingNotificationCandidates(enabledFeeds: [feedID])
         XCTAssertTrue(initial.isEmpty)
         let next = Podcast(
             requestedURL: feedURL, effectiveURL: feedURL, title: "Local",
@@ -190,11 +191,11 @@ final class LibraryStoreSyncTests: XCTestCase {
         )
         try await library.commitFeedRefresh(feedID: feedID,
             outcome: .modified(next, FeedResponseMetadata()), at: time.addingTimeInterval(3600),
-            alertsAuthorized: true)
-        let candidates = try await library.pendingNotificationCandidates()
+            alertsAuthorized: true, notificationsEnabled: true)
+        let candidates = try await library.pendingNotificationCandidates(enabledFeeds: [feedID])
         XCTAssertEqual(candidates.map(\.episodeID.guid), ["new"])
         try await library.unfollow(feedID: feedID)
-        let eligible = try await library.notificationEligibility(id: candidates[0].episodeID)
+        let eligible = try await library.notificationEligibility(id: candidates[0].episodeID, enabledFeeds: [feedID])
         XCTAssertFalse(eligible)
     }
 

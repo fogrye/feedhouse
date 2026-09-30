@@ -9,6 +9,8 @@ final class PlaybackController {
     private let library: LibraryStore
     private let downloads: DownloadService?
     private let engine: any PlaybackEngine
+    let listeningStatistics: ListeningStatistics
+    private let defaultRate: () -> Double
     private let now: () -> Date
     private weak var proxy: PlayerProxy?
     private weak var systemAudioBridge: SystemAudioBridge?
@@ -56,11 +58,15 @@ final class PlaybackController {
         library: LibraryStore,
         downloads: DownloadService? = nil,
         engine: any PlaybackEngine,
+        statistics: ListeningStatistics = ListeningStatistics(),
+        defaultRate: @escaping () -> Double = { 1 },
         now: @escaping () -> Date = Date.init
     ) {
         self.library = library
+        self.defaultRate = defaultRate
         self.downloads = downloads
         self.engine = engine
+        self.listeningStatistics = statistics
         self.now = now
         engine.eventHandler = { [weak self] event in
             self?.receive(event)
@@ -194,6 +200,8 @@ final class PlaybackController {
             reject(.durationUnavailable)
             return
         }
+        statisticsCheckpoint()
+        listeningStatistics.suspendForSeek()
         let generation = seekState.beginUser(paused: state == .paused)
         engine.seek(
             to: ProgressRules.clampedPosition(target, duration: duration),
@@ -208,6 +216,7 @@ final class PlaybackController {
             reject(.invalidRate)
             return
         }
+        statisticsCheckpoint()
         self.rate = rate
         engine.setRate(rate)
         persist()
@@ -340,6 +349,8 @@ final class PlaybackController {
     }
 
     func saveForBackground() {
+        statisticsCheckpoint()
+        listeningStatistics.flush()
         if pendingReplayGeneration != nil || seekState.awaitingExplicitSelection
             || seekState.suppressTime || seekState.isResetPending
             || seekState.isUserPending || seekState.isResumePending {
@@ -389,12 +400,18 @@ final class PlaybackController {
         forceReplay: Bool = false,
         explicitStart: Bool = false
     ) {
+        statisticsCheckpoint()
         let previous = current
         if capturePreviousPosition, pendingReplayGeneration != itemGeneration,
            let previous, previous.episodeID != source.episodeID {
             if let enginePosition = engine.currentPosition() { updatePosition(enginePosition) }
             persistCheckpoint(.switchEpisode)
             notifyPlaybackBoundary()
+        }
+        // Speed belongs to the playback session: another episode starts at the default speed,
+        // while retrying, replaying or restoring the same one keeps the speed chosen for it.
+        if !restoring, previous?.episodeID != source.episodeID, let defaultRate = Self.validRate(defaultRate()) {
+            rate = defaultRate
         }
         let interruptedCompleted = previous != nil
             && ProgressRules.isComplete(position: self.position, duration: observedDuration ?? duration)
@@ -424,6 +441,7 @@ final class PlaybackController {
         self.position = !explicitStart && !restoring && (forceReplay || source.isPlayed) ? 0
             : (explicitStart ? nil : resumedPosition) ?? (position.isFinite ? max(0, position) : 0)
         hasUnpersistedListeningSample = false
+        listeningStatistics.begin(feedID: source.episodeID.feedID, position: self.position)
         let replay = !restoring && shouldPlay && (source.isPlayed || forceReplay)
         if replay {
             pendingReplayGeneration = generation
@@ -469,6 +487,7 @@ final class PlaybackController {
             reject(.noCurrentEpisode)
             return
         }
+        statisticsCheckpoint()
         if state != .paused { pausedAt = now() }
         shouldAutoplay = false
         engine.pause()
@@ -507,6 +526,7 @@ final class PlaybackController {
         if rewind, let identity {
             let target = max(0, position - 15)
             if target < position {
+                listeningStatistics.suspendForSeek()
                 let generation = seekState.beginResume()
                 shouldAutoplay = true
                 engine.seek(to: target, identity: identity, seekGeneration: generation)
@@ -567,6 +587,10 @@ final class PlaybackController {
         case .prepared, .transport, .buffering, .failed:
             handleStateEvent(event)
         case let .time(eventIdentity, eventPosition):
+            if isCurrent(eventIdentity), seekState.pending == nil, !seekState.suppressTime,
+               !seekState.awaitingExplicitSelection, pendingReplayGeneration == nil {
+                listeningStatistics.observe(position: eventPosition, playing: state == .playing, rate: rate)
+            }
             handleTime(identity: eventIdentity, position: eventPosition)
         case let .ended(eventIdentity, eventPosition):
             handleEnd(identity: eventIdentity, position: eventPosition)
@@ -580,6 +604,7 @@ final class PlaybackController {
         case .interruptionBegan:
             wasPlayingBeforeInterruption = state == .playing || state == .buffering
             if wasPlayingBeforeInterruption { pausedAt = now() }
+            statisticsCheckpoint()
             shouldAutoplay = false
             engine.pause()
             state = .paused
@@ -623,6 +648,7 @@ final class PlaybackController {
 
     private func handleTransport(identity eventIdentity: PlaybackIdentity, isPlaying: Bool) {
         guard isCurrent(eventIdentity), state != .failed else { return }
+        statisticsCheckpoint()
         if isPlaying {
             if state != .buffering { state = .playing }
         } else {
@@ -630,6 +656,7 @@ final class PlaybackController {
             state = .paused
             shouldAutoplay = false
         }
+        statisticsCheckpoint()
         publish()
     }
 
@@ -637,18 +664,23 @@ final class PlaybackController {
         guard isCurrent(eventIdentity), state != .failed, shouldAutoplay else { return }
         if isBuffering {
             guard state != .buffering else { return }
+            statisticsCheckpoint()
             state = .buffering
         } else if state == .buffering {
+            statisticsCheckpoint()
             state = .playing
         } else {
             return
         }
+        statisticsCheckpoint()
         publish()
     }
 
     private func handleFailure(identity eventIdentity: PlaybackIdentity, failure playbackFailure: PlaybackFailure) {
         guard isCurrent(eventIdentity) else { return }
+        statisticsCheckpoint()
         state = .failed
+        statisticsCheckpoint()
         failure = playbackFailure
         shouldAutoplay = false
         persist()
@@ -692,6 +724,7 @@ final class PlaybackController {
         guard isCurrent(eventIdentity),
               let intent = seekState.consumeCompletion(generation: eventSeekGeneration, succeeded: succeeded)
         else { return }
+        listeningStatistics.observe(position: eventPosition, playing: state == .playing, rate: rate)
         switch intent {
         case let .listeningReset(resumeAfterSeek):
             if succeeded {
@@ -740,6 +773,7 @@ final class PlaybackController {
         guard isCurrent(eventIdentity), !seekState.awaitingExplicitSelection,
               !seekState.suppressTime, !seekState.isResetPending,
               let current else { return }
+        statisticsCheckpoint(position: eventPosition)
         if let actualEnd = eventPosition.flatMap(Self.validDuration) {
             observedDuration = actualEnd
             duration = actualEnd
@@ -777,6 +811,8 @@ final class PlaybackController {
     }
 
     private func stopPlayback(keepingPosition: Bool = false) {
+        statisticsCheckpoint()
+        listeningStatistics.flush()
         itemGeneration &+= 1
         seekState.invalidate()
         queue = QueueState()
@@ -828,6 +864,7 @@ final class PlaybackController {
         sleepTask?.cancel()
         sleepTask = nil
         shouldAutoplay = false
+        statisticsCheckpoint()
         if let enginePosition = engine.currentPosition(), updatePosition(enginePosition) {
             hasUnpersistedListeningSample = true
         }
@@ -923,6 +960,8 @@ final class PlaybackController {
               changedPass || remotePausedCursorChanged else { return }
         didReachEnd = false
         let wasPlaying = state == .playing || state == .buffering
+        statisticsCheckpoint()
+        listeningStatistics.suspendForSeek()
         engine.pause()
         shouldAutoplay = wasPlaying
         state = .paused
@@ -933,6 +972,15 @@ final class PlaybackController {
         guard let identity else { return }
         let generation = seekState.beginListeningReset(resumeAfterSeek: wasPlaying)
         engine.seek(to: target, identity: identity, seekGeneration: generation)
+    }
+
+    private func statisticsCheckpoint(position: TimeInterval? = nil) {
+        guard current != nil else { return }
+        listeningStatistics.observe(
+            position: position ?? engine.currentPosition() ?? self.position,
+            playing: state == .playing,
+            rate: rate
+        )
     }
 
     private var metadata: PlaybackSessionMetadata {

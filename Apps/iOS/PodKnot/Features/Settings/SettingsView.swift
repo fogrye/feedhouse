@@ -8,22 +8,21 @@ struct SettingsView: View {
         self.onPlaybackDockScroll = onPlaybackDockScroll
     }
 
-    @Environment(PlayerProxy.self) private var player
     @Environment(LibraryStore.self) private var library
     @Environment(ArtworkStore.self) private var artworkStore
 
     @AppStorage(AppTheme.storageKey) private var themeRawValue = AppTheme.petrol.rawValue
     @AppStorage(DurationDisplayStyle.storageKey)
     private var durationDisplayStyleRawValue = DurationDisplayStyle.hoursMinutesSeconds.rawValue
-    @AppStorage("playback.customRate") private var customRate = 0.0
+    @AppStorage(PlaybackPreferences.defaultRateKey) private var defaultRate = 1.0
     @State private var viewModel = SettingsViewModel()
 
     var body: some View {
         Form {
             Section("Playback") {
-                Picker("Default Playback Speed", selection: rate) {
-                    ForEach(PlaybackSpeedRates.options(custom: customRate), id: \.self) { option in
-                        Text(rateLabel(option.displayed)).tag(option.displayed)
+                Picker("Default Playback Speed", selection: $defaultRate) {
+                    ForEach(defaultRateOptions, id: \.self) { rate in
+                        Text(rateLabel(rate)).tag(rate)
                     }
                 }
                 .accessibilityIdentifier("settings.rate")
@@ -50,14 +49,18 @@ struct SettingsView: View {
             }
 
             Section("SYNC & STORAGE") {
-                HStack {
-                    VStack(alignment: .leading) {
-                        Text("On this iPhone")
-                        Text("Primary")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                NavigationLink {
+                    LibraryStorageView()
+                } label: {
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text("On this iPhone")
+                            Text(backup.isEnabled ? "iCloud Backup on" : "Primary")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
                     }
-                    Spacer()
                 }
                 .accessibilityIdentifier("settings.sync.local")
 
@@ -86,14 +89,7 @@ struct SettingsView: View {
                 .accessibilityIdentifier("settings.subscriptions.export")
             }
 
-            Section("Downloads") {
-                NavigationLink {
-                    DownloadsView(onPlaybackDockScroll: onPlaybackDockScroll)
-                } label: {
-                    Label("Downloads", systemImage: "arrow.down.circle")
-                }
-                .accessibilityIdentifier("settings.downloads")
-            }
+            DownloadsSettingsSection(onPlaybackDockScroll: onPlaybackDockScroll)
 
             Section {
                 LabeledContent(
@@ -122,7 +118,9 @@ struct SettingsView: View {
             }
 
             Section("Privacy") {
-                Text("Your library and downloads stay on this device.")
+                Text(backup.isEnabled
+                    ? "Your library and settings are backed up to your iCloud. Downloads stay on this device."
+                    : "Your library and downloads stay on this device.")
             }
 
             if Diagnostics.isEnabled {
@@ -162,16 +160,14 @@ struct SettingsView: View {
     }
 
     @Environment(GPodderSyncService.self) private var gPodderSync
+    @Environment(ICloudBackupService.self) private var backup
 
 
-    private var rate: Binding<Double> {
-        Binding(
-            get: { player.playback.rate },
-            set: { value in
-                viewModel.setRate(value, customRate: customRate, player: player)
-                customRate = 0
-            }
-        )
+    /// New episodes start at this speed; the player's speed only lasts for the episode it was set on.
+    private var defaultRateOptions: [Double] {
+        PlaybackSpeedRates.presets.contains(defaultRate)
+            ? PlaybackSpeedRates.presets
+            : (PlaybackSpeedRates.presets + [defaultRate]).sorted()
     }
 
 

@@ -6,15 +6,38 @@ import PodKnotCore
 
 final class EpisodeNotificationServiceTests: XCTestCase {
     private var directory: URL!
+    private var defaultsSuite: String!
+    /// Holds the notification setting for the test, which is kept outside the library.
+    private var defaults: UserDefaults!
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
     override func setUpWithError() throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defaultsSuite = "EpisodeNotificationServiceTests.\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: defaultsSuite)
     }
 
     override func tearDownWithError() throws {
         try? FileManager.default.removeItem(at: directory)
+        defaults.removePersistentDomain(forName: defaultsSuite)
+    }
+
+    /// Turns a podcast's notifications on the way the service does: the setting, then the library's state.
+    @MainActor
+    private func enable(_ feedID: FeedID, in store: LibraryStore) async throws {
+        let guid = try XCTUnwrap(store.podcast(feedID: feedID)).podcastGUID
+        NotificationPreferences.setEnabled(true, podcastGUID: guid, in: defaults)
+        try await store.notificationsChanged(true, for: feedID)
+        stores[feedID] = store
+    }
+
+    private var stores: [FeedID: LibraryStore] = [:]
+
+    @MainActor
+    private func notifies(_ feedID: FeedID) -> Bool {
+        guard let guid = stores[feedID]?.podcast(feedID: feedID)?.podcastGUID else { return false }
+        return NotificationPreferences.enabledPodcasts(in: defaults)?.contains(guid) ?? false
     }
 
     @MainActor
@@ -25,14 +48,14 @@ final class EpisodeNotificationServiceTests: XCTestCase {
             return XCTFail("Expected follow")
         }
         let center = RecordingEpisodeCenter()
-        let notifications = EpisodeNotificationService(libraryStore: store, center: center)
-        try await store.setNotificationsEnabled(true, for: feedID)
-        try await store.commitFeedRefresh(feedID: feedID, outcome: .modified(feed, FeedResponseMetadata()), at: now, alertsAuthorized: true)
+        let notifications = EpisodeNotificationService(libraryStore: store, center: center, defaults: defaults)
+        try await enable(feedID, in: store)
+        try await store.commitFeedRefresh(feedID: feedID, outcome: .modified(feed, FeedResponseMetadata()), at: now, alertsAuthorized: true, notificationsEnabled: notifies(feedID))
         await notifications.deliverPending()
         XCTAssertTrue(center.added.isEmpty, "First ingestion establishes a silent baseline")
 
         let updated = makeFeed(["old", "new"])
-        try await store.commitFeedRefresh(feedID: feedID, outcome: .modified(updated, FeedResponseMetadata()), at: now.addingTimeInterval(3_600), alertsAuthorized: true)
+        try await store.commitFeedRefresh(feedID: feedID, outcome: .modified(updated, FeedResponseMetadata()), at: now.addingTimeInterval(3_600), alertsAuthorized: true, notificationsEnabled: notifies(feedID))
         async let first: Void = notifications.deliverPending()
         async let second: Void = notifications.deliverPending()
         _ = await (first, second)
@@ -52,12 +75,12 @@ final class EpisodeNotificationServiceTests: XCTestCase {
         guard case let .followed(feedID) = try await store.follow(original) else {
             return XCTFail("Expected follow")
         }
-        try await store.setNotificationsEnabled(true, for: feedID)
-        try await store.commitFeedRefresh(feedID: feedID, outcome: .modified(original, FeedResponseMetadata()), at: now, alertsAuthorized: true)
-        try await store.commitFeedRefresh(feedID: feedID, outcome: .modified(makeFeed(["old", "new"]), FeedResponseMetadata()), at: now.addingTimeInterval(3_600), alertsAuthorized: true)
+        try await enable(feedID, in: store)
+        try await store.commitFeedRefresh(feedID: feedID, outcome: .modified(original, FeedResponseMetadata()), at: now, alertsAuthorized: true, notificationsEnabled: notifies(feedID))
+        try await store.commitFeedRefresh(feedID: feedID, outcome: .modified(makeFeed(["old", "new"]), FeedResponseMetadata()), at: now.addingTimeInterval(3_600), alertsAuthorized: true, notificationsEnabled: notifies(feedID))
         let center = RecordingEpisodeCenter()
         center.holdAdds = true
-        let notifications = EpisodeNotificationService(libraryStore: store, center: center)
+        let notifications = EpisodeNotificationService(libraryStore: store, center: center, defaults: defaults)
         let addStarted = expectation(description: "OS add started")
         center.onAddStarted = { addStarted.fulfill() }
         let draining = Task { await notifications.deliverPending() }
@@ -81,38 +104,38 @@ final class EpisodeNotificationServiceTests: XCTestCase {
             return XCTFail("Expected two followed feeds")
         }
         let center = RecordingEpisodeCenter()
-        let notifications = EpisodeNotificationService(libraryStore: store, center: center)
-        try await store.setNotificationsEnabled(true, for: optedInID)
+        let notifications = EpisodeNotificationService(libraryStore: store, center: center, defaults: defaults)
+        try await enable(optedInID, in: store)
         for (feedID, feed) in [(optedInID, optedIn), (silentID, silent)] {
             try await store.commitFeedRefresh(
                 feedID: feedID, outcome: .modified(feed, FeedResponseMetadata()),
-                at: now, alertsAuthorized: true
+                at: now, alertsAuthorized: true, notificationsEnabled: notifies(feedID)
             )
         }
         try await store.commitFeedRefresh(
             feedID: optedInID,
             outcome: .modified(makeFeed(["old", "first"], name: "Opted in", path: "opted-in"), FeedResponseMetadata()),
-            at: now.addingTimeInterval(3_600), alertsAuthorized: true
+            at: now.addingTimeInterval(3_600), alertsAuthorized: true, notificationsEnabled: notifies(optedInID)
         )
         try await store.commitFeedRefresh(
             feedID: silentID,
             outcome: .modified(makeFeed(["old", "first"], name: "Silent", path: "silent"), FeedResponseMetadata()),
-            at: now.addingTimeInterval(3_600), alertsAuthorized: true
+            at: now.addingTimeInterval(3_600), alertsAuthorized: true, notificationsEnabled: notifies(silentID)
         )
         await notifications.deliverPending()
         XCTAssertEqual(center.added.map(\.content.title), ["Opted in"])
-        try await store.setNotificationsEnabled(true, for: silentID)
+        try await enable(silentID, in: store)
         await notifications.deliverPending()
         XCTAssertEqual(center.added.count, 1)
         try await store.commitFeedRefresh(
             feedID: silentID,
             outcome: .modified(makeFeed(["old", "first"], name: "Silent", path: "silent"), FeedResponseMetadata()),
-            at: now.addingTimeInterval(5_400), alertsAuthorized: true
+            at: now.addingTimeInterval(5_400), alertsAuthorized: true, notificationsEnabled: notifies(silentID)
         )
         try await store.commitFeedRefresh(
             feedID: silentID,
             outcome: .modified(makeFeed(["old", "first", "later"], name: "Silent", path: "silent"), FeedResponseMetadata()),
-            at: now.addingTimeInterval(7_200), alertsAuthorized: true
+            at: now.addingTimeInterval(7_200), alertsAuthorized: true, notificationsEnabled: notifies(silentID)
         )
         await notifications.deliverPending()
         XCTAssertEqual(center.added.map(\.content.body), ["first", "later"])
@@ -127,22 +150,22 @@ final class EpisodeNotificationServiceTests: XCTestCase {
         guard case let .followed(feedID) = try await store.follow(original) else {
             return XCTFail("Expected follow")
         }
-        try await store.setNotificationsEnabled(true, for: feedID)
+        try await enable(feedID, in: store)
         try await store.commitFeedRefresh(
             feedID: feedID, outcome: .modified(original, FeedResponseMetadata()),
-            at: now, alertsAuthorized: false
+            at: now, alertsAuthorized: false, notificationsEnabled: notifies(feedID)
         )
         try await store.commitFeedRefresh(
             feedID: feedID, outcome: .modified(makeFeed(["old", "denied"]), FeedResponseMetadata()),
-            at: now.addingTimeInterval(3_600), alertsAuthorized: false
+            at: now.addingTimeInterval(3_600), alertsAuthorized: false, notificationsEnabled: notifies(feedID)
         )
         let center = RecordingEpisodeCenter()
-        let service = EpisodeNotificationService(libraryStore: store, center: center)
+        let service = EpisodeNotificationService(libraryStore: store, center: center, defaults: defaults)
         await service.deliverPending()
         XCTAssertTrue(center.added.isEmpty)
         try await store.commitFeedRefresh(
             feedID: feedID, outcome: .modified(makeFeed(["old", "denied", "allowed"]), FeedResponseMetadata()),
-            at: now.addingTimeInterval(7_200), alertsAuthorized: true
+            at: now.addingTimeInterval(7_200), alertsAuthorized: true, notificationsEnabled: notifies(feedID)
         )
         await service.deliverPending()
         XCTAssertEqual(center.added.map(\.content.body), ["allowed"])
@@ -156,14 +179,14 @@ final class EpisodeNotificationServiceTests: XCTestCase {
         }
         let center = RecordingEpisodeCenter()
         center.status = .notDetermined
-        let service = EpisodeNotificationService(libraryStore: store, center: center)
+        let service = EpisodeNotificationService(libraryStore: store, center: center, defaults: defaults)
         let initialStatus = await service.authorizationStatus()
         XCTAssertEqual(initialStatus, .notDetermined)
         XCTAssertEqual(center.authorizationRequests, 0)
         let result = try await service.setEnabled(true, for: feedID)
         XCTAssertEqual(result, .denied)
         XCTAssertEqual(center.authorizationRequests, 1)
-        XCTAssertTrue(store.podcast(feedID: feedID)?.notificationsEnabled == true)
+        XCTAssertTrue(service.isEnabled(feedID))
         _ = try await service.setEnabled(true, for: feedID)
         XCTAssertEqual(center.authorizationRequests, 1)
     }

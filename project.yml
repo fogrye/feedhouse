@@ -37,6 +37,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: xyz.kuvshynov.PodKnot.next
+        # Empty unless Config/Signing.xcconfig opts in; a Personal Team cannot sign iCloud containers.
+        CODE_SIGN_ENTITLEMENTS: $(PODKNOT_ICLOUD_ENTITLEMENTS)
         INFOPLIST_KEY_CFBundleDisplayName: PodKnot
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.entertainment
         MARKETING_VERSION: "1.0"

@@ -18,7 +18,7 @@ final class RestorationUITests: PodKnotUITestCase, @unchecked Sendable {
         XCTAssertTrue(downloads.isHittable)
         downloads.tap()
         XCTAssertTrue(app.descendants(matching: .any)["downloads.list"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Available offline"].waitForExistence(timeout: 5))
+        XCTAssertTrue(availableOfflineStatus.waitForExistence(timeout: 5))
     }
 
     @MainActor

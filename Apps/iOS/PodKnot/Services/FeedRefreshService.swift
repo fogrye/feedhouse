@@ -34,6 +34,7 @@ final class FeedRefreshService {
     @ObservationIgnored private let requestTimeout: TimeInterval
     @ObservationIgnored private var activeFeeds = Set<FeedID>()
     @ObservationIgnored private var notificationService: EpisodeNotificationService?
+    @ObservationIgnored private var downloadAutomation: DownloadAutomation?
 
     init(
         libraryStore: LibraryStore,
@@ -61,6 +62,10 @@ final class FeedRefreshService {
 
     func attachNotifications(_ service: EpisodeNotificationService) {
         notificationService = service
+    }
+
+    func attachDownloadAutomation(_ automation: DownloadAutomation) {
+        downloadAutomation = automation
     }
 
     func refresh(feedID: FeedID, reason: FeedRefreshReason = .detail, deadline: Date? = nil) async -> FeedRefreshSummary {
@@ -153,7 +158,8 @@ final class FeedRefreshService {
                         let permission = await notificationService?.authorizationStatus()
                         let alertsAuthorized = permission.map(EpisodeNotificationService.canDeliver) ?? false
                         let committed = try await libraryStore.commitFeedRefresh(
-                            feedID: feedID, outcome: outcome, at: now(), alertsAuthorized: alertsAuthorized
+                            feedID: feedID, outcome: outcome, at: now(), alertsAuthorized: alertsAuthorized,
+                            notificationsEnabled: notificationService?.isEnabled(feedID) ?? false
                         )
                         summary.newEpisodes += committed.newEpisodes
                         summary.queuedAlerts += committed.queuedAlerts
@@ -177,6 +183,7 @@ final class FeedRefreshService {
         } catch {
             summary.failed += 1
         }
+        if summary.succeeded > 0 { downloadAutomation?.feedsRefreshed() }
         if summary.attempted > 0 || summary.failed > 0 || summary.cancelled {
             Diagnostics.log(.feeds, "\(reason) refresh: \(summary.attempted) checked · \(summary.failed) failed · "
                 + "\(summary.newEpisodes) new · \(summary.queuedAlerts) alerts queued\(summary.cancelled ? " · cancelled" : "")")

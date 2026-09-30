@@ -19,6 +19,7 @@ final class DownloadService {
     @ObservationIgnored private var backgroundEventsFinished = false
     @ObservationIgnored private var episodeOperations: [EpisodeID: (sequence: UInt64, task: Task<Void, Never>)] = [:]
     @ObservationIgnored private var operationSequence: UInt64 = 0
+    @ObservationIgnored private var storageBlockedFreeBytes: Int64?
 
     private(set) var items: [EpisodeID: DownloadSnapshot] = [:]
     private(set) var storageSummary: StorageSummary
@@ -66,7 +67,8 @@ final class DownloadService {
         delegate.bind(self)
     }
 
-    func start(_ episode: StoredEpisode) {
+    /// `allowsCellular: false` keeps the transfer waiting until Wi-Fi; automatic downloads use it for Wi-Fi only.
+    func start(_ episode: StoredEpisode, allowsCellular: Bool = true) {
         guard tasks[episode.id] == nil, episodeOperations[episode.id] == nil else { return }
         if let localURL = localURL(for: episode.id), let metadata = library.snapshot.downloads[episode.id] {
             publish(
@@ -86,7 +88,9 @@ final class DownloadService {
         }
 
         generations[episode.id, default: 0] &+= 1
-        let task = session.downloadTask(with: episode.enclosureURL)
+        var request = URLRequest(url: episode.enclosureURL)
+        request.allowsCellularAccess = allowsCellular
+        let task = session.downloadTask(with: request)
         task.taskDescription = Self.taskDescription(for: episode.id)
         tasks[episode.id] = task
         publish(episode.id, state: .queued)
@@ -108,6 +112,32 @@ final class DownloadService {
             return
         }
         start(episode)
+    }
+
+    /// Restarts downloads that stopped for lack of space once free space has grown by `minimumFreedBytes`
+    /// since they were first seen blocked, so a still-full device isn't retried over and over.
+    func resumeStorageBlocked(minimumFreedBytes: Int64) {
+        refreshStorageSummary()
+        let blocked = items.values.filter { $0.state == .failed(.storageFull) }.map(\.episodeID)
+        guard !blocked.isEmpty else {
+            storageBlockedFreeBytes = nil
+            return
+        }
+        let free = storageSummary.freeBytes
+        guard let baseline = storageBlockedFreeBytes else {
+            storageBlockedFreeBytes = free
+            return
+        }
+        guard free - baseline >= minimumFreedBytes else {
+            storageBlockedFreeBytes = min(baseline, free)
+            return
+        }
+        storageBlockedFreeBytes = nil
+        for episodeID in blocked { retry(episodeID) }
+    }
+
+    func downloadedAt(_ episodeID: EpisodeID) -> Date? {
+        library.snapshot.downloads[episodeID].flatMap { filesystem.creationDate(for: $0.relativePath) }
     }
 
     func remove(_ episodeID: EpisodeID) async {

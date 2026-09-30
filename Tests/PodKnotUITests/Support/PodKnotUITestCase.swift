@@ -205,6 +205,16 @@ class PodKnotUITestCase: XCTestCase, @unchecked Sendable {
         return app.buttons[identifier]
     }
 
+    /// A Downloads row subtitle, matched by its leading status or podcast ("Storage full · 52 MB").
+    @MainActor
+    func downloadStatus(_ prefix: String) -> XCUIElement {
+        app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch
+    }
+
+    /// A downloaded fixture row reads "Atlas Signals · <size>".
+    @MainActor
+    var availableOfflineStatus: XCUIElement { downloadStatus("Atlas Signals · ") }
+
     override func tearDown() {
         MainActor.assumeIsolated { attachFailureContext() }
         super.tearDown()

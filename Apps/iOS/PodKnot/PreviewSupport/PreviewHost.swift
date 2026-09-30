@@ -24,6 +24,7 @@ final class PreviewContext {
     let discoveryClients: DiscoveryClients
     let studioDirectory: StudioDirectory
     let discoverDirectory: DiscoverDirectory
+    let backup: ICloudBackupService
     let morph: PlayerMorphCoordinator
     let podcast: StoredPodcast
     let episode: StoredEpisode
@@ -101,6 +102,10 @@ final class PreviewContext {
             prepared = active
         }
         defaults = resources.defaults
+        backup = ICloudBackupService(
+            library: library, statistics: ListeningStatistics(), staging: nil,
+            defaults: resources.defaults, containerURL: { nil }
+        )
         self.resources = resources
     }
 }
@@ -136,6 +141,7 @@ struct PreviewHost<Content: View>: View {
                     .environment(context.discoveryClients)
                     .environment(context.studioDirectory)
                     .environment(context.discoverDirectory)
+                    .environment(context.backup)
                     .environment(context.morph)
                     .defaultAppStorage(context.defaults)
                     .tint(AppTheme.petrol.primary)

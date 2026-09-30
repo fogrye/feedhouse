@@ -11,7 +11,7 @@ struct NowPlayingView: View {
     @Environment(EpisodeActions.self) private var episodeActions
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var viewModel = NowPlayingViewModel()
-    @AppStorage("playback.customRate") private var customRate = 0.0
+    @AppStorage(PlaybackPreferences.customRateKey) private var customRate = 0.0
     @AppStorage(DurationDisplayStyle.storageKey)
     private var durationDisplayStyleRawValue = DurationDisplayStyle.hoursMinutesSeconds.rawValue
     @State private var dialRate: Double?

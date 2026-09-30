@@ -243,6 +243,8 @@ struct PodcastEpisodeRows: View {
             .disabled(episodeActions.pendingPlayedMutations.contains(episode.id))
         }
 
+        EpisodeDownloadMenuItem(episodeID: episode.id)
+
         NavigationLink {
             EpisodeDetailView(
                 episodeID: episode.id,

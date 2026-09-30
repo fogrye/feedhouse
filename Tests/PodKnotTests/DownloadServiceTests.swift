@@ -43,6 +43,28 @@ final class DownloadServiceTests: XCTestCase {
     }
 
     @MainActor
+    func testDownloadsAreExcludedFromBackupIncludingExistingFiles() async throws {
+        let existing = downloadsDirectory.appendingPathComponent("files/existing.mp3")
+        try FileManager.default.createDirectory(
+            at: existing.deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        try Data("saved before the flag".utf8).write(to: existing)
+        let filesystem = try DownloadFilesystem(rootDirectory: downloadsDirectory, freeBytesProvider: { 1_000 })
+        XCTAssertTrue(filesystem.isExcludedFromBackup(downloadsDirectory))
+        XCTAssertTrue(filesystem.isExcludedFromBackup(filesystem.filesDirectory))
+
+        let metadata = DownloadMetadata(relativePath: "files/existing.mp3", byteCount: 21)
+        let episodeID = EpisodeID(feedID: FeedID(rawValue: "https://example.com/feed.xml"), guid: "existing")
+        _ = filesystem.reconcile(downloads: [episodeID: metadata])
+        XCTAssertTrue(filesystem.isExcludedFromBackup(existing))
+
+        let staged = filesystem.stagingDirectory.appendingPathComponent("new.part")
+        try Data("new download".utf8).write(to: staged)
+        let committed = try filesystem.commit(staged, fileExtension: "mp3")
+        XCTAssertTrue(filesystem.isExcludedFromBackup(committed.url))
+    }
+
+    @MainActor
     func testFinishCallbackStagesFileBeforeReturning() async throws {
         let fixture = try await makeFixture()
         let service = try makeService(library: fixture.store)

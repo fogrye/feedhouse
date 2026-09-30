@@ -10,6 +10,7 @@ struct AppShell: View {
     @AppStorage(AppTheme.storageKey) private var themeRawValue = AppTheme.petrol.rawValue
     @State private var viewModel = AppShellViewModel()
     @State private var playerMorph = PlayerMorphCoordinator()
+    @State private var isDockHidden = false
 
     var body: some View {
         // The viewport follows the dock; scroll views only collapse it when the shorter margin still scrolls.
@@ -24,6 +25,11 @@ struct AppShell: View {
                 .contentMargins(.bottom, reservedDockHeight, for: .scrollContent)
                 .contentMargins(.bottom, reservedDockHeight, for: .scrollIndicators)
                 .environment(\.playbackDockCollapseReduction, collapseReduction)
+                .environment(\.playbackDockHeight, isDockHidden ? 0 : reservedDockHeight)
+                .environment(\.setPlaybackDockHidden) { hidden in
+                    withAnimation(.easeInOut(duration: 0.25)) { isDockHidden = hidden }
+                }
+                .environment(\.selectPlaybackDockTab) { viewModel.selectDockTab($0) }
         }
         .overlay(alignment: .bottom) {
             PlaybackDock(
@@ -34,7 +40,9 @@ struct AppShell: View {
                 onExpand: { viewModel.setPlaybackDockCompact(false) },
                 onOpen: { snapshot in viewModel.playerPresentation.present(snapshot) }
             )
-            .offset(y: 12)
+            .offset(y: isDockHidden ? 240 : 12)
+            .allowsHitTesting(!isDockHidden)
+            .accessibilityHidden(isDockHidden)
             // The keyboard slides over the dock instead of pushing it up.
             .ignoresSafeArea(.keyboard, edges: .bottom)
         }

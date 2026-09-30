@@ -22,6 +22,22 @@ struct DownloadFilesystem: Sendable {
         for directory in [filesDirectory, stagingDirectory, removalDirectory] {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         }
+        for directory in [rootDirectory, filesDirectory, stagingDirectory, removalDirectory] {
+            Self.excludeFromBackup(directory)
+        }
+    }
+
+    /// Episode audio can be downloaded again, so it stays out of iCloud and computer backups. The directories and
+    /// each committed file are marked, which also covers files saved before the flag existed.
+    static func excludeFromBackup(_ url: URL) {
+        var url = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? url.setResourceValues(values)
+    }
+
+    func isExcludedFromBackup(_ url: URL) -> Bool {
+        (try? url.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup) == true
     }
 
     func fileURL(for relativePath: String) -> URL? {
@@ -42,6 +58,12 @@ struct DownloadFilesystem: Sendable {
         Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
     }
 
+    /// When the file was committed: commits move a fresh download into place, so its creation date is the download date.
+    func creationDate(for relativePath: String) -> Date? {
+        guard let url = fileURL(for: relativePath) else { return nil }
+        return try? url.resourceValues(forKeys: [.creationDateKey]).creationDate
+    }
+
     func stage(_ location: URL) throws -> URL {
         let staged = stagingDirectory.appendingPathComponent(UUID().uuidString.lowercased()).appendingPathExtension("part")
         try FileManager.default.moveItem(at: location, to: staged)
@@ -57,6 +79,7 @@ struct DownloadFilesystem: Sendable {
         let relativePath = "files/\(UUID().uuidString.lowercased()).\(fileExtension)"
         guard let url = fileURL(for: relativePath) else { throw CocoaError(.fileWriteInvalidFileName) }
         try FileManager.default.moveItem(at: stagedURL, to: url)
+        Self.excludeFromBackup(url)
         return (relativePath, url, byteCount)
     }
 
@@ -97,6 +120,7 @@ struct DownloadFilesystem: Sendable {
         for (episodeID, metadata) in downloads {
             let url = fileURL(for: metadata.relativePath)
             let validURL = url.flatMap { isRegularFile(at: $0) ? $0 : nil }
+            if let validURL, !isExcludedFromBackup(validURL) { Self.excludeFromBackup(validURL) }
             items[episodeID] = DownloadSnapshot(
                 episodeID: episodeID,
                 state: validURL == nil ? .failed(.missingFile) : .downloaded(relativePath: metadata.relativePath),

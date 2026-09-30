@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, @preconcurrency UNUser
     private weak var playbackController: PlaybackController?
     private weak var maintenance: AppMaintenanceCoordinator?
     private weak var notifications: EpisodeNotificationService?
+    private weak var backup: ICloudBackupService?
     private var earlyResponses: [UNNotificationResponse] = []
     private var backgroundEventsCompletion: (() -> Void)?
     private var playbackTaskID = UIBackgroundTaskIdentifier.invalid
@@ -27,6 +28,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, @preconcurrency UNUser
         playbackController = runtime.playbackController
         maintenance = runtime.maintenance
         notifications = runtime.notificationService
+        backup = runtime.backupService
         DiagnosticsLog.shared.environment = runtime.maintenance.environment
         for response in earlyResponses { runtime.notificationService.receive(response: response) }
         earlyResponses.removeAll()
@@ -172,6 +174,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, @preconcurrency UNUser
             } else {
                 // Suspended past the deadline before syncing: an unrevoked grant would stall foreground work.
                 await self.maintenance?.revokeBackgroundGrant(grantID)
+            }
+            // After sync, so a backup never spends the grant the exchange needs.
+            if self.playbackTaskGeneration == generation, deadline.timeIntervalSinceNow > 5 {
+                await self.backup?.backUpIfDue()
             }
             guard self.playbackTaskGeneration == generation else { return }
             self.endPlaybackTask(application)

@@ -190,6 +190,8 @@ private extension EpisodeDetailView {
         .accessibilityIdentifier(played ? "episode.markUnplayed" : "episode.markPlayed")
         .disabled(episodeActions.pendingPlayedMutations.contains(episode.id))
 
+        EpisodeDownloadMenuItem(episodeID: episode.id)
+
         NavigationLink {
             PodcastDetailView(
                 feedID: episode.id.feedID,

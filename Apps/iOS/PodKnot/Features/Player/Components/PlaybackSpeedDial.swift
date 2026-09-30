@@ -269,7 +269,7 @@ struct PlaybackSpeedButton: UIViewRepresentable {
     @Binding var menuOpen: Bool
     let onSelect: (Double) -> Void
 
-    @AppStorage("playback.customRate") private var customRate = 0.0
+    @AppStorage(PlaybackPreferences.customRateKey) private var customRate = 0.0
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 

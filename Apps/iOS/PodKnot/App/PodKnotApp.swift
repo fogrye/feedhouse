@@ -74,6 +74,7 @@ struct PodKnotApp: App {
         .environment(runtime.discoverDirectory)
         .environment(runtime.episodeActions)
         .environment(runtime.discoveryClients)
+        .environment(runtime.backupService)
         .task {
             appDelegate.connect(runtime)
             guard !didStartRuntime else { return }
@@ -87,6 +88,7 @@ struct PodKnotApp: App {
         .onChange(of: scenePhase) {
             let phase = scenePhase
             // The checkpoint grant must exist before the scene change suspends execution.
+            if phase == .inactive { runtime.playbackController.listeningStatistics.flush() }
             if phase == .background { appDelegate.saveAndSyncPlaybackForBackground(UIApplication.shared) }
             runtime.maintenance.scenePhaseChanged(phase)
             if phase == .active {

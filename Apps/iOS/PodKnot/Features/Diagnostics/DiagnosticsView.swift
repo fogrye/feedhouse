@@ -7,6 +7,7 @@ struct DiagnosticsView: View {
     @Environment(GPodderSyncService.self) private var sync
     @Environment(FeedRefreshService.self) private var feeds
     @Environment(EpisodeNotificationService.self) private var notifications
+    @AppStorage(NotificationPreferences.enabledPodcastsKey) private var notificationPodcastsData = Data()
 
     @State private var account: SyncAccountSnapshot?
     @State private var statuses: [SyncDomainStatus] = []
@@ -67,10 +68,12 @@ struct DiagnosticsView: View {
 
     private var feedSection: some View {
         Section("Feeds") {
+            let notifyingPodcasts = NotificationPreferences.decode(notificationPodcastsData) ?? []
             ForEach(library.snapshot.podcasts, id: \.feedID) { podcast in
+                let notifies = notifyingPodcasts.contains(podcast.podcastGUID)
                 HStack(alignment: .firstTextBaseline) {
-                    Image(systemName: podcast.notificationsEnabled ? "bell.fill" : "bell.slash")
-                        .foregroundStyle(podcast.notificationsEnabled ? Color.accentColor : .secondary)
+                    Image(systemName: notifies ? "bell.fill" : "bell.slash")
+                        .foregroundStyle(notifies ? Color.accentColor : .secondary)
                         .frame(width: 18)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(podcast.title).lineLimit(1)
@@ -169,7 +172,7 @@ struct DiagnosticsView: View {
     private func reload() async {
         account = try? await library.syncAccount()
         statuses = (try? await library.syncDomainStatuses()) ?? []
-        pendingAlerts = (try? await library.pendingNotificationCandidates().count) ?? 0
+        pendingAlerts = (try? await library.pendingNotificationCandidates(enabledFeeds: notifications.enabledFeeds).count) ?? 0
         await notifications.authorizationStatus()
     }
 }

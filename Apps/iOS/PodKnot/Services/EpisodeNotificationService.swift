@@ -59,9 +59,35 @@ final class EpisodeNotificationService {
     private(set) var permissionStatus: UNAuthorizationStatus = .notDetermined
     var pendingNavigation: EpisodeNotificationRoute?
 
-    init(libraryStore: LibraryStore, center: (any EpisodeNotificationCenter)? = nil) {
+    @ObservationIgnored private let defaults: UserDefaults
+
+    init(
+        libraryStore: LibraryStore,
+        center: (any EpisodeNotificationCenter)? = nil,
+        defaults: UserDefaults = .standard
+    ) {
         self.libraryStore = libraryStore
         self.center = center ?? SystemEpisodeNotificationCenter()
+        self.defaults = defaults
+    }
+
+    /// The followed podcasts, as this library's feed IDs, whose notifications are on.
+    var enabledFeeds: Set<FeedID> {
+        let enabled = NotificationPreferences.enabledPodcasts(in: defaults) ?? []
+        return Set(libraryStore.snapshot.podcasts.filter { enabled.contains($0.podcastGUID) }.map(\.feedID))
+    }
+
+    func isEnabled(_ feedID: FeedID) -> Bool {
+        guard let podcast = libraryStore.podcast(feedID: feedID) else { return false }
+        return NotificationPreferences.enabledPodcasts(in: defaults)?.contains(podcast.podcastGUID) ?? false
+    }
+
+    /// Before notifications were a setting, the choice lived in the library; carry it over once.
+    func migrateLegacyPreference() async {
+        guard NotificationPreferences.enabledPodcasts(in: defaults) == nil,
+              let feeds = try? await libraryStore.legacyNotificationFeeds() else { return }
+        let podcasts = feeds.compactMap { libraryStore.podcast(feedID: $0)?.podcastGUID }
+        NotificationPreferences.setEnabledPodcasts(Set(podcasts), in: defaults)
     }
 
     @discardableResult
@@ -73,7 +99,10 @@ final class EpisodeNotificationService {
 
     @discardableResult
     func setEnabled(_ enabled: Bool, for feedID: FeedID) async throws -> UNAuthorizationStatus {
-        try await libraryStore.setNotificationsEnabled(enabled, for: feedID)
+        if let podcast = libraryStore.podcast(feedID: feedID) {
+            NotificationPreferences.setEnabled(enabled, podcastGUID: podcast.podcastGUID, in: defaults)
+        }
+        try await libraryStore.notificationsChanged(enabled, for: feedID)
         if !enabled { await suppressPending(for: feedID) }
         var status = await authorizationStatus()
         if enabled && status == .notDetermined {
@@ -111,7 +140,8 @@ final class EpisodeNotificationService {
 
     private func drain() async {
         let status = await authorizationStatus()
-        guard let candidates = try? await libraryStore.pendingNotificationCandidates(), !candidates.isEmpty
+        guard let candidates = try? await libraryStore.pendingNotificationCandidates(enabledFeeds: enabledFeeds),
+              !candidates.isEmpty
         else { return }
         guard Self.canDeliver(status) else {
             Diagnostics.log(.notifications, "\(candidates.count) pending, permission \(status.rawValue) blocks delivery")
@@ -134,13 +164,13 @@ final class EpisodeNotificationService {
             guard inFlight[episodeID] == nil else { continue }
             inFlight[episodeID] = identifier
             defer { inFlight.removeValue(forKey: episodeID) }
-            guard (try? await libraryStore.notificationEligibility(id: episodeID)) == true else {
+            guard (try? await libraryStore.notificationEligibility(id: episodeID, enabledFeeds: enabledFeeds)) == true else {
                 if pending.contains(identifier) { center.removePending(identifiers: [identifier]) }
                 continue
             }
             if pending.contains(identifier) || delivered.contains(identifier) {
-                if (try? await libraryStore.notificationEligibility(id: episodeID)) == true {
-                    _ = try? await libraryStore.markNotificationSubmitted(id: episodeID)
+                if (try? await libraryStore.notificationEligibility(id: episodeID, enabledFeeds: enabledFeeds)) == true {
+                    _ = try? await libraryStore.markNotificationSubmitted(id: episodeID, enabledFeeds: enabledFeeds)
                 } else if pending.contains(identifier) {
                     center.removePending(identifiers: [identifier])
                 }
@@ -156,8 +186,8 @@ final class EpisodeNotificationService {
                 try await center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
                 pending.insert(identifier)
                 posted += 1
-                if (try? await libraryStore.notificationEligibility(id: episodeID)) == true {
-                    _ = try? await libraryStore.markNotificationSubmitted(id: episodeID)
+                if (try? await libraryStore.notificationEligibility(id: episodeID, enabledFeeds: enabledFeeds)) == true {
+                    _ = try? await libraryStore.markNotificationSubmitted(id: episodeID, enabledFeeds: enabledFeeds)
                 } else {
                     center.removePending(identifiers: [identifier])
                 }
@@ -186,5 +216,32 @@ final class EpisodeNotificationService {
         case .authorized, .provisional, .ephemeral: true
         default: false
         }
+    }
+}
+
+/// Each podcast's New Episode Notifications choice. It is a setting, kept in user defaults like the download
+/// settings so `CloudSettingsSync` carries it to the listener's other devices. Podcasts are named by their
+/// `PodcastGUID`, which every device shares, not by this library's `FeedID`; the library is told the choice, as
+/// feed IDs, when it queues or delivers alerts.
+enum NotificationPreferences {
+    static let enabledPodcastsKey = "notifications.enabledPodcasts"
+
+    static func enabledPodcasts(in defaults: UserDefaults = .standard) -> Set<String>? {
+        defaults.data(forKey: enabledPodcastsKey).flatMap(decode)
+    }
+
+    /// For views that bind the stored value with `@AppStorage`.
+    static func decode(_ data: Data) -> Set<String>? {
+        (try? JSONDecoder().decode([String].self, from: data)).map(Set.init)
+    }
+
+    static func setEnabledPodcasts(_ podcasts: Set<String>, in defaults: UserDefaults = .standard) {
+        defaults.set(try? JSONEncoder().encode(podcasts.sorted()), forKey: enabledPodcastsKey)
+    }
+
+    static func setEnabled(_ enabled: Bool, podcastGUID: String, in defaults: UserDefaults = .standard) {
+        var podcasts = enabledPodcasts(in: defaults) ?? []
+        if enabled { podcasts.insert(podcastGUID) } else { podcasts.remove(podcastGUID) }
+        setEnabledPodcasts(podcasts, in: defaults)
     }
 }

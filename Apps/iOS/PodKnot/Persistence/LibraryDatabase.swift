@@ -6,7 +6,7 @@ import SwiftData
 // swiftlint:disable file_length
 // swiftlint:disable:next type_body_length
 actor LibraryDatabase {
-    private typealias StoredPodcastRecord = SchemaV6.StoredPodcastRecord
+    private typealias StoredPodcastRecord = SchemaV8.StoredPodcastRecord
     private typealias StoredEpisodeRecord = SchemaV6.StoredEpisodeRecord
     private typealias StoredPlaybackRecord = SchemaV7.StoredPlaybackRecord
     private typealias StoredSyncMarkerRecord = SchemaV6.StoredSyncMarkerRecord
@@ -29,13 +29,19 @@ actor LibraryDatabase {
     private var pendingLibraryList = false
     private var pendingUpdatedSnapshot: LibrarySnapshot?
 
+    nonisolated static func defaultStoreURL() throws -> URL {
+        try FileManager.default
+            .url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
+            .appendingPathComponent("Library.store")
+    }
+
     func open(
         storeURL: URL? = nil,
         inMemory: Bool = false,
         saveHook: (@Sendable () throws -> Void)? = nil
     ) throws -> LibraryDatabaseResult<Void> {
         precondition(openedContext == nil, "LibraryDatabase can only be opened once")
-        let schema = Schema(versionedSchema: SchemaV7.self)
+        let schema = Schema(versionedSchema: SchemaV8.self)
         let configuration: ModelConfiguration
         if inMemory {
             configuration = ModelConfiguration(
@@ -45,9 +51,7 @@ actor LibraryDatabase {
                 cloudKitDatabase: .none
             )
         } else {
-            let storeURL = try storeURL ?? FileManager.default
-                .url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
-                .appendingPathComponent("Library.store")
+            let storeURL = try storeURL ?? Self.defaultStoreURL()
             try FileManager.default.createDirectory(
                 at: storeURL.deletingLastPathComponent(),
                 withIntermediateDirectories: true
@@ -631,6 +635,7 @@ actor LibraryDatabase {
                 )
             }
             existing.isSubscribed = true
+            existing.podcastGUID = podcast.guid
             existing.notificationBaselineReady = false
             existing.nextFeedAttemptAt = nil
             return FollowRecordResult(
@@ -650,6 +655,7 @@ actor LibraryDatabase {
             followedOrder: (podcasts.map(\.followedOrder).max() ?? -1) + 1,
             isSubscribed: true
         )
+        record.podcastGUID = podcast.guid
         context.insert(record)
         return FollowRecordResult(
             record: record,
@@ -1324,7 +1330,8 @@ actor LibraryDatabase {
                 try? JSONDecoder().decode([PodcastCategory].self, from: $0)
             } ?? [],
             copyright: record.copyright,
-            notificationsEnabled: record.notificationsEnabled,
+            podcastGUID: record.podcastGUID
+                ?? URL(string: record.effectiveURL).map(PodcastGUID.derived(from:)) ?? record.feedID,
             lastFeedCheckedAt: record.lastFeedCheckedAt,
             nextFeedAttemptAt: record.nextFeedAttemptAt
         )
@@ -1889,13 +1896,22 @@ actor LibraryDatabase {
         return true
     }
 
-    func setNotificationsEnabled(_ enabled: Bool, for feedID: FeedID) throws {
+    /// Whether a podcast notifies is a user setting kept outside the library (`NotificationPreferences`); this
+    /// only updates the library's notification state for the change: a fresh baseline and an early check when
+    /// turned on, pending alerts suppressed when turned off.
+    func notificationsChanged(_ enabled: Bool, for feedID: FeedID) throws {
         guard let podcast = try context.fetch(FetchDescriptor<StoredPodcastRecord>())
             .first(where: { $0.feedID == feedID.rawValue }) else { return }
-        podcast.notificationsEnabled = enabled
         if enabled { podcast.notificationBaselineReady = false; podcast.nextFeedAttemptAt = nil }
         else { try suppressNotifications(feedID: podcast.feedID) }
         try saveAndPublish()
+    }
+
+    /// Podcasts whose notifications were on when the choice was stored in the library, before it became a setting.
+    func legacyNotificationFeeds() throws -> [FeedID] {
+        try context.fetch(FetchDescriptor<StoredPodcastRecord>())
+            .filter { $0.isSubscribed && $0.notificationsEnabled }
+            .map { FeedID(rawValue: $0.feedID) }
     }
 
     private func suppressNotifications(feedID: String) throws {
@@ -1907,7 +1923,7 @@ actor LibraryDatabase {
     @discardableResult
     func commitFeedRefresh(
         feedID: FeedID, outcome: FeedRefreshCommitOutcome,
-        at date: Date, alertsAuthorized: Bool
+        at date: Date, alertsAuthorized: Bool, notificationsEnabled: Bool
     ) throws -> FeedRefreshCommitResult {
         var result = FeedRefreshCommitResult()
         guard let record = try context.fetch(FetchDescriptor<StoredPodcastRecord>())
@@ -1945,6 +1961,7 @@ actor LibraryDatabase {
             record.websiteURL = podcast.websiteURL?.absoluteString
             record.categoriesData = try JSONEncoder().encode(podcast.categories)
             record.copyright = podcast.copyright
+            record.podcastGUID = podcast.guid
             if let url = FeedURLNormalizer.normalize(podcast.effectiveURL) {
                 let aliasID = ["feed", "", url.absoluteString].joined(separator: "|")
                 let aliased = try context.fetch(FetchDescriptor<SchemaV6.StoredURLAliasRecord>(
@@ -1963,7 +1980,7 @@ actor LibraryDatabase {
             }
             for episode in rows where !previousIDs.contains(episode.stableID) {
                 result.newEpisodes += 1
-                guard baselineReady && record.notificationsEnabled && alertsAuthorized
+                guard baselineReady && notificationsEnabled && alertsAuthorized
                     && episode.furthestProgress == 0 && episode.playedState != true
                     && (episode.publicationDate == nil || newestPublished == nil
                         || episode.publicationDate! >= newestPublished!) else { continue }
@@ -1975,7 +1992,7 @@ actor LibraryDatabase {
                 context.insert(notification)
             }
             if result.newEpisodes > 0 && result.queuedAlerts == 0 {
-                result.alertSkipReason = !record.notificationsEnabled ? "notifications off"
+                result.alertSkipReason = !notificationsEnabled ? "notifications off"
                     : !baselineReady ? "first check (baseline)"
                     : !alertsAuthorized ? "permission not granted" : "older or already played"
             }
@@ -1994,14 +2011,14 @@ actor LibraryDatabase {
                 .map { String(format: "%02x", $0) }.joined() }
     }
 
-    func pendingNotificationCandidates() throws -> [EpisodeNotificationCandidate] {
+    func pendingNotificationCandidates(enabledFeeds: Set<FeedID>) throws -> [EpisodeNotificationCandidate] {
         let rows = try context.fetch(FetchDescriptor<SchemaV6.StoredEpisodeNotificationRecord>())
         let episodes = try context.fetch(FetchDescriptor<StoredEpisodeRecord>())
         let podcasts = try context.fetch(FetchDescriptor<StoredPodcastRecord>())
         return rows.filter { $0.deliveryStateRaw == "pending" }.compactMap { row in
             guard let episode = episodes.first(where: { $0.stableID == row[keyPath: \.key] }),
                   let podcast = podcasts.first(where: { $0.feedID == row.feedID }),
-                  podcast.isSubscribed && podcast.notificationsEnabled,
+                  podcast.isSubscribed && enabledFeeds.contains(FeedID(rawValue: row.feedID)),
                   episode.playedState != true && episode.furthestProgress == 0 else { return nil }
             return EpisodeNotificationCandidate(
                 episodeID: Self.episodeID(episode), feedID: FeedID(rawValue: row.feedID),
@@ -2012,12 +2029,12 @@ actor LibraryDatabase {
         }
     }
 
-    func notificationEligibility(id: EpisodeID) throws -> Bool {
-        try pendingNotificationCandidates().contains { $0.episodeID == id }
+    func notificationEligibility(id: EpisodeID, enabledFeeds: Set<FeedID>) throws -> Bool {
+        try pendingNotificationCandidates(enabledFeeds: enabledFeeds).contains { $0.episodeID == id }
     }
 
-    func markNotificationSubmitted(id: EpisodeID) throws -> Bool {
-        guard try notificationEligibility(id: id) else { return false }
+    func markNotificationSubmitted(id: EpisodeID, enabledFeeds: Set<FeedID>) throws -> Bool {
+        guard try notificationEligibility(id: id, enabledFeeds: enabledFeeds) else { return false }
         let identifier = Self.episodeIDString(id)
         guard let row = try context.fetch(FetchDescriptor<SchemaV6.StoredEpisodeNotificationRecord>())
             .first(where: { $0[keyPath: \.key] == identifier && $0.deliveryStateRaw == "pending" })

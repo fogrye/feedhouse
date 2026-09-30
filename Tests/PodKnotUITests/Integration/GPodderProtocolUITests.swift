@@ -367,7 +367,7 @@ final class GPodderProtocolUITests: PodKnotUITestCase, @unchecked Sendable {
         let downloads = app.buttons["settings.downloads"]
         XCTAssertTrue(downloads.waitForExistence(timeout: 5))
         downloads.tap()
-        XCTAssertTrue(app.staticTexts["Available offline"].waitForExistence(timeout: 5))
+        XCTAssertTrue(availableOfflineStatus.waitForExistence(timeout: 5))
     }
 
     @MainActor

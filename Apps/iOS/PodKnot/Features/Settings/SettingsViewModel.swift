@@ -64,11 +64,6 @@ final class SettingsViewModel {
         return sync.configuration?.serverURL.host ?? "Configured"
     }
 
-    func setRate(_ value: Double, customRate: Double, player: PlayerProxy) {
-        let preset = PlaybackSpeedRates.options(custom: customRate)
-            .first { $0.displayed == value }?.preset ?? value
-        player.setRate(preset)
-    }
 }
 
 struct ExportedSubscriptions: Identifiable {
