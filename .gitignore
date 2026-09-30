@@ -6,3 +6,12 @@ Packages/PodKnotCore/.build/
 Config/Signing.xcconfig
 **/xcuserdata/
 *.xcuserstate
+
+# Build output and local tooling
+/build/
+DerivedData/
+.SourcePackages/
+.swiftpm/
+*.xcresult
+/artifacts/
+.DS_Store
