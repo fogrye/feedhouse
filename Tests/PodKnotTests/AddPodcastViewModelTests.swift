@@ -69,4 +69,31 @@ final class AddPodcastViewModelTests: XCTestCase {
         XCTAssertFalse(model.showsSearchResult)
         XCTAssertFalse(model.loading)
     }
+
+    @MainActor
+    func testOpenedSearchResultsPersistAsRecentSearchesNewestFirst() async throws {
+        let suite = "AddPodcastViewModelTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let library = try await LibraryStore.open(inMemory: true)
+        let model = AddPodcastViewModel(
+            directoryClient: PodcastDirectoryClient(), rssClient: RSSClient(), defaults: defaults
+        )
+        defer { model.cancelSearch() }
+        let podcasts = try (0 ... AddPodcastViewModel.recentSearchLimit).map { index in
+            DirectoryPodcast(
+                title: "Show \(index)",
+                feedURL: try XCTUnwrap(URL(string: "https://example.com/\(index).xml"))
+            )
+        }
+        for podcast in podcasts { model.openSearchResult(podcast, in: library) }
+        model.openSearchResult(podcasts[2], in: library)
+
+        let expected = ["Show 2", "Show 5", "Show 4", "Show 3", "Show 1"]
+        XCTAssertEqual(model.recentSearches.map(\.title), expected)
+        let reloaded = AddPodcastViewModel(
+            directoryClient: PodcastDirectoryClient(), rssClient: RSSClient(), defaults: defaults
+        )
+        XCTAssertEqual(reloaded.recentSearches.map(\.title), expected)
+    }
 }

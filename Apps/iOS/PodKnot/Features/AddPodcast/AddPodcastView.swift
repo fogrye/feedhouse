@@ -9,6 +9,7 @@ struct AddPodcastView: View {
     private let onPlaybackDockScroll: @MainActor @Sendable (PlaybackDockScrollDirection) -> Void
 
     @State private var viewModel: AddPodcastViewModel
+    @State private var isSearchPresented = false
 
     init(
         clients: DiscoveryClients,
@@ -40,55 +41,48 @@ struct AddPodcastView: View {
 
     private var content: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 16) {
+            LazyVStack(alignment: .leading, spacing: 0) {
                 Text("Search by name. RSS links work too.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 4)
+                    .padding(.bottom, 16)
                 if viewModel.loading, viewModel.showsSearchResult {
                     loadingStatusCard
                 } else if let directoryOutcome = viewModel.directoryOutcome {
                     directoryContent(for: directoryOutcome)
                 } else if let rssPodcast = viewModel.rssPodcast {
-                    Text("Podcast from RSS feed")
-                        .font(.headline)
-                        .accessibilityAddTraits(.isHeader)
+                    sectionTitle("Podcast from RSS Feed")
                     Button {
                         viewModel.selectRSSResult(in: libraryStore)
                     } label: {
                         podcastResultLabel(
                             title: rssPodcast.title,
-                            author: rssPodcast.author,
+                            subtitle: viewModel.subtitle(
+                                author: rssPodcast.author, feedURL: rssPodcast.requestedURL, in: libraryStore
+                            ),
                             artworkURL: rssPodcast.artworkURL
                         )
                     }
                     .buttonStyle(.plain)
-                    .padding(.horizontal, -20)
                     .accessibilityIdentifier("rss.result")
-                } else {
-                    // Discover stays below pending and failed requests so it is never lost.
-                    if viewModel.loading {
-                        loadingStatusCard
-                    } else if let feedFailure = viewModel.feedFailure {
-                        feedFailureCard(feedFailure)
-                    } else {
-                        VStack(alignment: .leading, spacing: 20) {
-                            Text("What do you want to listen to?")
-                                .font(.largeTitle.weight(.bold))
-                                .accessibilityAddTraits(.isHeader)
-                            Text("Find a favorite show, or bring a podcast with its RSS feed link.")
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.top, discoverDirectory.sections.isEmpty ? 64 : 24)
-                    }
+                } else if viewModel.loading {
+                    loadingStatusCard
+                } else if let feedFailure = viewModel.feedFailure {
+                    feedFailureCard(feedFailure)
+                } else if !isSearchPresented {
+                    // A focused, empty field leaves the screen to the keyboard.
+                    recentSearchesContent
                     discoverContent
                 }
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 16)
+            .padding(.bottom, 16)
         }
         .background(Color(uiColor: .systemGroupedBackground))
         .searchable(
             text: $viewModel.query,
+            isPresented: $isSearchPresented,
             placement: .navigationBarDrawer(displayMode: .always),
             prompt: "Podcast name or feed link"
         )
@@ -101,25 +95,55 @@ struct AddPodcastView: View {
         }
     }
 
+    private func sectionTitle(_ title: String) -> some View {
+        Text(title)
+            .font(.body)
+            .accessibilityAddTraits(.isHeader)
+            .padding(.horizontal, 20)
+            .padding(.top, 24)
+            .padding(.bottom, 8)
+    }
+
+    @ViewBuilder
+    private var recentSearchesContent: some View {
+        if !viewModel.recentSearches.isEmpty {
+            sectionTitle("Recently Searched")
+            podcastList(viewModel.recentSearches, identifier: { "recent.\(viewModel.resultIdentifier(for: $0))" })
+        }
+    }
+
     @ViewBuilder
     private var discoverContent: some View {
-        if discoverDirectory.sections.isEmpty, discoverDirectory.state == .loading {
+        switch discoverDirectory.state {
+        case .loading where discoverDirectory.sections.isEmpty:
             HStack(spacing: 12) {
                 ProgressView()
                 Text("Finding popular shows")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
-            .padding(.top, 8)
+            .padding(.horizontal, 20)
+            .padding(.top, 24)
             .accessibilityElement(children: .combine)
-        }
-        ForEach(discoverDirectory.sections) { section in
-            VStack(alignment: .leading, spacing: 12) {
-                Text(section.title)
-                    .font(.headline)
-                    .accessibilityAddTraits(.isHeader)
+        case .failed where discoverDirectory.sections.isEmpty,
+             .loaded where discoverDirectory.sections.isEmpty:
+            if viewModel.recentSearches.isEmpty {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("What would you like to hear?")
+                        .font(.title2)
+                        .accessibilityAddTraits(.isHeader)
+                    Text("Find a favorite show, or bring one in with its RSS feed link.")
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 24)
+            }
+        default:
+            ForEach(discoverDirectory.sections) { section in
+                sectionTitle(section.title)
                 ScrollView(.horizontal) {
-                    LazyHStack(alignment: .top, spacing: 12) {
+                    // Eager, so the shelf is as tall as its tallest card (two-line title plus publisher).
+                    HStack(alignment: .top, spacing: 12) {
                         ForEach(section.podcasts, id: \.feedURL) { podcast in
                             discoverCard(podcast)
                         }
@@ -127,10 +151,8 @@ struct AddPodcastView: View {
                     .padding(.horizontal, 20)
                 }
                 .scrollIndicators(.hidden)
-                .padding(.horizontal, -20)
                 .accessibilityIdentifier(viewModel.discoverIdentifier(for: section))
             }
-            .padding(.top, 8)
         }
     }
 
@@ -138,20 +160,32 @@ struct AddPodcastView: View {
         Button {
             viewModel.previewFeed(at: podcast.feedURL, categories: podcast.categories, in: libraryStore)
         } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                ArtworkView(url: podcast.artworkURL, size: 132, accessibilityLabel: "Artwork for \(podcast.title)")
-                Text(podcast.title)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(2, reservesSpace: true)
-                if let author = podcast.author {
-                    Text(author)
-                        .font(.caption2)
+            VStack(alignment: .leading, spacing: 8) {
+                ArtworkView(url: podcast.artworkURL, size: 140, accessibilityLabel: "Artwork for \(podcast.title)")
+                VStack(alignment: .leading, spacing: 2) {
+                    // Up to two lines; a longer title fades out instead of ending in an ellipsis.
+                    FadingMultilineText(title: podcast.title, textStyle: .subheadline)
+                    if let author = podcast.author {
+                        ViewThatFits(in: .horizontal) {
+                            Text(author)
+                            Text(author)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .mask {
+                                    LinearGradient(
+                                        stops: [.init(color: .black, location: 0.8), .init(color: .clear, location: 1)],
+                                        startPoint: .leading,
+                                        endPoint: .trailing
+                                    )
+                                }
+                                .clipped()
+                        }
+                        .font(.caption)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    }
                 }
             }
-            .frame(width: 132, alignment: .leading)
+            .frame(width: 140, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -166,88 +200,87 @@ struct AddPodcastView: View {
             HStack(alignment: .center, spacing: 12) {
                 ProgressView()
                     .controlSize(.regular)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(viewModel.loadingFeed ? "Loading Feed" : "Searching Podcasts")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(viewModel.loadingFeed ? "Checking RSS Feed…" : "Searching Podcasts…")
                         .font(.headline)
-                    Text(viewModel.loadingFeed ? "Loading podcast from RSS feed." : "Looking for matching podcasts.")
+                    Text(viewModel.loadingFeed
+                        ? "Loading the podcast from this link."
+                        : "Looking for shows that match your search.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
             }
             .accessibilityElement(children: .combine)
         }
+        .padding(.horizontal, 16)
     }
 
     @ViewBuilder
     private func directoryContent(for outcome: DirectorySearchOutcome) -> some View {
         switch outcome {
         case .success(let podcasts):
-            Text("Podcasts")
-                .font(.headline)
-                .accessibilityAddTraits(.isHeader)
-
-            VStack(spacing: 0) {
-                ForEach(Array(podcasts.enumerated()), id: \.element.feedURL) { index, podcast in
-                    directoryResultRow(podcast)
-                    if index < podcasts.count - 1 {
-                        Divider().padding(.leading, 96)
-                    }
-                }
-            }
-            .padding(.horizontal, -20)
-            .background(Color(uiColor: .secondarySystemGroupedBackground))
-
+            sectionTitle("Podcasts")
+            podcastList(podcasts, identifier: viewModel.resultIdentifier(for:))
             if let feedFailure = viewModel.feedFailure {
                 feedFailureCard(feedFailure)
+                    .padding(.top, 16)
             }
         case .noResults:
-            AddPodcastCard {
-                VStack(alignment: .leading, spacing: 12) {
-                    Label("No Podcasts Found", systemImage: "magnifyingglass")
-                        .font(.title3.weight(.semibold))
-                    Text("Try a different search.")
-                        .foregroundStyle(.secondary)
-                    Button("Change Search") {
-                        viewModel.changeSearch()
-                    }
-                    .buttonStyle(.bordered)
-                }
-            }
+            statusCard(
+                title: "No Podcasts Found",
+                systemImage: "magnifyingglass",
+                message: "Try a different search.",
+                action: ("Change Search", {
+                    viewModel.changeSearch()
+                    isSearchPresented = true
+                })
+            )
         case .failure(let failure):
-            AddPodcastCard {
-                VStack(alignment: .leading, spacing: 12) {
-                    Label("Couldn’t Search Podcasts", systemImage: "wifi.exclamationmark")
-                        .font(.title3.weight(.semibold))
-                    Text(viewModel.directoryFailureDescription(for: failure))
-                        .foregroundStyle(.secondary)
-                    Button("Try Again") { viewModel.searchByName() }
-                        .buttonStyle(.bordered)
-                }
-            }
+            statusCard(
+                title: "Couldn’t Search Podcasts",
+                systemImage: "exclamationmark.triangle",
+                message: viewModel.directoryFailureDescription(for: failure),
+                action: ("Try Again", { viewModel.searchByName() })
+            )
         }
     }
 
-    private func directoryResultRow(_ podcast: DirectoryPodcast) -> some View {
+    private func podcastList(
+        _ podcasts: [DirectoryPodcast],
+        identifier: @escaping (DirectoryPodcast) -> String
+    ) -> some View {
+        VStack(spacing: 0) {
+            ForEach(Array(podcasts.enumerated()), id: \.element.feedURL) { index, podcast in
+                directoryResultRow(podcast, identifier: identifier(podcast))
+                if index < podcasts.count - 1 {
+                    Divider().padding(.leading, 88).padding(.trailing, 20)
+                }
+            }
+        }
+        .background(Color(uiColor: .secondarySystemGroupedBackground))
+    }
+
+    private func directoryResultRow(_ podcast: DirectoryPodcast, identifier: String) -> some View {
         Button {
-            viewModel.previewFeed(at: podcast.feedURL, in: libraryStore)
+            viewModel.openSearchResult(podcast, in: libraryStore)
         } label: {
             podcastResultLabel(
                 title: podcast.title,
-                author: podcast.author,
+                subtitle: viewModel.subtitle(author: podcast.author, feedURL: podcast.feedURL, in: libraryStore),
                 artworkURL: podcast.artworkURL
             )
         }
         .buttonStyle(.plain)
-        .accessibilityIdentifier(viewModel.resultIdentifier(for: podcast))
+        .accessibilityIdentifier(identifier)
         .accessibilityLabel([podcast.title, podcast.author].compactMap { $0 }.joined(separator: ", "))
         .accessibilityHint("Previews this podcast before following.")
     }
 
-    private func podcastResultLabel(title: String, author: String?, artworkURL: URL?) -> some View {
+    private func podcastResultLabel(title: String, subtitle: String?, artworkURL: URL?) -> some View {
         HStack(spacing: 8) {
             PodcastRow(
                 title: title,
-                subtitle: author,
+                subtitle: subtitle,
                 artworkURL: artworkURL,
                 newEpisodeCount: 0
             )
@@ -261,20 +294,36 @@ struct AddPodcastView: View {
         .contentShape(Rectangle())
     }
 
-
     private func feedFailureCard(_ failure: LoadingFailure) -> some View {
+        statusCard(
+            title: viewModel.feedFailureTitle(for: failure),
+            systemImage: "exclamationmark.triangle",
+            message: viewModel.feedFailureDescription(for: failure),
+            action: viewModel.canRetryFeed ? ("Try Again", { viewModel.retryFeed(in: libraryStore) }) : nil
+        )
+    }
+
+    private func statusCard(
+        title: String,
+        systemImage: String,
+        message: String,
+        action: (title: String, perform: () -> Void)?
+    ) -> some View {
         AddPodcastCard {
-            VStack(alignment: .leading, spacing: 12) {
-                Label("Couldn’t Load Feed", systemImage: "exclamationmark.triangle")
+            VStack(alignment: .leading, spacing: 8) {
+                Label(title, systemImage: systemImage)
                     .font(.title3.weight(.semibold))
-                Text(viewModel.feedFailureDescription(for: failure))
+                Text(message)
                     .foregroundStyle(.secondary)
-                if viewModel.canRetryFeed {
-                    Button("Try Again") { viewModel.retryFeed(in: libraryStore) }
+                if let action {
+                    Button(action.title, action: action.perform)
                         .buttonStyle(.bordered)
+                        .buttonBorderShape(.capsule)
+                        .padding(.top, 4)
                 }
             }
         }
+        .padding(.horizontal, 16)
     }
 }
 
@@ -287,4 +336,3 @@ struct AddPodcastView: View {
     }
 }
 #endif
-

@@ -4,15 +4,25 @@ import UIKit
 
 struct FadingMultilineText: UIViewRepresentable {
     let title: String
+    var textStyle: UIFont.TextStyle = .body
+    var weight: UIFont.Weight = .regular
 
     func makeUIView(context _: Context) -> FadingMultilineLabel {
         let label = FadingMultilineLabel()
-        label.configure(title)
+        label.configure(title, font: font)
         return label
     }
 
     func updateUIView(_ label: FadingMultilineLabel, context _: Context) {
-        label.configure(title)
+        label.configure(title, font: font)
+    }
+
+    private var font: UIFont {
+        let size = UIFont.preferredFont(
+            forTextStyle: textStyle,
+            compatibleWith: UITraitCollection(preferredContentSizeCategory: .large)
+        ).pointSize
+        return UIFontMetrics(forTextStyle: textStyle).scaledFont(for: .systemFont(ofSize: size, weight: weight))
     }
 
     func sizeThatFits(
@@ -58,9 +68,11 @@ final class FadingMultilineLabel: UIView {
         nil
     }
 
-    func configure(_ value: String) {
-        guard value != title else { return }
+    func configure(_ value: String, font: UIFont) {
+        guard value != title || font != first.font else { return }
         title = value
+        for label in [first, second] { label.font = font }
+        invalidateIntrinsicContentSize()
         setNeedsLayout()
     }
 

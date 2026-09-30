@@ -9,8 +9,13 @@ final class AddPodcastViewModel {
         case detail(FeedID)
     }
 
+    static let recentSearchesKey = "addPodcast.recentSearches"
+    static let recentSearchLimit = 5
+
     var destination: Destination?
     var query = ""
+    /// Podcasts opened from search results, newest first.
+    private(set) var recentSearches: [DirectoryPodcast]
     private(set) var rssPodcast: Podcast?
     private(set) var directoryOutcome: DirectorySearchOutcome?
     private(set) var feedFailure: LoadingFailure?
@@ -24,10 +29,14 @@ final class AddPodcastViewModel {
     private var selectedFeedURL: URL?
     private var selectedRSSResult = false
     private var selectedCategories: [PodcastCategory]?
+    private let defaults: UserDefaults
 
-    init(directoryClient: PodcastDirectoryClient, rssClient: RSSClient) {
+    init(directoryClient: PodcastDirectoryClient, rssClient: RSSClient, defaults: UserDefaults = .standard) {
         self.directoryClient = directoryClient
         self.rssClient = rssClient
+        self.defaults = defaults
+        recentSearches = defaults.data(forKey: Self.recentSearchesKey)
+            .flatMap { try? JSONDecoder().decode([DirectoryPodcast].self, from: $0) } ?? []
     }
 
     var showsSearchResult: Bool {
@@ -36,8 +45,30 @@ final class AddPodcastViewModel {
 
     var canRetryFeed: Bool {
         guard let feedFailure, selectedFeedURL != nil else { return false }
-        if case .invalidInput = feedFailure { return false }
-        return true
+        switch feedFailure {
+        case .invalidInput, .invalidFeed, .decoding: return false
+        case .transport, .httpStatus: return true
+        }
+    }
+
+    func subtitle(author: String?, feedURL: URL, in libraryStore: LibraryStore) -> String? {
+        let following = libraryStore.podcast(url: feedURL) != nil ? "Following" : nil
+        let parts = [author, following].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    func openSearchResult(_ podcast: DirectoryPodcast, in libraryStore: LibraryStore) {
+        remember(podcast)
+        previewFeed(at: podcast.feedURL, categories: podcast.categories, in: libraryStore)
+    }
+
+    private func remember(_ podcast: DirectoryPodcast) {
+        recentSearches.removeAll { $0.feedURL == podcast.feedURL }
+        recentSearches.insert(podcast, at: 0)
+        recentSearches = Array(recentSearches.prefix(Self.recentSearchLimit))
+        if let data = try? JSONEncoder().encode(recentSearches) {
+            defaults.set(data, forKey: Self.recentSearchesKey)
+        }
     }
 
     func cancelSearch() {
@@ -53,6 +84,10 @@ final class AddPodcastViewModel {
 
     func selectRSSResult(in libraryStore: LibraryStore) {
         guard let rssPodcast else { return }
+        remember(DirectoryPodcast(
+            title: rssPodcast.title, author: rssPodcast.author,
+            artworkURL: rssPodcast.artworkURL, feedURL: rssPodcast.requestedURL
+        ))
         if let followed = libraryStore.podcast(url: rssPodcast.requestedURL)
             ?? libraryStore.podcast(url: rssPodcast.effectiveURL) {
             destination = .detail(followed.feedID)
@@ -218,17 +253,24 @@ final class AddPodcastViewModel {
         switch failure {
         case .invalidInput: "Enter a podcast name to search."
         case .httpStatus(let status): "The directory returned HTTP \(status). Try again shortly."
-        case .transport, .decoding: "Check your connection and try again."
+        case .transport, .decoding: "Search isn’t available right now. Check your connection and try again."
         case .invalidFeed: "The directory returned an invalid response. Try again."
+        }
+    }
+
+    func feedFailureTitle(for failure: LoadingFailure) -> String {
+        switch failure {
+        case .invalidInput, .invalidFeed, .decoding: "Not a Podcast Feed"
+        case .httpStatus, .transport: "Couldn’t Load Feed"
         }
     }
 
     func feedFailureDescription(for failure: LoadingFailure) -> String {
         switch failure {
         case .invalidInput: "Enter a valid HTTP or HTTPS RSS address."
-        case .invalidFeed, .decoding: "This address does not contain a usable podcast feed."
+        case .invalidFeed, .decoding: "This link doesn’t lead to a podcast. Paste the show’s RSS feed link instead."
         case .httpStatus(let status): "The feed returned HTTP \(status). Check the address and try again."
-        case .transport: "Check your connection and try again."
+        case .transport: "The feed didn’t respond. Check your connection and try again."
         }
     }
 }

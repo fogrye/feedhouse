@@ -8,8 +8,8 @@ final class AddPodcastUITests: PodKnotUITestCase, @unchecked Sendable {
         app.buttons["library.addPodcast"].tap()
 
         XCTAssertTrue(app.navigationBars["Find Podcasts"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["What do you want to listen to?"].exists)
-        XCTAssertTrue(app.staticTexts["Find a favorite show, or bring a podcast with its RSS feed link."].exists)
+        XCTAssertTrue(app.staticTexts["What would you like to hear?"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Find a favorite show, or bring one in with its RSS feed link."].exists)
         XCTAssertTrue(app.staticTexts["Search by name. RSS links work too."].exists)
         XCTAssertTrue(app.searchFields["Podcast name or feed link"].isHittable)
         let capture = XCTAttachment(screenshot: app.screenshot())
@@ -113,7 +113,7 @@ final class AddPodcastUITests: PodKnotUITestCase, @unchecked Sendable {
         let search = app.searchFields["Podcast name or feed link"]
         search.tap()
         search.typeText("https://fixtures.podknot.example/atlas.xml\n")
-        XCTAssertTrue(app.staticTexts["Podcast from RSS feed"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Podcast from RSS Feed"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.descendants(matching: .any)["podcast.preview"].exists)
         let result = app.buttons["rss.result"]
         XCTAssertTrue(result.waitForExistence(timeout: 5))
@@ -134,7 +134,12 @@ final class AddPodcastUITests: PodKnotUITestCase, @unchecked Sendable {
         search.typeText("Nothing\n")
         XCTAssertTrue(app.staticTexts["No Podcasts Found"].waitForExistence(timeout: 5))
         app.buttons["Change Search"].tap()
-        XCTAssertTrue(app.staticTexts["What do you want to listen to?"].waitForExistence(timeout: 5))
+        // Changing the search keeps the field focused and empty, ready for a new query.
+        XCTAssertFalse(app.staticTexts["No Podcasts Found"].waitForExistence(timeout: 1))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["What would you like to hear?"].exists)
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(app.staticTexts["What would you like to hear?"].waitForExistence(timeout: 5))
     }
 
     @MainActor
