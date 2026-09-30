@@ -45,17 +45,22 @@ public struct RSSFeedParser: Sendable {
                 parser.abortParsing()
                 return
             }
-            let description = item.contentEncoded?.nonEmpty ?? item.description?.nonEmpty
+            let episodeDuration = duration(from: item.duration)
+            // Timestamp lists are lifted out of the notes even when explicit
+            // chapters exist, so the notes never repeat the chapter list.
+            let notes = (item.contentEncoded?.nonEmpty ?? item.description?.nonEmpty)
+                .map { DescriptionChapters.extract(from: $0, duration: episodeDuration) }
+            let explicitChapters = chapters(from: item.chapterAttributes)
             episodes.append(Episode(
                 guid: guid,
                 title: episodeTitle,
                 author: item.author?.nonEmpty,
-                description: description,
+                description: notes?.notes,
                 enclosureURL: enclosureURL,
                 publicationDate: date(from: item.publicationDate),
-                duration: duration(from: item.duration),
+                duration: episodeDuration,
                 artworkURL: item.artworkURL,
-                chapters: chapters(from: item.chapterAttributes, fallbackHTML: description)
+                chapters: explicitChapters.isEmpty ? notes?.chapters ?? [] : explicitChapters
             ))
         }
         let parser = XMLParser(data: data)
@@ -116,53 +121,18 @@ public struct RSSFeedParser: Sendable {
         guard let seconds, seconds.isFinite, seconds >= 0 else { return nil }
         return seconds
     }
-    private func chapters(
-        from attributes: [(title: String, start: String)],
-        fallbackHTML: String?
-    ) -> [Chapter] {
-        if !attributes.isEmpty {
-            var starts = Set<TimeInterval>()
-            return attributes.compactMap { attribute in
-                guard let title = attribute.title.nonEmpty,
-                      let startTime = duration(from: attribute.start),
-                      starts.insert(startTime).inserted
-                else {
-                    return nil
-                }
-                return Chapter(title: title, startTime: startTime)
-            }
-            .sorted { $0.startTime < $1.startTime }
-        }
-
-        guard let fallbackHTML else { return [] }
-        let lineBreakTags = #"<\s*br\s*/?\s*>|</\s*(?:p|div|li|h[1-6])\s*>"#
-        let plainText = RSSFeedText.decodeHTMLEntities(
-            fallbackHTML
-                .replacingOccurrences(of: lineBreakTags, with: "\n", options: .regularExpression)
-                .replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
-        )
-        guard let matcher = try? NSRegularExpression(
-            pattern: #"^\s*((?:\d+:)?\d+:\d{2}(?:\.\d+)?)\s*(?:[-–—:]\s*)?(.+?)\s*$"#
-        ) else {
-            return []
-        }
-
+    private func chapters(from attributes: [(title: String, start: String)]) -> [Chapter] {
         var starts = Set<TimeInterval>()
-        let parsed = plainText.components(separatedBy: .newlines).compactMap { line -> Chapter? in
-            let range = NSRange(line.startIndex..., in: line)
-            guard let match = matcher.firstMatch(in: line, range: range),
-                  let startRange = Range(match.range(at: 1), in: line),
-                  let titleRange = Range(match.range(at: 2), in: line),
-                  let startTime = duration(from: String(line[startRange])),
-                  starts.insert(startTime).inserted,
-                  let title = String(line[titleRange]).nonEmpty
+        return attributes.compactMap { attribute in
+            guard let title = attribute.title.nonEmpty,
+                  let startTime = duration(from: attribute.start),
+                  starts.insert(startTime).inserted
             else {
                 return nil
             }
             return Chapter(title: title, startTime: startTime)
         }
-        guard parsed.count >= 2 else { return [] }
-        return parsed.sorted { $0.startTime < $1.startTime }
+        .sorted { $0.startTime < $1.startTime }
     }
 
 }

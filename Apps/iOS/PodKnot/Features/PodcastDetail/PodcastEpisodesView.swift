@@ -101,56 +101,25 @@ struct PodcastEpisodeRows: View {
     let onPlaybackDockScroll: @MainActor @Sendable (PlaybackDockScrollDirection) -> Void
 
     @State private var viewModel = PodcastEpisodeRowsViewModel()
+    @State private var rowWidth: CGFloat = 0
+    @Environment(DownloadService.self) private var downloads
+    @Environment(ArtworkStore.self) private var artworkStore
 
     var body: some View {
         LazyVStack(spacing: 0) {
             ForEach(Array(episodes.enumerated()), id: \.element.id) { index, episode in
                 let isQueued = player.queue.contains { $0.episodeID == episode.id }
 
-                HStack(spacing: 0) {
-                    NavigationLink {
-                        EpisodeDetailView(
-                            episodeID: episode.id,
-                            onPlaybackDockScroll: onPlaybackDockScroll
-                        )
-                    } label: {
-                        EpisodeRowPresentationReader(episode: episode, isQueued: isQueued) { presentation in
-                            EpisodeRow(
-                                title: episode.title,
-                                subtitle: presentation.subtitle,
-                                artworkURL: episode.artworkURL ?? podcastArtworkURL,
-                                state: presentation.state,
-                                showsAction: false
-                            )
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
+                episodeRow(episode, isQueued: isQueued)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground))
+                    .contextMenu {
+                        episodeActions(for: episode, isQueued: isQueued)
+                    } preview: {
+                        episodeRow(episode, isQueued: isQueued)
+                            .episodeRowMenuPreview(
+                        width: rowWidth, player: player, downloads: downloads, artworkStore: artworkStore
+                    )
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(episode.title)
-
-                    EpisodeRowPresentationReader(episode: episode, isQueued: isQueued) { presentation in
-                        Button {
-                            viewModel.primaryAction(for: episode, player: player)
-                        } label: {
-                            VStack(spacing: 3) {
-                                Image(systemName: presentation.state.actionSymbol)
-                                    .font(.system(size: 21, weight: .medium))
-                                if let caption = presentation.state.actionCaption {
-                                    Text(caption).font(.system(size: 10))
-                                }
-                            }
-                            .frame(width: 52, height: 52)
-                        }
-                        .accessibilityLabel(
-                            "\(viewModel.primaryLabel(for: episode, state: presentation.state, player: player)) \(episode.title)"
-                        )
-                        .accessibilityIdentifier("podcast.episode.primaryAction")
-                    }
-                }
-                .contextMenu {
-                    episodeActions(for: episode, isQueued: isQueued)
-                }
-                .background(Color(uiColor: .secondarySystemGroupedBackground))
 
                 if index < episodes.count - 1 {
                     Divider()
@@ -158,6 +127,7 @@ struct PodcastEpisodeRows: View {
                 }
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { rowWidth = $0 }
         .alert("Couldn’t Update Episode", isPresented: $viewModel.playedMutationFailed) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -165,9 +135,53 @@ struct PodcastEpisodeRows: View {
         }
     }
 
+    private func episodeRow(_ episode: StoredEpisode, isQueued: Bool) -> some View {
+        HStack(spacing: 0) {
+            NavigationLink {
+                EpisodeDetailView(
+                    episodeID: episode.id,
+                    onPlaybackDockScroll: onPlaybackDockScroll
+                )
+            } label: {
+                EpisodeRowPresentationReader(episode: episode, isQueued: isQueued) { presentation in
+                    EpisodeRow(
+                        title: episode.title,
+                        subtitle: presentation.subtitle,
+                        artworkURL: episode.artworkURL ?? podcastArtworkURL,
+                        state: presentation.state,
+                        showsAction: false
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(episode.title)
+
+            EpisodeRowPresentationReader(episode: episode, isQueued: isQueued) { presentation in
+                Button {
+                    viewModel.primaryAction(for: episode, player: player)
+                } label: {
+                    VStack(spacing: 3) {
+                        Image(systemName: presentation.state.actionSymbol)
+                            .font(.system(size: 21, weight: .medium))
+                        if let caption = presentation.state.actionCaption {
+                            Text(caption).font(.system(size: 10))
+                        }
+                    }
+                    .frame(width: 52, height: 52)
+                }
+                .accessibilityLabel(
+                    "\(viewModel.primaryLabel(for: episode, state: presentation.state, player: player)) \(episode.title)"
+                )
+                .accessibilityIdentifier("podcast.episode.primaryAction")
+            }
+        }
+    }
+
     @ViewBuilder
     private func episodeActions(for episode: StoredEpisode, isQueued: Bool) -> some View {
-        Button(viewModel.playLabel(for: episode, player: player), systemImage: "play.fill") {
+        let playLabel = viewModel.playLabel(for: episode, player: player)
+        Button(playLabel, systemImage: playLabel == "Pause" ? "pause.fill" : "play.fill") {
             viewModel.primaryAction(for: episode, player: player)
         }
 

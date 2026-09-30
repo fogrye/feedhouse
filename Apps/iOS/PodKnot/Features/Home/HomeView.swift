@@ -13,6 +13,9 @@ struct HomeView: View {
     @Environment(PlayerProxy.self) private var player
     @Environment(EpisodeActions.self) private var episodeActions
     @State private var viewModel = HomeViewModel()
+    @State private var rowWidth: CGFloat = 0
+    @Environment(DownloadService.self) private var downloads
+    @Environment(ArtworkStore.self) private var artworkStore
 
     var body: some View {
         let listening = viewModel.continueListening(in: libraryStore)
@@ -43,6 +46,7 @@ struct HomeView: View {
                                 }
                             }
                             .background(Color(uiColor: .secondarySystemGroupedBackground))
+                            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { rowWidth = $0 }
                         }
 
                         if !releases.isEmpty {
@@ -151,6 +155,34 @@ struct HomeView: View {
     }
 
     private func episodeLink(_ episode: StoredEpisode, identifier: String) -> some View {
+        episodeRow(episode, identifier: identifier)
+            .background(Color(uiColor: .secondarySystemGroupedBackground))
+            .contextMenu {
+                Button("Mark as Played", systemImage: "checkmark.circle") {
+                    viewModel.markPlayed(episode.id, actions: episodeActions)
+                }
+                .disabled(episodeActions.pendingPlayedMutations.contains(episode.id))
+                Button("Add to Queue", systemImage: "text.badge.plus") {
+                    player.addToQueue(episode.id)
+                }
+            } preview: {
+                episodeRow(episode, identifier: identifier)
+                    .episodeRowMenuPreview(
+                        width: rowWidth, player: player, downloads: downloads, artworkStore: artworkStore
+                    )
+            }
+            .accessibilityActions {
+                Button("Mark as Played") {
+                    viewModel.markPlayed(episode.id, actions: episodeActions)
+                }
+                .disabled(episodeActions.pendingPlayedMutations.contains(episode.id))
+                Button("Add to Queue") {
+                    player.addToQueue(episode.id)
+                }
+            }
+    }
+
+    private func episodeRow(_ episode: StoredEpisode, identifier: String) -> some View {
         let isQueued = player.queue.contains { $0.episodeID == episode.id }
 
         return HStack(spacing: 0) {
@@ -188,24 +220,6 @@ struct HomeView: View {
                 .accessibilityLabel(
                     "\(presentation.state == .queued ? "Play Now" : presentation.state.actionLabel) \(episode.title)"
                 )
-            }
-        }
-        .contextMenu {
-            Button("Mark as Played", systemImage: "checkmark.circle") {
-                viewModel.markPlayed(episode.id, actions: episodeActions)
-            }
-            .disabled(episodeActions.pendingPlayedMutations.contains(episode.id))
-            Button("Add to Queue", systemImage: "text.badge.plus") {
-                player.addToQueue(episode.id)
-            }
-        }
-        .accessibilityActions {
-            Button("Mark as Played") {
-                viewModel.markPlayed(episode.id, actions: episodeActions)
-            }
-            .disabled(episodeActions.pendingPlayedMutations.contains(episode.id))
-            Button("Add to Queue") {
-                player.addToQueue(episode.id)
             }
         }
     }

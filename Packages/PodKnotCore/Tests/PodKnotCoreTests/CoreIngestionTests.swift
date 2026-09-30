@@ -270,6 +270,7 @@ final class CoreIngestionTests: XCTestCase {
             Chapter(title: "Version History", startTime: 30),
             Chapter(title: "The final segment", startTime: 3_723)
         ])
+        XCTAssertEqual(episode.description, "<p>News and links.</p>")
     }
 
     func testParserPrefersExplicitChaptersOverHTMLTimestamps() {
@@ -284,6 +285,21 @@ final class CoreIngestionTests: XCTestCase {
             return XCTFail("Expected explicit chapters to not invalidate the podcast")
         }
         XCTAssertEqual(episode.chapters, [Chapter(title: "Authoritative", startTime: 15)])
+    }
+
+    func testParserHidesTimestampListEvenWhenExplicitChaptersExist() {
+        let result = RSSFeedParser().parse(
+            Data(feedWithExplicitChaptersAndTimestampNotes.utf8),
+            requestedURL: URL(string: "https://example.com/feed.xml")!
+        )
+
+        guard case .success(let podcast) = result,
+              let episode = podcast.episodes.first
+        else {
+            return XCTFail("Expected explicit chapters to not invalidate the podcast")
+        }
+        XCTAssertEqual(episode.chapters, [Chapter(title: "Authoritative", startTime: 15)])
+        XCTAssertEqual(episode.description, "<p>Notes.</p>")
     }
 
     func testParserKeepsMissingArtworkAbsent() {
@@ -877,6 +893,10 @@ private let feedWithInlineChapters = """
 
 private let feedWithHTMLTimestampChapters = """
 <rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>The Vergecast</title><item><title>Episode</title><guid>one</guid><enclosure url="https://example.com/one.mp3"/><content:encoded><![CDATA[<p>News and links.</p><p>0:00 Welcome &amp; headlines<br>00:30 Version History<br />1:02:03 The final segment</p>]]></content:encoded></item></channel></rss>
+"""
+
+private let feedWithExplicitChaptersAndTimestampNotes = """
+<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:psc="https://podlove.org/simple-chapters"><channel><title>Show</title><item><title>Episode</title><guid>one</guid><enclosure url="https://example.com/one.mp3"/><content:encoded><![CDATA[<p>Notes.</p><p>Timestamps:</p><p>(0:00) Intro</p><p>(0:15) Topic</p><p>(1:00) Outro</p>]]></content:encoded><psc:chapters><psc:chapter start="15" title="Authoritative"/></psc:chapters></item></channel></rss>
 """
 
 private let feedWithExplicitAndHTMLChapters = """
