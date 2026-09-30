@@ -20,6 +20,11 @@ struct ArtworkView: View {
         return ArtworkViewRequest(url: url, maxPixelSize: ArtworkStore.normalizedPixelSize(pixels))
     }
 
+    /// Artwork corners scale with the artwork: size × 0.2, capped at 18 pt.
+    static func cornerRadius(for size: CGFloat) -> CGFloat {
+        min(size * 0.2, 18)
+    }
+
     init(url: URL?, size: CGFloat, accessibilityLabel: String = "Artwork") {
         self.url = url
         self.size = size
@@ -41,7 +46,7 @@ struct ArtworkView: View {
             }
         }
         .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: min(size * 0.2, 18), style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius(for: size), style: .continuous))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(snapshot.isFallback ? "Artwork unavailable" : accessibilityLabel)
         .accessibilityValue(snapshot.isFallback ? "Unavailable" : "Available")

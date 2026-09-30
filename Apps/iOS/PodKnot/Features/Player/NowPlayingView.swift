@@ -51,6 +51,13 @@ struct NowPlayingView: View {
         }
     }
 }
+extension NowPlayingView {
+    /// The panel header shows 56 pt artwork; the resting player artwork is large enough to cap.
+    static func artworkCornerRadius(expanded: Bool) -> CGFloat {
+        ArtworkView.cornerRadius(for: expanded ? PlayerPanelHeader.artworkSide : .infinity)
+    }
+}
+
 private extension NowPlayingView {
     private func playerView(_ prepared: PreparedSnapshot, in viewport: CGSize) -> some View {
         let safeArea = morph.fullscreenSafeAreaInsets
@@ -105,7 +112,7 @@ private extension NowPlayingView {
             // alone animate, with a spring so reversals keep their velocity.
             .animation(panelAnimation, value: panel)
             .onChange(of: panel != nil, initial: true) { _, expanded in
-                morph.expandedArtworkCornerRadius = expanded ? 12 : 24
+                morph.expandedArtworkCornerRadius = Self.artworkCornerRadius(expanded: expanded)
             }
             .padding(safeArea)
             .frame(width: viewport.width, height: viewport.height)
@@ -202,7 +209,10 @@ private extension NowPlayingView {
         let frame = expanded
             ? PlayerPanelHeader.artworkFrame(below: Self.grabberHeight)
             : normalArtworkFrame
-        return PreparedArtworkView(prepared: prepared, cornerRadius: expanded ? 12 : 24)
+        return PreparedArtworkView(
+            prepared: prepared,
+            cornerRadius: Self.artworkCornerRadius(expanded: expanded)
+        )
             .shadow(
                 color: .black.opacity(expanded ? 0 : 0.18),
                 radius: expanded ? 0 : 18,
@@ -612,7 +622,7 @@ private extension NowPlayingView {
                 .contentShape(Rectangle())
                 .background {
                     if highlightedSleepOption == option {
-                        RoundedRectangle(cornerRadius: 16)
+                        Capsule(style: .continuous)
                             .fill(.tint)
                             .opacity(0.10)
                             .padding(3)

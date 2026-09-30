@@ -103,7 +103,7 @@ struct PodcastDetailView: View {
                                 .frame(width: 370, height: 48)
                                 .background(
                                     Color(uiColor: .secondarySystemGroupedBackground),
-                                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    in: Capsule(style: .continuous)
                                 )
                             }
                             .buttonStyle(.plain)
@@ -332,7 +332,7 @@ struct PodcastDetailView: View {
                     .frame(height: 26)
                     .background(
                         Color(uiColor: .secondarySystemGroupedBackground),
-                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        in: Capsule(style: .continuous)
                     )
                     .accessibilityIdentifier("podcast.detail.following")
             },
@@ -591,7 +591,7 @@ private struct PodcastPreviewEpisodeDetailView: View {
                         }
                         .background(
                             Color(uiColor: .secondarySystemGroupedBackground),
-                            in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            in: RoundedRectangle(cornerRadius: 26, style: .continuous)
                         )
                         .padding(.horizontal, -4)
                     }

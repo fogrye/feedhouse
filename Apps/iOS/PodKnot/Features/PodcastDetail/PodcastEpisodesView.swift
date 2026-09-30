@@ -31,7 +31,7 @@ struct PodcastEpisodesView: View {
                 .frame(height: 44)
                 .background(
                     Color(uiColor: .secondarySystemGroupedBackground),
-                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    in: Capsule(style: .continuous)
                 )
                 .padding(.horizontal, 16)
                 .padding(.bottom, 16)

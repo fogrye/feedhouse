@@ -40,7 +40,7 @@ final class PlayerMorphCoordinator {
     var expandedArtworkFrame: CGRect = .zero
     var expandedArtworkRestingFrame: CGRect = .zero
     /// The expanded artwork's corner radius, smaller while a list panel shows it in the header.
-    @ObservationIgnored var expandedArtworkCornerRadius: CGFloat = 24
+    @ObservationIgnored var expandedArtworkCornerRadius: CGFloat = NowPlayingView.artworkCornerRadius(expanded: false)
     var isArtworkDragActive = false
     var isMorphing = false
     var miniRenderEndpointHidden = false

@@ -116,13 +116,13 @@ final class PlayerMorphAnimator: NSObject, UIViewControllerAnimatedTransitioning
                 player.frame = self.fullscreenPlayerFrame(for: frames)
                 backdropOverlay.alpha = 0
                 artworkProxy?.frame = frames.expandedArtwork
-                artworkProxy?.layer.cornerRadius = 24
+                artworkProxy?.layer.cornerRadius = self.morph.expandedArtworkCornerRadius
             } else {
                 wrapper.frame = frames.dock
                 player.frame = self.fullscreenPlayerFrame(for: frames)
                 backdropOverlay.alpha = 1
                 artworkProxy?.frame = frames.miniArtwork
-                artworkProxy?.layer.cornerRadius = self.miniArtworkCornerRadius
+                artworkProxy?.layer.cornerRadius = ArtworkView.cornerRadius(for: frames.miniArtwork.width)
             }
         }
         if isPresenting {
@@ -267,7 +267,7 @@ final class PlayerMorphAnimator: NSObject, UIViewControllerAnimatedTransitioning
             // The full player canvas stays attached to the card's top-left;
             // the growing card reveals it without triggering SwiftUI reflow.
             proxies.artwork?.frame = frames.miniArtwork
-            proxies.artwork?.layer.cornerRadius = miniArtworkCornerRadius
+            proxies.artwork?.layer.cornerRadius = ArtworkView.cornerRadius(for: frames.miniArtwork.width)
         } else {
             wrapper.frame = frames.full.offsetBy(dx: 0, dy: dragOffset)
             player.frame = fullscreenPlayerFrame(for: frames)
@@ -373,8 +373,6 @@ final class PlayerMorphAnimator: NSObject, UIViewControllerAnimatedTransitioning
     }
 
     private var dockCornerRadius: CGFloat { PlaybackDock.cornerRadius }
-    /// Matches the mini row's `PreparedArtworkView` corner radius.
-    private var miniArtworkCornerRadius: CGFloat { 8 }
 
     private func makeWrapper(
         player: UIView,

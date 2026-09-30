@@ -257,9 +257,9 @@ private struct EpisodePrimaryButton: View {
             .padding(16)
             .background(
                 Color(uiColor: .secondarySystemGroupedBackground),
-                in: RoundedRectangle(cornerRadius: 20, style: .continuous)
+                in: Capsule(style: .continuous)
             )
-            .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .contentShape(Capsule(style: .continuous))
         }
         .accessibilityLabel(viewModel.primaryLabel(for: episode, player: player))
         .accessibilityValue(time)
@@ -304,7 +304,7 @@ private struct EpisodeChapterSection: View {
             }
             .background(
                 Color(uiColor: .secondarySystemGroupedBackground),
-                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                in: RoundedRectangle(cornerRadius: 26, style: .continuous)
             )
             .padding(.horizontal, -4)
         }
@@ -380,9 +380,9 @@ struct EpisodeAboutSection: View {
             .padding(16)
             .background(
                 Color(uiColor: .secondarySystemGroupedBackground),
-                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                in: RoundedRectangle(cornerRadius: 26, style: .continuous)
             )
-            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
             .onTapGesture {
                 showsNotes.toggle()
             }

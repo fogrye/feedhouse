@@ -117,14 +117,14 @@ struct PlaybackSpeedDial: View {
 
             Group {
                 if reduceTransparency {
-                    RoundedRectangle(cornerRadius: 16)
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
                         .fill(theme.surface)
                 } else {
                     Color.clear
                         .frame(width: 68, height: 44)
                         .glassEffect(
                             .regular.tint(theme.highlight.opacity(0.55)),
-                            in: .rect(cornerRadius: 16)
+                            in: .rect(cornerRadius: 18, style: .continuous)
                         )
                 }
             }
@@ -172,8 +172,8 @@ struct PlaybackSpeedDial: View {
             .animation(.easeOut(duration: 0.14).delay(0.16), value: formed)
         }
         .frame(width: 104, height: dialHeight)
-        .clipShape(RoundedRectangle(cornerRadius: 26))
-        .contentShape(RoundedRectangle(cornerRadius: 26))
+        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
         .onAppear {
             withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) {
                 formed = true

@@ -266,7 +266,7 @@ private struct ThemeOption: View {
             .frame(maxWidth: .infinity, minHeight: 76, alignment: .leading)
             .background(
                 Color(uiColor: .secondarySystemGroupedBackground),
-                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                in: RoundedRectangle(cornerRadius: 26, style: .continuous)
             )
         }
         .buttonStyle(.plain)

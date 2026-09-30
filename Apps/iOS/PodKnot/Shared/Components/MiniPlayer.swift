@@ -65,7 +65,12 @@ struct MiniPlayer: View {
                     + "\(prepared.identity.itemGeneration)",
                 marqueeResetToken: Int(truncatingIfNeeded: prepared.revision),
                 artwork: AnyView(
-                    PreparedArtworkView(prepared: prepared, cornerRadius: 8)
+                    PreparedArtworkView(
+                        prepared: prepared,
+                        cornerRadius: ArtworkView.cornerRadius(
+                            for: MiniPlayerChromeMetrics.artworkSize(for: placement)
+                        )
+                    )
                         .frame(
                             width: MiniPlayerChromeMetrics.artworkSize(for: placement),
                             height: MiniPlayerChromeMetrics.artworkSize(for: placement)
@@ -346,7 +351,7 @@ struct PreparedArtworkView: View {
                     marqueeProgressIdentity: "mini-chrome-preview",
                     marqueeResetToken: 0,
                     artwork: AnyView(
-                        PreparedArtworkView(prepared: context.prepared, cornerRadius: 8)
+                        PreparedArtworkView(prepared: context.prepared, cornerRadius: ArtworkView.cornerRadius(for: 38))
                     ),
                     reportsMorphEndpoint: false,
                     onOpen: { opened = true },

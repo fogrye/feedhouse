@@ -62,7 +62,7 @@ struct DownloadsView: View {
                             }
                             .background(
                                 Color(uiColor: .secondarySystemGroupedBackground),
-                                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                in: RoundedRectangle(cornerRadius: 26, style: .continuous)
                             )
                         }
                     }
@@ -118,7 +118,7 @@ struct DownloadsView: View {
         .padding(16)
         .background(
             Color(uiColor: .secondarySystemGroupedBackground),
-            in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+            in: RoundedRectangle(cornerRadius: 26, style: .continuous)
         )
     }
 

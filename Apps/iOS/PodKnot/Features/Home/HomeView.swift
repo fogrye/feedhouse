@@ -106,7 +106,7 @@ struct HomeView: View {
                 .accessibilityIdentifier("home.new.\(episode.id.feedID.rawValue):\(episode.id.guid)")
         }
         .buttonStyle(.plain)
-        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 18))
+        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 26, style: .continuous))
         .contextMenu {
             Button("Add to Queue", systemImage: "text.badge.plus") {
                 player.addToQueue(episode.id)
@@ -147,7 +147,7 @@ struct HomeView: View {
         }
         .padding(.horizontal, 10)
         .frame(width: 166, height: 74, alignment: .leading)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
     }
 
     private func episodeLink(_ episode: StoredEpisode, identifier: String) -> some View {

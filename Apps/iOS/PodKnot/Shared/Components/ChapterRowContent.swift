@@ -31,7 +31,7 @@ struct ChapterRowContent: View {
         .frame(maxWidth: .infinity, minHeight: layout == .player ? 56 : 48, alignment: .leading)
         .background {
             if active {
-                RoundedRectangle(cornerRadius: 12)
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .fill(Color.accentColor.opacity(0.12))
                     .padding(.horizontal, 8)
                     .overlay(alignment: .leading) {

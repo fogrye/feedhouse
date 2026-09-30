@@ -177,7 +177,7 @@ struct PlaybackDock: View {
         return 68 + (hasPlayer ? MiniPlayerChromeMetrics.height : 0)
     }
 
-    static let cornerRadius: CGFloat = 24
+    static let cornerRadius: CGFloat = 26
     /// Vertical centre of the tab row in the expanded dock below the mini player.
     static let expandedTabsCenterY: CGFloat = 92
     static let tabsHeight: CGFloat = 60
@@ -283,7 +283,7 @@ struct PlaybackDock: View {
             let compactHighlightOffset = selectedCenter - 55 / 2
             ZStack(alignment: .leading) {
                 selectionSurface(
-                    RoundedRectangle(cornerRadius: 23, style: .continuous)
+                    Capsule(style: .continuous)
                 )
                 .frame(width: highlightWidth, height: 50)
                 .padding(.leading, highlightOffset)
@@ -293,7 +293,7 @@ struct PlaybackDock: View {
                 .animation(Self.tabSelectionAnimation, value: selection)
 
                 selectionSurface(
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    Capsule(style: .continuous)
                 )
                 .frame(width: 55, height: 44)
                 .padding(.leading, compactHighlightOffset)
@@ -401,7 +401,7 @@ struct PlaybackDockCompactSelection: View {
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
+            Capsule(style: .continuous)
                 .fill(theme.surface)
                 .frame(width: 55, height: 44)
             PlaybackDockTabLabel(tab: tab, isCompact: true)
@@ -424,7 +424,7 @@ struct PlaybackDockExpandedTabs: View {
             let selectedCenter = (CGFloat(selectedIndex) + 0.5) * tabWidth
             let highlightWidth = tabWidth - 16
             ZStack(alignment: .leading) {
-                RoundedRectangle(cornerRadius: 23, style: .continuous)
+                Capsule(style: .continuous)
                     .fill(theme.surface)
                     .frame(width: highlightWidth, height: 50)
                     .offset(x: selectedCenter - highlightWidth / 2)
