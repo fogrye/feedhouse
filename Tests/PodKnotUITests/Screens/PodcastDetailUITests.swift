@@ -311,7 +311,7 @@ final class PodcastDetailUITests: PodKnotUITestCase, @unchecked Sendable {
 
         let fifth = app.buttons["Fifth Beacon"]
         let seeAll = app.descendants(matching: .any)["podcast.detail.seeAllEpisodes"]
-        let detail = app.scrollViews.firstMatch
+        let detail = app.collectionViews.firstMatch
         XCTAssertTrue(detail.waitForExistence(timeout: 5))
         for _ in 0 ..< 5 where !fifth.isHittable || !seeAll.isHittable {
             detail.swipeUp()
@@ -426,7 +426,7 @@ final class PodcastDetailUITests: PodKnotUITestCase, @unchecked Sendable {
         XCTAssertTrue(detailTitle.waitForExistence(timeout: 5))
         XCTAssertFalse(collapsedTitle.exists)
 
-        let detail = app.scrollViews.firstMatch
+        let detail = app.collectionViews.firstMatch
         XCTAssertTrue(detail.waitForExistence(timeout: 5))
         for _ in 0 ..< 5 where !collapsedTitle.exists {
             detail.swipeUp()

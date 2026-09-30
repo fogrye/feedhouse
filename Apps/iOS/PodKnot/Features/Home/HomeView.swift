@@ -13,12 +13,11 @@ struct HomeView: View {
     @Environment(PlayerProxy.self) private var player
     @Environment(EpisodeActions.self) private var episodeActions
     @State private var viewModel = HomeViewModel()
-    @State private var rowWidth: CGFloat = 0
-    @Environment(DownloadService.self) private var downloads
-    @Environment(ArtworkStore.self) private var artworkStore
 
     var body: some View {
-        let listening = viewModel.continueListening(in: libraryStore)
+        let listening = viewModel.continueListening(
+            in: libraryStore, current: player.playback.identity?.episodeID
+        )
         let releases = viewModel.newReleases(in: libraryStore)
         Group {
             if listening.isEmpty && releases.isEmpty {
@@ -28,34 +27,57 @@ struct HomeView: View {
                     description: Text("Follow a podcast to see its episodes here.")
                 )
             } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
+                // A List, so Continue Listening rows are cells whose context menu preview stays put while the
+                // finger slides into the menu.
+                List {
                         if !listening.isEmpty {
                             Text("Continue Listening")
                                 .font(.body)
                                 .foregroundStyle(Color(uiColor: .label))
+                                .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.horizontal, 20)
                                 .padding(.top, 24)
                                 .padding(.bottom, 12)
-                            VStack(spacing: 0) {
-                                ForEach(listening, id: \.id) { episode in
-                                    episodeLink(episode, identifier: "home.continue")
-                                    if episode.id != listening.last?.id {
-                                        Divider().padding(.leading, 96)
+                                .plainListRow()
+                            ForEach(listening, id: \.id) { episode in
+                                episodeLink(episode, identifier: "home.continue")
+                                    .overlay(alignment: .bottom) {
+                                        if episode.id != listening.last?.id {
+                                            Divider().padding(.leading, 96)
+                                        }
                                     }
-                                }
+                                    .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                                        Button {
+                                            viewModel.markPlayed(episode.id, actions: episodeActions)
+                                        } label: {
+                                            Label("Played", systemImage: "checkmark.circle")
+                                        }
+                                        .accessibilityLabel("Mark as Played")
+                                        .accessibilityIdentifier("episode.swipe.markPlayed")
+                                        .disabled(episodeActions.pendingPlayedMutations.contains(episode.id))
+                                        .tint(.green)
+                                    }
+                                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                        EpisodeQueueSwipeAction(
+                                            episodeID: episode.id,
+                                            isQueued: player.queue.contains { $0.episodeID == episode.id }
+                                        )
+                                    }
+                                    .listRowInsets(EdgeInsets())
+                                    .listRowBackground(Color(uiColor: .secondarySystemGroupedBackground))
+                                    .listRowSeparator(.hidden)
                             }
-                            .background(Color(uiColor: .secondarySystemGroupedBackground))
-                            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { rowWidth = $0 }
                         }
 
                         if !releases.isEmpty {
                             Text("New Releases · \(releases.count)")
                                 .font(.body)
                                 .foregroundStyle(Color(uiColor: .label))
+                                .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.horizontal, 20)
                                 .padding(.top, 24)
                                 .padding(.bottom, 12)
+                                .plainListRow()
                             ScrollView(.horizontal) {
                                 LazyHStack(spacing: 12) {
                                     ForEach(releases) { release in
@@ -66,9 +88,12 @@ struct HomeView: View {
                             }
                             .scrollIndicators(.hidden)
                             .accessibilityIdentifier("home.releases")
+                            .plainListRow()
                         }
-                    }
                 }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .environment(\.defaultMinListRowHeight, 0)
                 .playbackDockScrollBehavior(onDirection: onPlaybackDockScroll)
             }
         }
@@ -156,7 +181,6 @@ struct HomeView: View {
 
     private func episodeLink(_ episode: StoredEpisode, identifier: String) -> some View {
         episodeRow(episode, identifier: identifier)
-            .background(Color(uiColor: .secondarySystemGroupedBackground))
             .contextMenu {
                 Button("Mark as Played", systemImage: "checkmark.circle") {
                     viewModel.markPlayed(episode.id, actions: episodeActions)
@@ -165,11 +189,6 @@ struct HomeView: View {
                 Button("Add to Queue", systemImage: "text.badge.plus") {
                     player.addToQueue(episode.id)
                 }
-            } preview: {
-                episodeRow(episode, identifier: identifier)
-                    .episodeRowMenuPreview(
-                        width: rowWidth, player: player, downloads: downloads, artworkStore: artworkStore
-                    )
             }
             .accessibilityActions {
                 Button("Mark as Played") {
@@ -186,21 +205,27 @@ struct HomeView: View {
         let isQueued = player.queue.contains { $0.episodeID == episode.id }
 
         return HStack(spacing: 0) {
-            NavigationLink {
-                EpisodeDetailView(episodeID: episode.id, onPlaybackDockScroll: onPlaybackDockScroll)
-            } label: {
-                EpisodeRowPresentationReader(episode: episode, isQueued: isQueued) { presentation in
-                    EpisodeRow(
-                        title: episode.title,
-                        subtitle: presentation.subtitle,
-                        artworkURL: episode.artworkURL ?? libraryStore.podcast(feedID: episode.id.feedID)?.artworkURL,
-                        state: presentation.state,
-                        showsAction: false
-                    )
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
+            EpisodeRowPresentationReader(episode: episode, isQueued: isQueued) { presentation in
+                EpisodeRow(
+                    title: episode.title,
+                    subtitle: presentation.subtitle,
+                    artworkURL: episode.artworkURL ?? libraryStore.podcast(feedID: episode.id.feedID)?.artworkURL,
+                    state: presentation.state,
+                    showsAction: false
+                )
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .buttonStyle(.plain)
+            // A hidden link makes the whole row open the episode without List adding a disclosure chevron.
+            .background {
+                NavigationLink {
+                    EpisodeDetailView(episodeID: episode.id, onPlaybackDockScroll: onPlaybackDockScroll)
+                } label: {
+                    EmptyView()
+                }
+                .opacity(0)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
             .accessibilityIdentifier("\(identifier).\(episode.id.feedID.rawValue):\(episode.id.guid)")
 
             EpisodeRowPresentationReader(episode: episode, isQueued: isQueued) { presentation in
@@ -217,6 +242,7 @@ struct HomeView: View {
                     .foregroundStyle(presentation.state.actionColor)
                     .frame(width: 52, height: 52)
                 }
+                .buttonStyle(.borderless)
                 .accessibilityLabel(
                     "\(presentation.state == .queued ? "Play Now" : presentation.state.actionLabel) \(episode.title)"
                 )

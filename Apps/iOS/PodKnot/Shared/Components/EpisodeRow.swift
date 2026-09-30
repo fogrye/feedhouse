@@ -473,34 +473,32 @@ private final class PlayingBarsUIView: UIView {
     }
 }
 
-/// A separate context menu preview for full-width rows: a rounded card inset from the screen edges.
-/// Shaping the row itself instead clips it in the list, and UIKit leaves that clip on for a while after
-/// the menu closes; a full-width preview is resized by UIKit mid-gesture. The preview is hosted outside
-/// the row's hierarchy and inherits no environment, so the objects and tint the row uses are applied again.
-private struct EpisodeRowMenuPreview: ViewModifier {
-    let width: CGFloat
-    let player: PlayerProxy
-    let downloads: DownloadService
-    let artworkStore: ArtworkStore
-    @AppStorage(AppTheme.storageKey) private var themeRawValue = AppTheme.petrol.rawValue
+/// Trailing swipe for episode rows outside the queue, mirroring the queue's own trailing swipe.
+struct EpisodeQueueSwipeAction: View {
+    @Environment(PlayerProxy.self) private var player
+    let episodeID: EpisodeID
+    let isQueued: Bool
 
-    func body(content: Content) -> some View {
-        content
-            .frame(width: max(0, width - 16))
-            .background(Color(uiColor: .secondarySystemGroupedBackground))
-            .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-            .environment(player)
-            .environment(downloads)
-            .environment(artworkStore)
-            .tint((AppTheme(rawValue: themeRawValue) ?? .petrol).primary)
-    }
-}
-
-extension View {
-    func episodeRowMenuPreview(
-        width: CGFloat, player: PlayerProxy, downloads: DownloadService, artworkStore: ArtworkStore
-    ) -> some View {
-        modifier(EpisodeRowMenuPreview(width: width, player: player, downloads: downloads, artworkStore: artworkStore))
+    var body: some View {
+        if isQueued {
+            Button(role: .destructive) {
+                player.removeQueue(episodeID)
+            } label: {
+                Label("Remove", systemImage: "text.badge.minus")
+            }
+            .accessibilityLabel("Remove from Queue")
+            .accessibilityIdentifier("episode.swipe.removeFromQueue")
+            .tint(.red)
+        } else {
+            Button {
+                player.addToQueue(episodeID)
+            } label: {
+                Label("Queue", systemImage: "text.badge.plus")
+            }
+            .accessibilityLabel("Add to Queue")
+            .accessibilityIdentifier("episode.swipe.addToQueue")
+            .tint(.blue)
+        }
     }
 }
 

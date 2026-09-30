@@ -48,12 +48,8 @@ struct PlayerQueueView: View {
                 .allowsHitTesting(false)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .confirmationDialog(
-            "Clear Up Next?",
-            isPresented: $viewModel.confirmingClear,
-            titleVisibility: .visible
-        ) {
-            Button("Clear Up Next", systemImage: "trash", role: .destructive) {
+        .alert("Clear Up Next?", isPresented: $viewModel.confirmingClear) {
+            Button("Clear", role: .destructive) {
                 viewModel.clearQueue(on: player)
             }
             .accessibilityIdentifier("queue.clear.confirm")
@@ -220,11 +216,10 @@ private extension PlayerQueueView {
         Button {
             viewModel.setPlayed(row.episodeID, isPlayed: !isPlayed, actions: episodeActions)
         } label: {
-            Label(
-                isPlayed ? "Mark as Unplayed" : "Mark as Played",
-                systemImage: isPlayed ? "arrow.counterclockwise" : "checkmark.circle"
-            )
+            Label(isPlayed ? "Unplayed" : "Played",
+                  systemImage: isPlayed ? "arrow.counterclockwise" : "checkmark.circle")
         }
+        .accessibilityLabel(isPlayed ? "Mark as Unplayed" : "Mark as Played")
         .accessibilityIdentifier(isPlayed ? "queue.markUnplayed" : "queue.markPlayed")
         .disabled(episodeActions.pendingPlayedMutations.contains(row.episodeID))
         .tint(isPlayed ? .orange : .green)
@@ -234,8 +229,9 @@ private extension PlayerQueueView {
         Button(role: .destructive) {
             viewModel.removeQueue(row.episodeID, on: player)
         } label: {
-            Label("Remove from Queue", systemImage: "text.badge.minus")
+            Label("Remove", systemImage: "text.badge.minus")
         }
+        .accessibilityLabel("Remove from Queue")
         .accessibilityIdentifier("queue.remove")
         .tint(.red)
     }

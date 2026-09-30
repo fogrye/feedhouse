@@ -13,8 +13,8 @@ struct PodcastEpisodesView: View {
         let podcast = libraryStore.podcast(feedID: feedID)
         let episodes = viewModel.episodes(for: feedID, library: libraryStore)
         let displayedEpisodes = viewModel.displayedEpisodes(episodes)
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
+        List {
+            VStack(alignment: .leading, spacing: 0) {
                 Text("\(podcast?.title ?? "Podcast") · \(episodes.count) episodes")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -66,28 +66,42 @@ struct PodcastEpisodesView: View {
                 }
                 .padding(.horizontal, 20)
                 .padding(.bottom, 16)
+            }
+            .plainListRow()
 
-                if displayedEpisodes.isEmpty {
-                    ContentUnavailableView(
-                        "No Episodes",
-                        systemImage: "rectangle.stack",
-                        description: Text("No episodes match the current filters.")
-                    )
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 32)
-                } else {
-                    PodcastEpisodeRows(
-                        episodes: displayedEpisodes,
-                        podcastArtworkURL: podcast?.artworkURL,
-                        onPlaybackDockScroll: onPlaybackDockScroll
-                    )
-                }
+            if displayedEpisodes.isEmpty {
+                ContentUnavailableView(
+                    "No Episodes",
+                    systemImage: "rectangle.stack",
+                    description: Text("No episodes match the current filters.")
+                )
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 32)
+                .plainListRow()
+            } else {
+                PodcastEpisodeRows(
+                    episodes: displayedEpisodes,
+                    podcastArtworkURL: podcast?.artworkURL,
+                    onPlaybackDockScroll: onPlaybackDockScroll
+                )
             }
         }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .environment(\.defaultMinListRowHeight, 0)
         .playbackDockScrollBehavior(onDirection: onPlaybackDockScroll)
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle("Episodes")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+extension View {
+    /// Non-episode content in a page built as a `List`: edge to edge, on the page background, no separator.
+    func plainListRow() -> some View {
+        listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
     }
 }
 
@@ -101,33 +115,42 @@ struct PodcastEpisodeRows: View {
     let onPlaybackDockScroll: @MainActor @Sendable (PlaybackDockScrollDirection) -> Void
 
     @State private var viewModel = PodcastEpisodeRowsViewModel()
-    @State private var rowWidth: CGFloat = 0
-    @Environment(DownloadService.self) private var downloads
-    @Environment(ArtworkStore.self) private var artworkStore
 
+    /// Emits `List` rows: a List cell is what gives the context menu a preview that stays put while the
+    /// finger slides into the menu and leaves the row untouched once it closes.
     var body: some View {
-        LazyVStack(spacing: 0) {
-            ForEach(Array(episodes.enumerated()), id: \.element.id) { index, episode in
-                let isQueued = player.queue.contains { $0.episodeID == episode.id }
+        ForEach(Array(episodes.enumerated()), id: \.element.id) { index, episode in
+            let isQueued = player.queue.contains { $0.episodeID == episode.id }
 
-                episodeRow(episode, isQueued: isQueued)
-                    .background(Color(uiColor: .secondarySystemGroupedBackground))
-                    .contextMenu {
-                        episodeActions(for: episode, isQueued: isQueued)
-                    } preview: {
-                        episodeRow(episode, isQueued: isQueued)
-                            .episodeRowMenuPreview(
-                        width: rowWidth, player: player, downloads: downloads, artworkStore: artworkStore
-                    )
+            episodeRow(episode, isQueued: isQueued)
+                .overlay(alignment: .bottom) {
+                    if index < episodes.count - 1 {
+                        Divider()
+                            .padding(.leading, 96)
                     }
-
-                if index < episodes.count - 1 {
-                    Divider()
-                        .padding(.leading, 96)
                 }
-            }
+                .contextMenu {
+                    episodeActions(for: episode, isQueued: isQueued)
+                }
+                .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                    Button {
+                        viewModel.setPlayed(episode.id, isPlayed: !episode.isPlayed, actions: episodeActions)
+                    } label: {
+                        Label(episode.isPlayed ? "Unplayed" : "Played",
+                              systemImage: episode.isPlayed ? "arrow.counterclockwise" : "checkmark.circle")
+                    }
+                    .accessibilityLabel(episode.isPlayed ? "Mark as Unplayed" : "Mark as Played")
+                    .accessibilityIdentifier(episode.isPlayed ? "episode.swipe.markUnplayed" : "episode.swipe.markPlayed")
+                    .disabled(episodeActions.pendingPlayedMutations.contains(episode.id))
+                    .tint(episode.isPlayed ? .orange : .green)
+                }
+                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                    EpisodeQueueSwipeAction(episodeID: episode.id, isQueued: isQueued)
+                }
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color(uiColor: .secondarySystemGroupedBackground))
+                .listRowSeparator(.hidden)
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { rowWidth = $0 }
         .alert("Couldn’t Update Episode", isPresented: $viewModel.playedMutationFailed) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -137,25 +160,31 @@ struct PodcastEpisodeRows: View {
 
     private func episodeRow(_ episode: StoredEpisode, isQueued: Bool) -> some View {
         HStack(spacing: 0) {
-            NavigationLink {
-                EpisodeDetailView(
-                    episodeID: episode.id,
-                    onPlaybackDockScroll: onPlaybackDockScroll
+            EpisodeRowPresentationReader(episode: episode, isQueued: isQueued) { presentation in
+                EpisodeRow(
+                    title: episode.title,
+                    subtitle: presentation.subtitle,
+                    artworkURL: episode.artworkURL ?? podcastArtworkURL,
+                    state: presentation.state,
+                    showsAction: false
                 )
-            } label: {
-                EpisodeRowPresentationReader(episode: episode, isQueued: isQueued) { presentation in
-                    EpisodeRow(
-                        title: episode.title,
-                        subtitle: presentation.subtitle,
-                        artworkURL: episode.artworkURL ?? podcastArtworkURL,
-                        state: presentation.state,
-                        showsAction: false
-                    )
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .buttonStyle(.plain)
+            // A hidden link makes the whole row open the episode without List adding a disclosure chevron.
+            .background {
+                NavigationLink {
+                    EpisodeDetailView(
+                        episodeID: episode.id,
+                        onPlaybackDockScroll: onPlaybackDockScroll
+                    )
+                } label: {
+                    EmptyView()
+                }
+                .opacity(0)
+            }
+            .accessibilityElement(children: .combine)
             .accessibilityLabel(episode.title)
+            .accessibilityAddTraits(.isButton)
 
             EpisodeRowPresentationReader(episode: episode, isQueued: isQueued) { presentation in
                 Button {
@@ -170,6 +199,7 @@ struct PodcastEpisodeRows: View {
                     }
                     .frame(width: 52, height: 52)
                 }
+                .buttonStyle(.borderless)
                 .accessibilityLabel(
                     "\(viewModel.primaryLabel(for: episode, state: presentation.state, player: player)) \(episode.title)"
                 )
@@ -247,13 +277,14 @@ struct PodcastEpisodeRows: View {
 #Preview("Episode Rows") {
     PreviewHost { context in
         NavigationStack {
-            ScrollView {
+            List {
                 PodcastEpisodeRows(
                     episodes: [context.episode],
                     podcastArtworkURL: context.podcast.artworkURL,
                     onPlaybackDockScroll: { _ in }
                 )
             }
+            .listStyle(.plain)
         }
     }
 }

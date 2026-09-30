@@ -62,57 +62,68 @@ struct PodcastDetailView: View {
                 let displayedEpisodes = viewModel.recentEpisodes(podcastEpisodes)
 
                 ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        podcastHeader(podcast, episodes: podcastEpisodes)
+                List {
+                    podcastHeader(podcast, episodes: podcastEpisodes)
+                        .plainListRow()
 
-                        episodeSectionTitle("Latest episodes")
-                            .id("podcast.detail.latestEpisodes")
-                            .accessibilityIdentifier("podcast.detail.latestEpisodes")
-                        if podcastEpisodes.isEmpty {
-                            ContentUnavailableView(
-                                "No Episodes",
-                                systemImage: "rectangle.stack",
-                                description: Text("This podcast has no episodes yet.")
-                            )
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 32)
-                        } else {
-                            PodcastEpisodeRows(
-                                episodes: displayedEpisodes,
-                                podcastArtworkURL: podcast.artworkURL,
-                                onPlaybackDockScroll: onPlaybackDockScroll
-                            )
+                    episodeSectionTitle("Latest episodes")
+                        .id("podcast.detail.latestEpisodes")
+                        .accessibilityIdentifier("podcast.detail.latestEpisodes")
+                        .plainListRow()
+                    if podcastEpisodes.isEmpty {
+                        ContentUnavailableView(
+                            "No Episodes",
+                            systemImage: "rectangle.stack",
+                            description: Text("This podcast has no episodes yet.")
+                        )
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 32)
+                        .plainListRow()
+                    } else {
+                        PodcastEpisodeRows(
+                            episodes: displayedEpisodes,
+                            podcastArtworkURL: podcast.artworkURL,
+                            onPlaybackDockScroll: onPlaybackDockScroll
+                        )
+                    }
+
+                    if hasEpisodeArchive {
+                        HStack {
+                            Text("See all \(podcastEpisodes.count) episodes")
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.right")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(.secondary)
                         }
-
-                        if hasEpisodeArchive {
+                        .padding(.horizontal, 16)
+                        .frame(width: 370, height: 48)
+                        .background(
+                            Color(uiColor: .secondarySystemGroupedBackground),
+                            in: Capsule(style: .continuous)
+                        )
+                        // A hidden link keeps List from adding its own disclosure chevron.
+                        .background {
                             NavigationLink {
                                 PodcastEpisodesView(
                                     feedID: podcast.feedID,
                                     onPlaybackDockScroll: onPlaybackDockScroll
                                 )
                             } label: {
-                                HStack {
-                                    Text("See all \(podcastEpisodes.count) episodes")
-                                    Spacer(minLength: 0)
-                                    Image(systemName: "chevron.right")
-                                        .font(.body.weight(.semibold))
-                                        .foregroundStyle(.secondary)
-                                }
-                                .padding(.horizontal, 16)
-                                .frame(width: 370, height: 48)
-                                .background(
-                                    Color(uiColor: .secondarySystemGroupedBackground),
-                                    in: Capsule(style: .continuous)
-                                )
+                                EmptyView()
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("podcast.detail.seeAllEpisodes")
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 16)
+                            .opacity(0)
                         }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityIdentifier("podcast.detail.seeAllEpisodes")
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 16)
+                        .plainListRow()
                     }
                 }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .environment(\.defaultMinListRowHeight, 0)
                 .playbackDockScrollBehavior(onDirection: onPlaybackDockScroll)
                 .task {
                     guard scrollToLatestEpisodes, !podcastEpisodes.isEmpty else { return }

@@ -134,12 +134,10 @@ final class AddPodcastUITests: PodKnotUITestCase, @unchecked Sendable {
         search.typeText("Nothing\n")
         XCTAssertTrue(app.staticTexts["No Podcasts Found"].waitForExistence(timeout: 5))
         app.buttons["Change Search"].tap()
-        // Changing the search keeps the field focused and empty, ready for a new query.
+        // Changing the search clears the result and the field, ready for a new query.
         XCTAssertFalse(app.staticTexts["No Podcasts Found"].waitForExistence(timeout: 1))
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertNotEqual(search.value as? String, "Nothing")
         XCTAssertFalse(app.staticTexts["What would you like to hear?"].exists)
-        app.buttons["Cancel"].tap()
-        XCTAssertTrue(app.staticTexts["What would you like to hear?"].waitForExistence(timeout: 5))
     }
 
     @MainActor

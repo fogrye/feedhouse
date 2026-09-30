@@ -158,11 +158,10 @@ struct QueueView: View {
                             Button {
                                 viewModel.setPlayed(row.episodeID, isPlayed: !isPlayed, actions: episodeActions)
                             } label: {
-                                Label(
-                                    isPlayed ? "Mark as Unplayed" : "Mark as Played",
-                                    systemImage: isPlayed ? "arrow.counterclockwise" : "checkmark.circle"
-                                )
+                                Label(isPlayed ? "Unplayed" : "Played",
+                                      systemImage: isPlayed ? "arrow.counterclockwise" : "checkmark.circle")
                             }
+                            .accessibilityLabel(isPlayed ? "Mark as Unplayed" : "Mark as Played")
                             .accessibilityIdentifier(isPlayed ? "queue.markUnplayed" : "queue.markPlayed")
                             .disabled(episodeActions.pendingPlayedMutations.contains(row.episodeID))
                             .tint(isPlayed ? .orange : .green)
@@ -171,8 +170,9 @@ struct QueueView: View {
                             Button(role: .destructive) {
                                 player.removeQueue(row.episodeID)
                             } label: {
-                                Label("Remove from Queue", systemImage: "text.badge.minus")
+                                Label("Remove", systemImage: "text.badge.minus")
                             }
+                            .accessibilityLabel("Remove from Queue")
                             .accessibilityIdentifier("queue.remove")
                             .tint(.red)
                         }
@@ -233,15 +233,10 @@ struct QueueView: View {
                 }
             }
         }
-        .confirmationDialog(
-            "Clear Up Next?",
-            isPresented: $viewModel.confirmingClear,
-            titleVisibility: .visible
-        ) {
-            Button(role: .destructive) {
+        // A centered alert, not a confirmation dialog: on iOS 26 that is a popover pointing at the menu button.
+        .alert("Clear Up Next?", isPresented: $viewModel.confirmingClear) {
+            Button("Clear", role: .destructive) {
                 player.clearQueue()
-            } label: {
-                Label("Clear Up Next", systemImage: "trash")
             }
             .accessibilityIdentifier("queue.clear.confirm")
             Button("Cancel", role: .cancel) {}

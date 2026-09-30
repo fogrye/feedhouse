@@ -74,13 +74,11 @@ final class PodcastEpisodeRowsViewModel {
         if episode.isPlayed { return "Play Again" }
         // Never read the ticking clock here: the context menu tracks this read, and rebuilding an open
         // menu every tick drops the item under the finger (no highlight, missed slide-to-select).
-        if isCurrent(episode, player: player) {
-            switch player.playback.state {
-            case .playing, .buffering: return "Pause"
-            case .paused: return "Resume"
-            case .idle, .loading, .failed: break
-            }
+        if isCurrent(episode, player: player),
+           player.playback.state == .playing || player.playback.state == .buffering {
+            return "Pause"
         }
+        // Pausing persists the position, so saved progress covers the current episode too.
         return episode.progress > 0 ? "Resume" : "Play"
     }
 

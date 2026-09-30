@@ -7,13 +7,14 @@ final class HomeUITests: PodKnotUITestCase, @unchecked Sendable {
         launch(scenario: "populated", environment: ["PODKNOT_BADGE_EPISODES": "5"])
         tab("Home").tap()
 
-        XCTAssertTrue(app.staticTexts["Continue Listening"].waitForExistence(timeout: 5))
         XCTAssertTrue(
             app.staticTexts.matching(
                 NSPredicate(format: "label BEGINSWITH %@", "New Releases ·")
             ).firstMatch.waitForExistence(timeout: 5)
         )
-        XCTAssertTrue(
+        // The only listened episode is the one in the player, which the mini player already offers.
+        XCTAssertFalse(app.staticTexts["Continue Listening"].exists)
+        XCTAssertFalse(
             app.buttons.matching(
                 NSPredicate(format: "identifier BEGINSWITH %@", "home.continue.")
             ).firstMatch.exists
@@ -38,27 +39,29 @@ final class HomeUITests: PodKnotUITestCase, @unchecked Sendable {
         let rows = app.buttons.matching(
             NSPredicate(format: "identifier BEGINSWITH %@", "home.continue.")
         )
-        XCTAssertEqual(rows.count, 3)
+        // atlas-005 was listened to last and stays in the player, so it is left out of the list.
         let newest = app.buttons.matching(
-            NSPredicate(format: "identifier ENDSWITH %@", ":atlas-005")
-        ).firstMatch
-        let middle = app.buttons.matching(
             NSPredicate(format: "identifier ENDSWITH %@", ":atlas-004")
         ).firstMatch
-        let oldest = app.buttons.matching(
+        let middle = app.buttons.matching(
             NSPredicate(format: "identifier ENDSWITH %@", ":atlas-002")
+        ).firstMatch
+        let oldest = app.buttons.matching(
+            NSPredicate(format: "identifier ENDSWITH %@", ":atlas-001")
         ).firstMatch
         XCTAssertTrue(newest.waitForExistence(timeout: 5))
         XCTAssertTrue(middle.waitForExistence(timeout: 5))
         XCTAssertTrue(oldest.waitForExistence(timeout: 5))
         XCTAssertLessThan(newest.frame.minY, middle.frame.minY)
         XCTAssertLessThan(middle.frame.minY, oldest.frame.minY)
-        XCTAssertFalse(rows.matching(NSPredicate(format: "identifier ENDSWITH %@", ":atlas-001")).firstMatch.exists)
+        XCTAssertEqual(rows.count, 3)
+        XCTAssertFalse(rows.matching(NSPredicate(format: "identifier ENDSWITH %@", ":atlas-005")).firstMatch.exists)
         XCTAssertFalse(rows.matching(NSPredicate(format: "identifier ENDSWITH %@", ":atlas-003")).firstMatch.exists)
     }
 
     @MainActor
     func testContinueListeningRowOpensEpisodeDetail() {
+        app.launchArguments += ["--podknot-many-episodes", "--podknot-home-recent-listening"]
         launch(scenario: "populated")
         tab("Home").tap()
 
@@ -66,9 +69,10 @@ final class HomeUITests: PodKnotUITestCase, @unchecked Sendable {
             NSPredicate(format: "identifier BEGINSWITH %@", "home.continue.")
         ).firstMatch
         XCTAssertTrue(episode.waitForExistence(timeout: 5))
+        let title = episode.label
         episode.tap()
         XCTAssertTrue(app.buttons["episode.play"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["First Coordinates"].exists)
+        XCTAssertTrue(title.hasPrefix(app.staticTexts["episode.detail.title"].label))
     }
 
     @MainActor

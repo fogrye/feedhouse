@@ -25,12 +25,11 @@ final class HomeViewModel {
         return libraryStore.snapshot.episodes.filter { followedFeedIDs.contains($0.id.feedID) }
     }
 
-    func continueListening(in libraryStore: LibraryStore) -> [StoredEpisode] {
-        followedEpisodes(in: libraryStore)
-            .filter {
-                ($0.id == libraryStore.snapshot.current || $0.isListened)
-                    && !$0.isPlayed
-            }
+    /// The episode in the player is left out: the mini player already offers it.
+    func continueListening(in libraryStore: LibraryStore, current: EpisodeID?) -> [StoredEpisode] {
+        let current = current ?? libraryStore.snapshot.current
+        return followedEpisodes(in: libraryStore)
+            .filter { $0.isListened && !$0.isPlayed && $0.id != current }
             .sorted {
                 ($0.lastListenedAt ?? .distantPast, $0.publicationDate ?? .distantPast, $0.id.guid)
                     > ($1.lastListenedAt ?? .distantPast, $1.publicationDate ?? .distantPast, $1.id.guid)
