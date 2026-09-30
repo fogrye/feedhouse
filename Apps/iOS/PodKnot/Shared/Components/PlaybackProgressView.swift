@@ -43,8 +43,8 @@ struct PlaybackProgressView: View {
             isScrubbing = false
             shimmerDragPosition = nil
         }
-        .onChange(of: player.playback.state) { _, state in
-            if state != .buffering { shimmerDragPosition = nil }
+        .onChange(of: player.playback.isWaiting) { _, isWaiting in
+            if !isWaiting { shimmerDragPosition = nil }
         }
         .onChange(of: player.clock.position) { _, position in
             guard !isScrubbing,
@@ -137,7 +137,7 @@ struct PlaybackProgressView: View {
         .frame(maxWidth: .infinity)
         .frame(height: showsChapterHeading ? 88 : 52)
         .overlay(alignment: .topLeading) {
-            if player.playback.state == .buffering,
+            if player.playback.isWaiting,
                let duration, canSeek {
                 let starts = ChapterSeekBarView.visualChapterStarts(chapters: chapters, duration: duration)
                 GeometryReader { geometry in
@@ -194,14 +194,9 @@ struct PlaybackProgressView: View {
         .foregroundStyle(.secondary)
     }
 
-    /// Playing and paused already show on the transport button; only waiting and failure need words.
+    /// Playing and paused show on the transport button and waiting pulses the seek bar; only failure needs words.
     private var transientStatus: String? {
-        switch player.playback.state {
-        case .buffering: "Buffering"
-        case .loading: "Loading"
-        case .failed: "Unable to play"
-        case .idle, .playing, .paused: nil
-        }
+        player.playback.state == .failed ? "Unable to play" : nil
     }
 
     private var duration: TimeInterval? {
@@ -257,7 +252,7 @@ struct PlaybackProgressView: View {
             isScrubbing = true
         } else if let draft {
             isScrubbing = false
-            if player.playback.state != .buffering || reduceMotion {
+            if !player.playback.isWaiting || reduceMotion {
                 shimmerDragPosition = nil
             }
             player.seek(to: draft)

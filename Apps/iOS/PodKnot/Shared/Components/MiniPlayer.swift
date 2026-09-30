@@ -179,7 +179,7 @@ private struct MiniPlayerProgressBar: View {
                     Capsule().fill(Color(uiColor: .systemGray4))
                     Capsule().fill(primary)
                         .frame(width: geometry.size.width * fraction)
-                    if player.playback.state == .buffering {
+                    if player.playback.isWaiting {
                         WaitingProgressShimmer(fraction: fraction, color: primary)
                     }
                 }

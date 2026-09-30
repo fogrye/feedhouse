@@ -21,6 +21,9 @@ final class AVPlayerPlaybackEngine: PlaybackEngine {
     private var likelyToKeepUpObservation: NSKeyValueObservation?
     private var timeControlObservation: NSKeyValueObservation?
     private var emittedBuffering: Bool?
+    // AVPlayer keeps playing the old audio until a seek lands, so seeks silence it and the latest one resumes it.
+    private var seekToken: UInt64 = 0
+    private var resumesAfterSeek = false
 
     init() {
         configureAudioSession()
@@ -85,6 +88,8 @@ final class AVPlayerPlaybackEngine: PlaybackEngine {
         emittedBuffering = nil
         pendingStartPosition = position > 0 ? position : nil
         pendingSeekGeneration = nil
+        seekToken &+= 1
+        resumesAfterSeek = false
 
         let playerItem = AVPlayerItem(url: item.mediaURL)
         installItemObservers(for: playerItem, identity: identity)
@@ -123,9 +128,26 @@ final class AVPlayerPlaybackEngine: PlaybackEngine {
             pendingSeekGeneration = seekGeneration
             return
         }
+        seekToken &+= 1
+        let token = seekToken
+        if player.rate != 0 {
+            resumesAfterSeek = true
+            player.pause()
+        }
         player.seek(to: CMTime(seconds: position, preferredTimescale: 600)) { [weak self] finished in
             Task { @MainActor [weak self] in
                 guard let self, self.identity == identity else { return }
+                // A newer seek cancels this one and resumes playback when it lands.
+                if token == self.seekToken, self.resumesAfterSeek {
+                    self.resumesAfterSeek = false
+                    if self.pendingAutoplay {
+                        // A paused seek lands before the new audio arrives; play() waits for it,
+                        // which reports buffering instead of silently "playing" an empty buffer.
+                        self.player.defaultRate = Float(self.pendingRate)
+                        self.player.play()
+                        self.updateBuffering()
+                    }
+                }
                 self.eventHandler?(.seekCompleted(identity, seekGeneration: seekGeneration, position: position, succeeded: finished))
             }
         }
@@ -133,6 +155,8 @@ final class AVPlayerPlaybackEngine: PlaybackEngine {
 
     func stop() {
         pendingAutoplay = false
+        seekToken &+= 1
+        resumesAfterSeek = false
         resetItemObservers()
         player.pause()
         emittedBuffering = nil

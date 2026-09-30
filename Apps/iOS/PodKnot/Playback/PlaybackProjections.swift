@@ -42,8 +42,16 @@ struct PlaybackProjection: Equatable, Sendable {
     let duration: TimeInterval?
     let rate: Double
     let failure: PlaybackFailure?
+    /// Playback waits on a seek the engine has not landed yet; AVPlayer keeps playing the old audio until it does.
+    var isSeeking = false
 
     static let idle = PlaybackProjection(identity: nil, state: .idle, duration: nil, rate: 1, failure: nil)
+
+    /// Opening a stream, refilling its buffer and fetching a seek target all wait on the network,
+    /// so all of them pulse the progress bar.
+    var isWaiting: Bool {
+        state == .loading || state == .buffering || isSeeking
+    }
 }
 
 struct ClockProjection: Equatable, Sendable {

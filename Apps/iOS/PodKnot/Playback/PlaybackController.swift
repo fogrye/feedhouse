@@ -29,6 +29,8 @@ final class PlaybackController {
     private var failure: PlaybackFailure?
     private var clockRevision: UInt64 = 0
     private var shouldAutoplay = false
+    /// The engine can start the current item at once; until then resuming waits on the network.
+    private var isEngineReady = false
     private var wasPlayingBeforeInterruption = false
     private var sleepDeadline: Date?
     private var sleepEndIdentity: PlaybackIdentity?
@@ -208,6 +210,7 @@ final class PlaybackController {
             identity: identity,
             seekGeneration: generation
         )
+        publish()
     }
 
     func setRate(_ rate: Double) {
@@ -457,7 +460,8 @@ final class PlaybackController {
                 deferredReplaySource: replay ? source : nil
             )
         }
-        state = .loading
+        // Only an item that is going to play is loading; one restored or queued while paused stays paused.
+        state = shouldPlay ? .loading : .paused
         failure = nil
         shouldAutoplay = shouldPlay
         clockRevision &+= 1
@@ -470,6 +474,7 @@ final class PlaybackController {
         publish()
         guard let identity else { return }
         if !replay {
+            isEngineReady = false
             engine.replaceCurrentItem(
                 with: PlaybackEngineItem(episodeID: source.episodeID, mediaURL: source.mediaURL),
                 identity: identity,
@@ -530,6 +535,7 @@ final class PlaybackController {
                 let generation = seekState.beginResume()
                 shouldAutoplay = true
                 engine.seek(to: target, identity: identity, seekGeneration: generation)
+                publish()
                 return
             }
         }
@@ -542,6 +548,10 @@ final class PlaybackController {
             persistCheckpoint(.seek)
         } else {
             persist()
+        }
+        if !isEngineReady, state == .paused {
+            state = .loading
+            publish()
         }
         engine.play(rate: rate)
     }
@@ -633,6 +643,7 @@ final class PlaybackController {
 
     private func handlePrepared(identity eventIdentity: PlaybackIdentity, duration eventDuration: TimeInterval?) {
         guard isCurrent(eventIdentity) else { return }
+        isEngineReady = true
         if let actualDuration = Self.validDuration(eventDuration) {
             observedDuration = actualDuration
             duration = actualDuration
@@ -1124,7 +1135,9 @@ final class PlaybackController {
             state: state,
             duration: duration,
             rate: rate,
-            failure: failure
+            failure: failure,
+            isSeeking: (seekState.isUserPending && state == .playing)
+                || (seekState.isResumePending && shouldAutoplay)
         )
         let clock = ClockProjection(identity: identity, position: position, revision: clockRevision)
         let queue = queueRows()

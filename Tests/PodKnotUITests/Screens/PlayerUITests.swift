@@ -517,15 +517,13 @@ final class PlayerUITests: PodKnotUITestCase, @unchecked Sendable {
         launch(scenario: "buffering")
 
         let bufferingPlayer = openPlayer()
-        let status = app.staticTexts["player.status"]
-        reveal(status, in: bufferingPlayer)
-        XCTAssertEqual(status.label, "Buffering")
         let bufferingControl = app.buttons["player.playPause"]
         reveal(bufferingControl, in: bufferingPlayer)
         XCTAssertEqual(bufferingControl.label, "Pause")
+        // Waiting only pulses the seek bar; words are kept for failure.
+        XCTAssertFalse(app.staticTexts["player.status"].exists)
         bufferingControl.tap()
-        XCTAssertTrue(status.waitForNonExistence(timeout: 5))
-        XCTAssertEqual(bufferingControl.label, "Play")
+        XCTAssertTrue(bufferingControl.wait(for: \.label, toEqual: "Play", timeout: 5))
         bufferingControl.tap()
         XCTAssertTrue(bufferingControl.wait(for: \.label, toEqual: "Pause", timeout: 5))
         dismiss(bufferingPlayer)
