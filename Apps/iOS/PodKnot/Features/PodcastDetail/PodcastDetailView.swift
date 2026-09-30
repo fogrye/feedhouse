@@ -202,7 +202,7 @@ struct PodcastDetailView: View {
                     PodcastAboutView(
                         title: podcast.title, description: podcast.description,
                         categories: podcast.categories, websiteURL: podcast.websiteURL,
-                        copyright: podcast.copyright
+                        publisher: podcast.author, copyright: podcast.copyright
                     )
                 }
             } else {
@@ -468,18 +468,20 @@ struct PodcastAboutView: View {
     let description: String?
     let categories: [PodcastCategory]
     let websiteURL: URL?
+    let publisher: String?
     let copyright: String?
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 32) {
+            VStack(alignment: .leading, spacing: 20) {
                 Text("About This Podcast")
                     .font(.largeTitle.weight(.bold))
                     .accessibilityAddTraits(.isHeader)
+                    .padding(.bottom, 4)
 
-                VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 16) {
                     Text(title)
-                        .font(.title2.weight(.semibold))
+                        .font(.title2)
                     if let description, !description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         EpisodeNotesText(
                             notes: description,
@@ -496,29 +498,36 @@ struct PodcastAboutView: View {
                             .foregroundStyle(.secondary)
                             .accessibilityIdentifier("podcast.about.categories")
                     }
-                    if let websiteURL {
-                        Link(destination: websiteURL) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Visit website ↗")
-                                if let host = websiteURL.host {
-                                    Text(host)
-                                        .font(.subheadline)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
+                }
+
+                if let websiteURL {
+                    Link("Visit Website ↗", destination: websiteURL)
+                        .padding(.top, 8)
                         .accessibilityIdentifier("podcast.about.website")
-                    }
-                    if let copyright, !copyright.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Divider()
-                            Text("Copyright")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Text(copyright)
-                                .accessibilityIdentifier("podcast.detail.copyright")
+                }
+
+                if metadataRows.isEmpty == false {
+                    VStack(spacing: 0) {
+                        ForEach(Array(metadataRows.enumerated()), id: \.offset) { index, row in
+                            if index > 0 {
+                                Divider()
+                            }
+                            LabeledContent {
+                                Text(row.value)
+                                    .multilineTextAlignment(.trailing)
+                                    .accessibilityIdentifier(row.identifier)
+                            } label: {
+                                Text(row.label)
+                            }
+                            .padding(.vertical, 14)
                         }
                     }
+                    .padding(.horizontal, 20)
+                    .background(
+                        Color(uiColor: .secondarySystemGroupedBackground),
+                        in: .rect(cornerRadius: 26, style: .continuous)
+                    )
+                    .padding(.top, 20)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -527,6 +536,17 @@ struct PodcastAboutView: View {
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var metadataRows: [(label: LocalizedStringKey, value: String, identifier: String)] {
+        var rows: [(label: LocalizedStringKey, value: String, identifier: String)] = []
+        if let publisher, !publisher.isEmpty {
+            rows.append(("Publisher", publisher, "podcast.about.publisher"))
+        }
+        if let copyright, !copyright.isEmpty {
+            rows.append(("Copyright", copyright, "podcast.detail.copyright"))
+        }
+        return rows
     }
 }
 
@@ -724,6 +744,7 @@ struct PodcastActionMenu: View {
                 description: context.podcast.description,
                 categories: context.podcast.categories,
                 websiteURL: context.podcast.websiteURL,
+                publisher: context.podcast.author,
                 copyright: context.podcast.copyright
             )
         }

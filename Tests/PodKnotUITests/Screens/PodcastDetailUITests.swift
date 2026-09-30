@@ -85,7 +85,7 @@ final class PodcastDetailUITests: PodKnotUITestCase, @unchecked Sendable {
         XCTAssertTrue(app.staticTexts["Atlas Signals"].exists)
         XCTAssertEqual(app.staticTexts["podcast.about.categories"].label, "Technology · Arts › Design")
         XCTAssertTrue(app.buttons["podcast.about.website"].isHittable)
-        XCTAssertTrue(app.staticTexts["fixtures.podknot.example"].exists)
+        XCTAssertEqual(app.staticTexts["podcast.about.publisher"].label, "PodKnot")
         XCTAssertTrue(app.staticTexts["Copyright"].exists)
         XCTAssertEqual(app.staticTexts["podcast.detail.copyright"].label, "Copyright © 2026 PodKnot")
 
