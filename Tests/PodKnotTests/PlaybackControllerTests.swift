@@ -1027,6 +1027,57 @@ final class PlaybackControllerTests: XCTestCase {
     }
 
     @MainActor
+    func testMarkingCurrentPlayedAdvancesQueueLikeActualEnd() async throws {
+        let fixture = try await makeFixture()
+        let engine = ManualPlaybackEngine()
+        let controller = PlaybackController(library: fixture.store, engine: engine)
+        let proxy = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
+        proxy.playEpisode(fixture.firstEpisode)
+        proxy.addToQueue(fixture.secondEpisode)
+        proxy.addToQueue(fixture.thirdEpisode)
+        engine.emitPrepared(duration: 100)
+        engine.emitTime(40)
+
+        try await fixture.store.setPlayed(fixture.firstEpisode, isPlayed: true)
+
+        XCTAssertEqual(proxy.playback.identity?.episodeID, fixture.secondEpisode)
+        XCTAssertEqual(proxy.queue.map(\.episodeID), [fixture.thirdEpisode])
+        XCTAssertTrue(engine.commands.contains {
+            if case .replace(_, position: _, rate: _, shouldPlay: true) = $0 { return true }
+            return false
+        })
+        try await controller.flushPersistence()
+        XCTAssertTrue(fixture.store.episode(id: fixture.firstEpisode)?.isPlayed == true)
+    }
+
+    @MainActor
+    func testMarkingPausedCurrentPlayedLoadsNextPausedAndStopsAtQueueEnd() async throws {
+        let fixture = try await makeFixture()
+        let engine = ManualPlaybackEngine()
+        let controller = PlaybackController(library: fixture.store, engine: engine)
+        let proxy = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
+        proxy.playEpisode(fixture.firstEpisode)
+        proxy.addToQueue(fixture.secondEpisode)
+        engine.emitPrepared(duration: 100)
+        engine.emitTime(40)
+        controller.pausePlayback()
+        try await controller.flushPersistence()
+
+        try await fixture.store.setPlayed(fixture.firstEpisode, isPlayed: true)
+
+        XCTAssertEqual(proxy.playback.identity?.episodeID, fixture.secondEpisode)
+        XCTAssertTrue(engine.commands.contains {
+            if case .replace(_, position: _, rate: _, shouldPlay: false) = $0 { return true }
+            return false
+        })
+
+        try await fixture.store.setPlayed(fixture.secondEpisode, isPlayed: true)
+
+        XCTAssertNil(proxy.playback.identity)
+        XCTAssertEqual(proxy.playback.state, .idle)
+    }
+
+    @MainActor
     private func configureTestBaseline(in store: LibraryStore) async throws {
         let generation = UUID()
         _ = try await store.commitSyncBaseline(

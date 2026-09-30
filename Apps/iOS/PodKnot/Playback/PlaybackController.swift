@@ -762,6 +762,20 @@ final class PlaybackController {
               shouldPlay: true, capturePreviousPosition: false)
     }
 
+    /// The completion is already committed, so no end checkpoint is written; a paused player stays paused.
+    private func completeMarkedPlayed(_ episodeID: EpisodeID) {
+        let wasPlaying = state == .playing || state == .buffering || shouldAutoplay
+        notifyPlaybackBoundary()
+        let completed = QueueRules.complete(episodeID, in: queue)
+        guard let nextID = completed.current, nextID != episodeID, let next = source(for: nextID) else {
+            stopPlayback(keepingPosition: true)
+            return
+        }
+        queue = completed
+        start(next, position: next.isPlayed ? 0 : next.restoredPosition,
+              shouldPlay: wasPlaying, capturePreviousPosition: false)
+    }
+
     private func stopPlayback(keepingPosition: Bool = false) {
         itemGeneration &+= 1
         seekState.invalidate()
@@ -884,6 +898,11 @@ final class PlaybackController {
         }
         guard current?.episodeID == change.episodeID else { return }
         if case .checkpoint = change.origin { return }
+        // Marking the current episode played here completes it like an actual end: the queue moves on.
+        if change.origin == .localExplicit, change.newState.isPlayed, !change.oldState.isPlayed {
+            completeMarkedPlayed(change.episodeID)
+            return
+        }
         if let previousSelection = selection {
             let sessionRevision = library.snapshot.sessionRevision
             selection = Task {

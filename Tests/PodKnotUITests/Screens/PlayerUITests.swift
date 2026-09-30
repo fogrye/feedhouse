@@ -293,14 +293,8 @@ final class PlayerUITests: PodKnotUITestCase, @unchecked Sendable {
         XCTAssertFalse(app.buttons["Clear Up Next"].exists)
         markPlayed.tap()
 
-        XCTAssertTrue(more.waitForExistence(timeout: 5))
-        more.tap()
-        let markUnplayed = app.buttons["player.markUnplayed"]
-        XCTAssertTrue(markUnplayed.waitForExistence(timeout: 5))
-        markUnplayed.tap()
-
-        more.tap()
-        XCTAssertTrue(markPlayed.waitForExistence(timeout: 5))
+        // Like an actual end with nothing queued, completing the episode closes the player.
+        XCTAssertTrue(more.waitForNonExistence(timeout: 5))
 
         launch(scenario: "playerPaused")
         let infoPlayer = openPlayer()
