@@ -59,6 +59,7 @@ final class CompanionSession {
     @ObservationIgnored private let connectivity: WCSession?
     @ObservationIgnored private var delegate: CompanionWCDelegate?
     @ObservationIgnored private var pendingListeningTransfers: [EpisodeID: WCSessionUserInfoTransfer] = [:]
+    @ObservationIgnored private var wasDeliverable = false
     #if DEBUG
     @ObservationIgnored private var testFixtureEnabled = false
     #endif
@@ -104,7 +105,7 @@ final class CompanionSession {
     }
 
     func publish(_ snapshot: CompanionRemoteSnapshot) {
-        guard let connectivity, connectivity.activationState == .activated else { return }
+        guard let connectivity, canDeliver else { return }
         do {
             try connectivity.updateApplicationContext(["packet": JSONEncoder().encode(CompanionPacket.remote(snapshot))])
         } catch {
@@ -113,7 +114,7 @@ final class CompanionSession {
     }
 
     func transferListening(_ changes: [CompanionListeningUpdate]) {
-        guard let connectivity, connectivity.activationState == .activated else { return }
+        guard let connectivity, canDeliver else { return }
         do {
             let encoded = try JSONEncoder().encode(CompanionPacket.listening(changes))
             if changes.count == 1, let id = changes.first?.episodeID {
@@ -132,7 +133,7 @@ final class CompanionSession {
     }
 
     private func transfer(_ packet: CompanionPacket) {
-        guard let connectivity, connectivity.activationState == .activated else { return }
+        guard let connectivity, canDeliver else { return }
         do {
             connectivity.transferUserInfo(["packet": try JSONEncoder().encode(packet)])
         } catch {
@@ -193,6 +194,25 @@ final class CompanionSession {
         }
     }
 
+    /// Sending without an installed counterpart fails and logs on every attempt, including background clock ticks.
+    private var canDeliver: Bool {
+        guard let connectivity, connectivity.activationState == .activated else { return false }
+        #if os(iOS)
+        return connectivity.isPaired && connectivity.isWatchAppInstalled
+        #else
+        return true
+        #endif
+    }
+
+    #if os(iOS)
+    /// Export once when the watch app becomes installed; other watch-state changes don't need a resync.
+    fileprivate func watchStateChanged() {
+        let deliverable = canDeliver
+        defer { wasDeliverable = deliverable }
+        if deliverable && !wasDeliverable { onActivated?() }
+    }
+    #endif
+
     fileprivate func updateReachability() {
         let wasReachable = isReachable
         isReachable = connectivity?.activationState == .activated && connectivity?.isReachable == true
@@ -204,6 +224,7 @@ final class CompanionSession {
         let wasReachable = isReachable
         updateReachability()
         guard error == nil else { return }
+        wasDeliverable = canDeliver
         if let data = connectivity?.receivedApplicationContext["packet"] as? Data { receive(data) }
         if !isReachable || wasReachable { onActivated?() }
     }
@@ -267,6 +288,9 @@ private final class CompanionWCDelegate: NSObject, WCSessionDelegate {
     #if os(iOS)
     func sessionDidBecomeInactive(_ session: WCSession) {}
     func sessionDidDeactivate(_ session: WCSession) { session.activate() }
+    func sessionWatchStateDidChange(_ session: WCSession) {
+        Task { @MainActor [weak owner] in owner?.watchStateChanged() }
+    }
     #endif
 }
 
