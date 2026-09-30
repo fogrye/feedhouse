@@ -122,6 +122,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate, @preconcurrency UNUser
             } else {
                 success = false
             }
+            // This launch consumed its request; submit the successor before the app may be suspended.
+            // Detached from this task's cancellation so an expired run still reads the store.
+            let maintenance = self.maintenance
+            await Task { @MainActor in await maintenance?.settleSchedule() }.value
+            await self.backgroundScheduler.flush()
             Diagnostics.log(.background, "\(work) task finished: \(Task.isCancelled ? "expired" : success ? "ok" : "incomplete")")
             task.setTaskCompleted(success: success && !Task.isCancelled)
             self.backgroundWork.removeValue(forKey: id)

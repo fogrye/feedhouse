@@ -202,6 +202,99 @@ final class AppMaintenanceCoordinatorTests: XCTestCase {
         XCTAssertEqual(subscriptionsAfterBoundary, firstCount)
     }
 
+    private enum Execution: CaseIterable { case foreground, audio, backgroundGrant }
+
+    /// Every execution context exchanges incrementally on any power; full repair waits for external power.
+    @MainActor
+    func testSyncRunsInEveryExecutionContextAndRepairOnlyOnPower() async throws {
+        for execution in Execution.allCases {
+            for power in [MaintenanceEnvironmentSnapshot.Power.battery, .charging] {
+                let label = "\(execution) on \(power)"
+                let fixture = try await makeConnectedFixture()
+                let pullsBefore = await fixture.transport.subscriptionPulls
+                let repairsBefore = await fixture.transport.fullActionPulls
+                fixture.environment.updatePower(power, lowPowerMode: false)
+                fixture.coordinator.start()
+                switch execution {
+                case .foreground:
+                    fixture.coordinator.sceneChanged(active: true)
+                case .audio:
+                    fixture.coordinator.audioChanged(active: true)
+                case .backgroundGrant:
+                    let deadline = fixture.future.addingTimeInterval(10)
+                    _ = await fixture.coordinator.runBackground(.short, deadline: deadline)
+                    _ = await fixture.coordinator.runBackground(.repair, deadline: deadline)
+                }
+                var pulls = pullsBefore
+                var repairs = repairsBefore
+                for _ in 0..<40 where pulls == pullsBefore || (power == .charging && repairs == repairsBefore) {
+                    try await Task.sleep(for: .milliseconds(50))
+                    pulls = await fixture.transport.subscriptionPulls
+                    repairs = await fixture.transport.fullActionPulls
+                }
+                XCTAssertGreaterThan(pulls, pullsBefore, "\(label): incremental exchange must run")
+                if power == .charging {
+                    XCTAssertGreaterThan(repairs, repairsBefore, "\(label): repair must run on external power")
+                } else {
+                    XCTAssertEqual(repairs, repairsBefore, "\(label): repair must not run on battery")
+                }
+                await fixture.coordinator.stop()
+            }
+        }
+    }
+
+    /// A BG launch consumes its OS request even when due dates do not move; settling must republish them.
+    @MainActor
+    func testSettleScheduleRepublishesUnchangedDates() async throws {
+        let fixture = try await makeConnectedFixture()
+        var published: [Date?] = []
+        fixture.coordinator.onScheduleChanged = { refresh, _ in published.append(refresh) }
+        fixture.coordinator.start()
+        await fixture.coordinator.settleSchedule()
+        await fixture.coordinator.settleSchedule()
+        XCTAssertGreaterThanOrEqual(published.count, 2)
+        XCTAssertNotNil(published.last ?? nil)
+        XCTAssertEqual(published.suffix(2).first ?? nil, published.last ?? nil)
+        await fixture.coordinator.stop()
+    }
+
+    private struct ConnectedFixture {
+        let coordinator: AppMaintenanceCoordinator
+        let environment: MaintenanceEnvironment
+        let transport: MaintenanceTransport
+        let future: Date
+    }
+
+    @MainActor
+    private func makeConnectedFixture() async throws -> ConnectedFixture {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = "MaintenanceCoordinator.\(UUID().uuidString)"
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: directory)
+            UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+        }
+        let library = try await LibraryStore.open(inMemory: true)
+        let transport = MaintenanceTransport()
+        let sync = GPodderSyncService(
+            libraryStore: library,
+            playbackController: PlaybackController(library: library, engine: ManualPlaybackEngine()),
+            stateStore: GPodderStateStore(defaultsSuiteName: suite, secrets: MaintenanceSecrets(),
+                                          directory: directory),
+            transportFactory: { _, _, _ in transport }
+        )
+        await sync.connect(serverURL: URL(string: "https://sync.example.com")!,
+                           username: "alice", secret: "secret")
+        let environment = MaintenanceEnvironment(monitorSystem: false)
+        environment.updateNetwork(satisfied: true, constrained: false, expensive: false)
+        // Past both the 15-minute exchange cadence and the 24-hour repair cadence.
+        let future = Date().addingTimeInterval(25 * 3600)
+        let coordinator = AppMaintenanceCoordinator(
+            library: library, sync: sync, feeds: FeedRefreshService(libraryStore: library),
+            environment: environment, now: { future }
+        )
+        return ConnectedFixture(coordinator: coordinator, environment: environment,
+                                transport: transport, future: future)
+    }
 }
 
 private actor MaintenanceTransport: GPodderTransport {

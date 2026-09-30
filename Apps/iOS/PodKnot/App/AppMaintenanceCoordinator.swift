@@ -172,6 +172,16 @@ final class AppMaintenanceCoordinator {
         await cancelUnownedWork()
     }
 
+    /// Recomputes due dates inline, so a BG launch can publish its successor before completing
+    /// instead of racing suspension with the fire-and-forget `opportunity()`.
+    func settleSchedule() async {
+        guard started else { return }
+        scheduleRevision &+= 1
+        timer?.cancel()
+        timer = nil
+        await reschedule(revision: scheduleRevision)
+    }
+
     private func cancelUnownedWork() async {
         guard environment.snapshot.execution == .suspended else { return }
         timer?.cancel()
