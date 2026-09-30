@@ -90,6 +90,7 @@ struct DiagnosticsView: View {
             if sync.isConfigured {
                 Button("Sync Now") { run { await sync.syncNow() } }
             }
+            NavigationLink("Crash Reports") { CrashReportsView() }
         }
         .disabled(isRunning)
     }

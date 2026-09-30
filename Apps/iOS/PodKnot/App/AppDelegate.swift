@@ -17,6 +17,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, @preconcurrency UNUser
     private var playbackTaskGeneration = 0
     private var backgroundWork: [UUID: Task<Void, Never>] = [:]
     private let backgroundScheduler = BackgroundRequestScheduler()
+    private let crashReporter = CrashReporter()
     func setRuntimeLoader(_ loader: @escaping RuntimeLoader) {
         runtimeLoader = loader
     }
@@ -39,6 +40,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, @preconcurrency UNUser
         _: UIApplication,
         didFinishLaunchingWithOptions _: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        crashReporter.start()
         UNUserNotificationCenter.current().delegate = self
         BGTaskScheduler.shared.register(forTaskWithIdentifier: BackgroundRequestScheduler.syncTaskIdentifier, using: nil) { [weak self] task in
             guard let refresh = task as? BGAppRefreshTask else {
