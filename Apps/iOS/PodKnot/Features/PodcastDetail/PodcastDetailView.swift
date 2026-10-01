@@ -45,7 +45,7 @@ struct PodcastDetailView: View {
         self.onPlaybackDockScroll = onPlaybackDockScroll
     }
 
-    @State private var titleMinY = CGFloat.infinity
+    @State private var isTitleCollapsed = false
     @State private var toolbarBottomY: CGFloat = 0
     @State private var showsFollowingMenu = false
     private var podcast: StoredPodcast? {
@@ -145,11 +145,11 @@ struct PodcastDetailView: View {
                             .font(.headline)
                             .lineLimit(1)
                             .truncationMode(.tail)
-                            .opacity(titleMinY < toolbarBottomY ? 1 : 0)
-                            .offset(y: titleMinY < toolbarBottomY ? 0 : 6)
-                            .accessibilityHidden(titleMinY >= toolbarBottomY)
+                            .opacity(isTitleCollapsed ? 1 : 0)
+                            .offset(y: isTitleCollapsed ? 0 : 6)
+                            .accessibilityHidden(!isTitleCollapsed)
                             .accessibilityIdentifier(
-                                titleMinY < toolbarBottomY
+                                isTitleCollapsed
                                     ? "podcast.detail.collapsedTitle"
                                     : "podcast.detail.collapsedTitle.hidden"
                             )
@@ -326,9 +326,12 @@ struct PodcastDetailView: View {
             categories: podcast.categories,
             onAuthorTap: viewModel.studioName(for: podcast, directory: studioDirectory, library: libraryStore) == nil
                 ? nil : { viewModel.showsStudio = true },
+            // The title moves every scroll frame; only crossing under the toolbar may rebuild this page.
             onTitleMinY: { minY in
+                let collapsed = minY < toolbarBottomY
+                guard collapsed != isTitleCollapsed else { return }
                 withAnimation(.easeInOut(duration: 0.2)) {
-                    titleMinY = minY
+                    isTitleCollapsed = collapsed
                 }
             },
             status: { followingMenu(podcast) },

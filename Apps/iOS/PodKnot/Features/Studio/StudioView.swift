@@ -10,7 +10,7 @@ struct StudioView: View {
     @Environment(StudioDirectory.self) private var studioDirectory
     @Environment(DiscoveryClients.self) private var discoveryClients
     @State private var viewModel = StudioViewModel()
-    @State private var titleMinY = CGFloat.infinity
+    @State private var isTitleCollapsed = false
     @State private var toolbarBottomY: CGFloat = 0
 
     init(
@@ -30,8 +30,10 @@ struct StudioView: View {
                 Text(name)
                     .font(.largeTitle.weight(.semibold))
                     .fixedSize(horizontal: false, vertical: true)
-                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: {
-                        titleMinY = $0
+                    // The title moves every scroll frame; only crossing under the toolbar may rebuild this page.
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { minY in
+                        let collapsed = minY < toolbarBottomY
+                        if collapsed != isTitleCollapsed { isTitleCollapsed = collapsed }
                     }
                     .accessibilityIdentifier("studio.title")
                 Text("\(podcasts.count) \(podcasts.count == 1 ? "podcast" : "podcasts")")
@@ -94,10 +96,10 @@ struct StudioView: View {
                 Text(name)
                     .font(.headline)
                     .lineLimit(1)
-                    .opacity(titleMinY < toolbarBottomY ? 1 : 0)
-                    .accessibilityHidden(titleMinY >= toolbarBottomY)
+                    .opacity(isTitleCollapsed ? 1 : 0)
+                    .accessibilityHidden(!isTitleCollapsed)
                     .accessibilityIdentifier(
-                        titleMinY < toolbarBottomY ? "studio.collapsedTitle" : "studio.collapsedTitle.hidden"
+                        isTitleCollapsed ? "studio.collapsedTitle" : "studio.collapsedTitle.hidden"
                     )
                     .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: {
                         toolbarBottomY = $0
