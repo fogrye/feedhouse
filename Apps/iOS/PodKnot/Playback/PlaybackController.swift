@@ -1138,7 +1138,6 @@ final class PlaybackController {
                     identity: $0,
                     title: source.title,
                     podcastTitle: source.podcastTitle,
-                    description: source.description,
                     author: source.author,
                     publicationDate: source.publicationDate,
                     duration: source.duration,
@@ -1220,7 +1219,6 @@ final class PlaybackController {
             episodeID: episodeID,
             title: episode.title,
             podcastTitle: podcast?.title ?? episode.author ?? "",
-            description: episode.description,
             author: episode.author,
             publicationDate: episode.publicationDate,
             artworkURL: episode.artworkURL ?? podcast?.artworkURL,
@@ -1250,7 +1248,6 @@ private struct PlaybackSource {
     let episodeID: EpisodeID
     let title: String
     let podcastTitle: String
-    let description: String?
     let author: String?
     let publicationDate: Date?
     let artworkURL: URL?

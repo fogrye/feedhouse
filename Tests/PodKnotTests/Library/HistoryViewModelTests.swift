@@ -170,7 +170,6 @@ final class HistoryViewModelTests: XCTestCase {
             id: id(guid, feed: feed),
             title: guid,
             author: nil,
-            description: nil,
             enclosureURL: URL(string: "https://example.com/\(guid.hashValue).mp3")!,
             publicationDate: nil,
             duration: 3600,

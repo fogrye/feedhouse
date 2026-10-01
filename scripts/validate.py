@@ -48,7 +48,7 @@ CHANGE_SCOPES = [
     ("Apps/iOS/PodKnot/Features/PodcastDetail/", "Library"), ("Apps/iOS/PodKnot/Features/EpisodeDetail/", "Library"),
     ("Apps/iOS/PodKnot/Features/Studio/", "Library"), ("Apps/iOS/PodKnot/Features/History/", "Library"),
     ("Apps/iOS/PodKnot/Features/Transcript/", "Library"), ("Apps/iOS/PodKnot/Persistence/", "Library"),
-    ("Apps/iOS/PodKnot/Backup/", "Library"),
+    ("Apps/iOS/PodKnot/Backup/", "Library"), ("Apps/iOS/PodKnot/Transcripts/", "Library"),
     ("Apps/iOS/PodKnot/Features/AddPodcast/", "Discovery"),
     ("Apps/iOS/PodKnot/Features/Downloads/", "Downloads"), ("Apps/iOS/PodKnot/Downloads/", "Downloads"),
     ("Apps/iOS/PodKnot/Features/Settings/", "Settings"),

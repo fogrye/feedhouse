@@ -245,6 +245,16 @@ final class LibraryStore {
         }
     }
 
+    /// An episode's show notes, read from the database: the library in memory leaves them out.
+    func episodeNotes(id: EpisodeID) async -> String? {
+        try? await submit { try $0.episodeNotes(id) }.value
+    }
+
+    /// The feed's episodes whose show notes contain `text`, ignoring case.
+    func episodeIDs(in feedID: FeedID, notesContaining text: String) async -> Set<EpisodeID> {
+        (try? await submit { try $0.episodeIDs(in: feedID, notesContaining: text) }.value) ?? []
+    }
+
     func syncAccount() async throws -> SyncAccountSnapshot? {
         try await submit { try $0.syncAccount() }.value
     }

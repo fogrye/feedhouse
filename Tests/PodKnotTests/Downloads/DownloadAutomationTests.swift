@@ -203,7 +203,6 @@ final class DownloadAutomationTests: XCTestCase {
             id: id(guid, feed: feed),
             title: guid,
             author: nil,
-            description: nil,
             enclosureURL: URL(string: "https://example.com/\(guid).mp3")!,
             publicationDate: published,
             duration: 60,
