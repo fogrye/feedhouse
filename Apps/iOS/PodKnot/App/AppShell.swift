@@ -10,12 +10,12 @@ struct AppShell: View {
     @AppStorage(AppTheme.storageKey) private var themeRawValue = AppTheme.petrol.rawValue
     @State private var viewModel = AppShellViewModel()
     @State private var playerMorph = PlayerMorphCoordinator()
-    @State private var isDockHidden = false
 
     var body: some View {
         // The viewport follows the dock; scroll views only collapse it when the shorter margin still scrolls.
         let hasPlayer = player.prepared != nil
         let isCompact = viewModel.isPlaybackDockCompact
+        let isDockHidden = viewModel.isPlaybackDockHidden
         let reservedDockHeight = PlaybackDock.contentHeight(isCompact: isCompact, hasPlayer: hasPlayer)
         let collapseReduction = isCompact ? 0
             : reservedDockHeight - PlaybackDock.contentHeight(isCompact: true, hasPlayer: hasPlayer)
@@ -26,11 +26,9 @@ struct AppShell: View {
                 .contentMargins(.bottom, reservedDockHeight, for: .scrollIndicators)
                 .environment(\.playbackDockCollapseReduction, collapseReduction)
                 .environment(\.playbackDockHeight, isDockHidden ? 0 : reservedDockHeight)
-                .environment(\.setPlaybackDockHidden) { hidden in
-                    withAnimation(.easeInOut(duration: 0.25)) { isDockHidden = hidden }
-                }
-                .environment(\.selectPlaybackDockTab) { viewModel.selectDockTab($0) }
-                .environment(\.pushNavigationRoute) { viewModel.push($0) }
+                .environment(\.setPlaybackDockHidden, SetPlaybackDockHiddenAction(viewModel: viewModel))
+                .environment(\.selectPlaybackDockTab, SelectPlaybackDockTabAction(viewModel: viewModel))
+                .environment(\.pushNavigationRoute, PushNavigationRouteAction(viewModel: viewModel))
         }
         .overlay(alignment: .bottom) {
             PlaybackDock(

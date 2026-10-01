@@ -22,6 +22,7 @@ final class AppShellViewModel {
     var settingsPath = NavigationPath()
     let playerPresentation = PlayerMorphPresentationState()
     private(set) var isPlaybackDockCompact = false
+    private(set) var isPlaybackDockHidden = false
 
     func updatePlaybackDock(for direction: PlaybackDockScrollDirection, hasPlayer: Bool) {
         switch direction {
@@ -37,6 +38,12 @@ final class AppShellViewModel {
         guard isPlaybackDockCompact != isCompact else { return }
         withAnimation(.easeInOut(duration: 0.28)) {
             isPlaybackDockCompact = isCompact
+        }
+    }
+
+    func setPlaybackDockHidden(_ isHidden: Bool) {
+        withAnimation(.easeInOut(duration: 0.25)) {
+            isPlaybackDockHidden = isHidden
         }
     }
 
@@ -99,7 +106,44 @@ final class AppShellViewModel {
 extension EnvironmentValues {
     /// Appends a route to the selected tab's NavigationPath. Root screens push through it (or a value
     /// NavigationLink) instead of closure links or bound destinations, which reselecting the tab can't pop.
-    @Entry var pushNavigationRoute: @MainActor (any Hashable) -> Void = { _ in }
+    @Entry var pushNavigationRoute = PushNavigationRouteAction(viewModel: nil)
+}
+
+/// AppShell's environment actions are equal while they act on the same view model. A closure would read as a
+/// new value on every AppShell update, rebuilding each screen that reads it mid-transition and making Library's
+/// search bar reappear late on a pop.
+protocol AppShellAction: Equatable {
+    var viewModel: AppShellViewModel? { get }
+}
+
+extension AppShellAction {
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.viewModel === rhs.viewModel
+    }
+}
+
+struct PushNavigationRouteAction: AppShellAction {
+    let viewModel: AppShellViewModel?
+
+    @MainActor func callAsFunction(_ route: any Hashable) {
+        viewModel?.push(route)
+    }
+}
+
+struct SetPlaybackDockHiddenAction: AppShellAction {
+    let viewModel: AppShellViewModel?
+
+    @MainActor func callAsFunction(_ isHidden: Bool) {
+        viewModel?.setPlaybackDockHidden(isHidden)
+    }
+}
+
+struct SelectPlaybackDockTabAction: AppShellAction {
+    let viewModel: AppShellViewModel?
+
+    @MainActor func callAsFunction(_ tab: PlaybackDockTab) {
+        viewModel?.selectDockTab(tab)
+    }
 }
 
 extension View {

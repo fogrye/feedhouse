@@ -46,8 +46,8 @@ extension EnvironmentValues {
     /// Height the dock covers at the bottom of the screen, for overlays that sit just above it.
     @Entry var playbackDockHeight: CGFloat = 0
     /// Hides the dock while a screen shows its own bottom bar, such as Downloads' selection mode.
-    @Entry var setPlaybackDockHidden: @MainActor (Bool) -> Void = { _ in }
-    @Entry var selectPlaybackDockTab: @MainActor (PlaybackDockTab) -> Void = { _ in }
+    @Entry var setPlaybackDockHidden = SetPlaybackDockHiddenAction(viewModel: nil)
+    @Entry var selectPlaybackDockTab = SelectPlaybackDockTabAction(viewModel: nil)
 }
 
 extension View {
