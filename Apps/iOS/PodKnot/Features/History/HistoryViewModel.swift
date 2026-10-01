@@ -55,6 +55,7 @@ final class HistoryViewModel {
     /// library, the player's episode, the filter, the search or the day.
     func content(in libraryStore: LibraryStore, current: EpisodeID?, now: Date = .now) -> Content {
         // Reading the slices keeps the view observing them, even when the cached content is reused.
+        // swiftlint:disable:next view_all_episodes - History lists every listened episode
         let episodes = libraryStore.allEpisodes
         let podcasts = libraryStore.podcasts
         let current = current ?? libraryStore.session.current

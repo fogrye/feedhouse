@@ -46,6 +46,7 @@ actor LibraryDatabase {
         let results = try context.fetch(descriptor)
         #if DEBUG
         work.fetchCalls += 1
+        work.rowsFetched += results.count
         if Model.self == StoredEpisodeRecord.self { work.episodeRowsFetched += results.count }
         #endif
         return results
@@ -97,6 +98,7 @@ actor LibraryDatabase {
         let context = ModelContext(container)
         context.autosaveEnabled = false
         do {
+            // swiftlint:disable:next episode_table_scan - one-time migration at open
             let episodes = try fetch(FetchDescriptor<StoredEpisodeRecord>(), in: context)
             let markers = try fetch(FetchDescriptor<StoredSyncMarkerRecord>(), in: context)
             let markerTimes = Dictionary(
@@ -506,6 +508,7 @@ actor LibraryDatabase {
         }
         // Only listening that existed here before the merge is local work to upload; state the server
         // just supplied must not be echoed back under this device.
+        // swiftlint:disable:next episode_table_scan - full sync baseline merge
         let locallyListened = Set(try fetch(FetchDescriptor<StoredEpisodeRecord>(), in: context)
             .filter { $0.furthestProgress > 0 || $0.playedState == true || $0.lastLocalExplicitAt != nil }
             .map(\.stableID))
@@ -513,6 +516,7 @@ actor LibraryDatabase {
             actions.actions, generation: generation, serverTime: actions.responseServerTime,
             activeEpisodeID: activeEpisodeID
         )
+        // swiftlint:disable:next episode_table_scan - full sync baseline merge
         for episode in try fetch(FetchDescriptor<StoredEpisodeRecord>(), in: context)
         where locallyListened.contains(episode.stableID) {
             let kind: String
@@ -608,6 +612,7 @@ actor LibraryDatabase {
 
     private func remoteEpisodeActionLookup() throws -> RemoteEpisodeActionLookup {
         let podcasts = try fetch(FetchDescriptor<StoredPodcastRecord>(), in: context)
+        // swiftlint:disable:next episode_table_scan - indexes every episode once per sync pull
         let episodes = try fetch(FetchDescriptor<StoredEpisodeRecord>(), in: context)
         let recordsByID = Dictionary(uniqueKeysWithValues: episodes.map { ($0.stableID, $0) })
         var podcastsByURL: [String: StoredPodcastRecord] = [:]
@@ -1416,6 +1421,7 @@ actor LibraryDatabase {
         work.snapshotRebuilds += 1
         #endif
         let podcastRecords = try fetch(FetchDescriptor<StoredPodcastRecord>(), in: context).filter(\.isSubscribed)
+        // swiftlint:disable:next episode_table_scan - the full build, only at open
         let episodeRecords = try fetch(FetchDescriptor<StoredEpisodeRecord>(), in: context)
         let playback = try fetch(FetchDescriptor<StoredPlaybackRecord>(), in: context).first
         let (podcasts, feedSchedules) = Self.podcastSlices(podcastRecords)
@@ -1873,6 +1879,7 @@ actor LibraryDatabase {
             try saveAndPublish(publishSnapshot: false)
             return nil
         }
+        // swiftlint:disable:next episode_table_scan - maps a whole sync batch at once
         let episodes = try fetch(FetchDescriptor<StoredEpisodeRecord>(), in: context)
         let deferredEntities = Set<String>(try fetch(FetchDescriptor<SchemaV6.StoredRemoteActionRecord>(), in: context)
             .filter { $0.generation == expectedGeneration.uuidString

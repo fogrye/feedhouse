@@ -621,6 +621,8 @@ struct LibraryWork: Equatable, Sendable {
     /// Records inserted, changed or deleted by saves.
     var savedModels = 0
     var fetchCalls = 0
+    /// Records of every kind loaded by fetches.
+    var rowsFetched = 0
     /// Episode records loaded by fetches.
     var episodeRowsFetched = 0
 }

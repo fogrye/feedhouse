@@ -746,6 +746,7 @@ struct PodcastActionMenu: View {
     }
 
     private func episodes() -> [StoredEpisode] {
+        // swiftlint:disable:next view_all_episodes - read when a menu action runs, not while drawing
         libraryStore.allEpisodes.filter { $0.id.feedID == feedID }
     }
 

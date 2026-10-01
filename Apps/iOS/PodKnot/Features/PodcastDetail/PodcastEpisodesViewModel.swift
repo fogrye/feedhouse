@@ -20,6 +20,7 @@ final class PodcastEpisodesViewModel {
     var hidesPlayed = false
 
     func episodes(for feedID: FeedID, library: LibraryStore) -> [StoredEpisode] {
+        // swiftlint:disable:next view_all_episodes - All Episodes lists the whole feed
         library.allEpisodes.filter { $0.id.feedID == feedID }
     }
 

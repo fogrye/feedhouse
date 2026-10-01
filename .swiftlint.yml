@@ -18,3 +18,23 @@ only_rules:
   - unused_control_flow_label
   - unused_optional_binding
   - void_function_in_ternary
+  - custom_rules
+custom_rules:
+  library_fetch:
+    name: "Counted library fetch"
+    included: ".*/Persistence/LibraryDatabase\\.swift"
+    regex: "context\\.fetch\\("
+    message: "Fetch through fetch(_:in:) so LibraryWork counts it (see ARCHITECTURE.md, Performance rules)."
+    severity: error
+  episode_table_scan:
+    name: "Episode table scan"
+    included: ".*/Persistence/LibraryDatabase\\.swift"
+    regex: "FetchDescriptor<(\\w+\\.)?StoredEpisodeRecord>\\(\\)"
+    message: "Fetch episodes by key or predicate; a whole-table scan grows with the library. Disable with a reason only for open, sync or full rebuilds."
+    severity: error
+  view_all_episodes:
+    name: "Whole library in a screen"
+    included: ".*/(Features|Shared)/.*\\.swift"
+    regex: "\\.allEpisodes\\b"
+    message: "Screens read episodes by ID, recentEpisodeIDs or feedSummaries; allEpisodes redraws on every episode change. Disable with a reason for whole-feed or history lists."
+    severity: error

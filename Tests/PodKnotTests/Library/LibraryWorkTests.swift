@@ -1,0 +1,226 @@
+import Foundation
+import PodKnotCore
+import XCTest
+@testable import PodKnot
+
+/// Work a write does must not grow with the library: no full rebuilds and only the rows it touches.
+final class LibraryWorkTests: XCTestCase {
+    private let start = Date(timeIntervalSince1970: 1_700_000_000)
+
+    private func podcast(_ slug: String, guids: [String]) -> Podcast {
+        Podcast(
+            requestedURL: URL(string: "https://example.com/\(slug).xml")!,
+            effectiveURL: URL(string: "https://example.com/\(slug).xml")!,
+            title: slug,
+            // Dates follow the guid, not the position, so prepending an episode leaves the others unchanged.
+            episodes: guids.map { guid in
+                let day = Int(guid.dropFirst()).map(Double.init) ?? -1
+                return Episode(guid: guid, title: "Episode \(guid)",
+                               enclosureURL: URL(string: "https://example.com/\(slug)/\(guid).mp3")!,
+                               publicationDate: start.addingTimeInterval(-day * 86_400), duration: 600)
+            }
+        )
+    }
+
+    @MainActor
+    private func library(episodes: Int) async throws -> (LibraryStore, FeedID) {
+        let store = try await LibraryStore.open(inMemory: true)
+        let outcome = try await store.follow(podcast("big", guids: (0..<episodes).map { "e\($0)" }))
+        guard case let .followed(feedID) = outcome else { throw XCTSkip("not followed") }
+        _ = try await store.follow(podcast("other", guids: (0..<episodes).map { "o\($0)" }))
+        await store.resetWork()
+        return (store, feedID)
+    }
+
+    @MainActor
+    func testEverydayWritesPatchTheSnapshotAndReadOnlyTheirRows() async throws {
+        let (store, feedID) = try await library(episodes: 400)
+        let selected = try await store.selectPlaybackEpisode(EpisodeID(feedID: feedID, guid: "e3"))
+        let token = try XCTUnwrap(selected).token
+        try await store.enqueuePlaybackCheckpoint(PlaybackCheckpoint(
+            token: token, position: 30, mediaDuration: 600, occurredAt: start, reason: .periodic
+        ), metadata: PlaybackSessionMetadata(queue: [], rate: 1, sleepDeadline: nil, sleepEndEpisode: nil)).value
+        try await store.setPlayed(EpisodeID(feedID: feedID, guid: "e7"), isPlayed: true)
+        try await store.setQueue([EpisodeID(feedID: feedID, guid: "e9"), EpisodeID(feedID: feedID, guid: "e11")])
+        try await store.recordDownload(episodeID: EpisodeID(feedID: feedID, guid: "e12"), relativePath: "d/e12", byteCount: 1)
+        try await store.notificationsChanged(true, for: feedID)
+        let work = await store.work()
+        XCTAssertEqual(work.snapshotRebuilds, 0)
+        // Six writes over 800 episodes: each reads a handful of rows, never a whole table.
+        XCTAssertLessThan(work.episodeRowsFetched, 60)
+        XCTAssertLessThan(work.savedModels, 40)
+    }
+
+    @MainActor
+    func testRefreshThatAddsAnEpisodeWritesOnlyTheNewRow() async throws {
+        let (store, feedID) = try await library(episodes: 300)
+        _ = try await store.commitFeedRefresh(
+            feedID: feedID, outcome: .modified(podcast("big", guids: (0..<300).map { "e\($0)" }), FeedResponseMetadata()),
+            at: start, alertsAuthorized: false
+        )
+        await store.resetWork()
+        _ = try await store.commitFeedRefresh(
+            feedID: feedID,
+            outcome: .modified(podcast("big", guids: ["new"] + (0..<300).map { "e\($0)" }), FeedResponseMetadata()),
+            at: start, alertsAuthorized: false
+        )
+        let work = await store.work()
+        XCTAssertEqual(work.snapshotRebuilds, 0)
+        XCTAssertLessThan(work.savedModels, 10)
+    }
+
+    /// Episodes a feed stops listing follow its current ones, keep their order and don't mix in.
+    @MainActor
+    func testEpisodesDroppedFromAFeedFollowItsCurrentOnes() async throws {
+        let (store, feedID) = try await library(episodes: 6)
+        _ = try await store.commitFeedRefresh(
+            feedID: feedID,
+            outcome: .modified(podcast("big", guids: ["n0", "e0", "e1", "e2"]), FeedResponseMetadata()),
+            at: start, alertsAuthorized: false
+        )
+        let order = store.allEpisodes.filter { $0.id.feedID == feedID }.map(\.id.guid)
+        XCTAssertEqual(order, ["n0", "e0", "e1", "e2", "e3", "e4", "e5"])
+    }
+
+    // MARK: Work independent of library size
+
+    /// Runs `body` on the same 40-episode feed in a library whose other podcast has 20 episodes and in one where
+    /// it has 600. `body` resets the counters right before the write it measures. The write must fetch the same
+    /// rows and save the same records in both, never rebuild the snapshot, and stay under small fixed bounds.
+    @MainActor
+    private func assertWorkIndependentOfLibrarySize(
+        maxFetchCalls: Int = 20, maxSavedModels: Int = 10,
+        file: StaticString = #filePath, line: UInt = #line,
+        _ body: (LibraryStore, FeedID) async throws -> Void
+    ) async throws {
+        var results: [LibraryWork] = []
+        for otherEpisodes in [20, 600] {
+            let store = try await LibraryStore.open(inMemory: true)
+            let outcome = try await store.follow(podcast("big", guids: (0..<40).map { "e\($0)" }))
+            guard case let .followed(feedID) = outcome else { return XCTFail("not followed", file: file, line: line) }
+            _ = try await store.follow(podcast("other", guids: (0..<otherEpisodes).map { "o\($0)" }))
+            try await body(store, feedID)
+            results.append(await store.work())
+        }
+        let (small, large) = (results[0], results[1])
+        XCTAssertEqual(large.snapshotRebuilds, 0, "rebuilt the snapshot", file: file, line: line)
+        XCTAssertEqual(large.fetchCalls, small.fetchCalls, "fetches grow with the library", file: file, line: line)
+        XCTAssertEqual(large.rowsFetched, small.rowsFetched, "rows read grow with the library", file: file, line: line)
+        XCTAssertEqual(large.savedModels, small.savedModels, "saves grow with the library", file: file, line: line)
+        XCTAssertLessThanOrEqual(large.fetchCalls, maxFetchCalls, "too many fetches", file: file, line: line)
+        XCTAssertLessThanOrEqual(large.savedModels, maxSavedModels, "too many records saved", file: file, line: line)
+    }
+
+    private let noMetadata = PlaybackSessionMetadata(queue: [], rate: 1, sleepDeadline: nil, sleepEndEpisode: nil)
+
+    @MainActor
+    func testSelectingAnEpisode() async throws {
+        try await assertWorkIndependentOfLibrarySize { store, feedID in
+            await store.resetWork()
+            _ = try await store.selectPlaybackEpisode(EpisodeID(feedID: feedID, guid: "e3"))
+        }
+    }
+
+    @MainActor
+    func testBeginningAListeningPass() async throws {
+        try await assertWorkIndependentOfLibrarySize { store, feedID in
+            _ = try await store.selectPlaybackEpisode(EpisodeID(feedID: feedID, guid: "e3"))
+            await store.resetWork()
+            _ = try await store.beginListeningPass(EpisodeID(feedID: feedID, guid: "e3"), at: self.start)
+        }
+    }
+
+    @MainActor
+    func testPeriodicAndPauseCheckpoints() async throws {
+        for reason in [PlaybackCheckpointReason.periodic, .pause] {
+            try await assertWorkIndependentOfLibrarySize { store, feedID in
+                let selected = try await store.selectPlaybackEpisode(EpisodeID(feedID: feedID, guid: "e3"))
+                let token = try XCTUnwrap(selected).token
+                await store.resetWork()
+                try await store.enqueuePlaybackCheckpoint(PlaybackCheckpoint(
+                    token: token, position: 30, mediaDuration: 600, occurredAt: self.start, reason: reason
+                ), metadata: self.noMetadata).value
+            }
+        }
+    }
+
+    @MainActor
+    func testRecordingMediaDuration() async throws {
+        try await assertWorkIndependentOfLibrarySize { store, feedID in
+            await store.resetWork()
+            try await store.recordMediaDuration(601, for: EpisodeID(feedID: feedID, guid: "e3"))
+        }
+    }
+
+    @MainActor
+    func testMarkingPlayed() async throws {
+        try await assertWorkIndependentOfLibrarySize { store, feedID in
+            await store.resetWork()
+            try await store.setPlayed(EpisodeID(feedID: feedID, guid: "e7"), isPlayed: true)
+        }
+    }
+
+    @MainActor
+    func testEditingTheQueueAndPlaybackMetadata() async throws {
+        try await assertWorkIndependentOfLibrarySize { store, feedID in
+            try await store.setQueue([EpisodeID(feedID: feedID, guid: "e9")])
+            await store.resetWork()
+            try await store.setQueue([EpisodeID(feedID: feedID, guid: "e9"), EpisodeID(feedID: feedID, guid: "e11")])
+            try await store.enqueuePlaybackMetadata(PlaybackSessionMetadata(
+                queue: [EpisodeID(feedID: feedID, guid: "e11")], rate: 1.5, sleepDeadline: nil, sleepEndEpisode: nil
+            )).value
+        }
+    }
+
+    @MainActor
+    func testRecordingAndRemovingADownload() async throws {
+        try await assertWorkIndependentOfLibrarySize { store, feedID in
+            await store.resetWork()
+            try await store.recordDownload(episodeID: EpisodeID(feedID: feedID, guid: "e12"), relativePath: "d/e12", byteCount: 1)
+            try await store.removeDownload(episodeID: EpisodeID(feedID: feedID, guid: "e12"))
+        }
+    }
+
+    @MainActor
+    func testTogglingAlerts() async throws {
+        try await assertWorkIndependentOfLibrarySize { store, feedID in
+            await store.resetWork()
+            try await store.notificationsChanged(true, for: feedID)
+            try await store.notificationsChanged(false, for: feedID)
+        }
+    }
+
+    @MainActor
+    func testFeedChecks() async throws {
+        let big = podcast("big", guids: (0..<40).map { "e\($0)" })
+        let grown = podcast("big", guids: ["new"] + (0..<40).map { "e\($0)" })
+        try await assertWorkIndependentOfLibrarySize(maxSavedModels: 3) { store, feedID in
+            await store.resetWork()
+            _ = try await store.commitFeedRefresh(
+                feedID: feedID, outcome: .notModified(FeedResponseMetadata()), at: self.start, alertsAuthorized: false
+            )
+        }
+        try await assertWorkIndependentOfLibrarySize(maxSavedModels: 3) { store, feedID in
+            await store.resetWork()
+            _ = try await store.commitFeedRefresh(
+                feedID: feedID, outcome: .modified(big, FeedResponseMetadata()), at: self.start, alertsAuthorized: false
+            )
+        }
+        try await assertWorkIndependentOfLibrarySize(maxSavedModels: 6) { store, feedID in
+            await store.resetWork()
+            _ = try await store.commitFeedRefresh(
+                feedID: feedID, outcome: .modified(grown, FeedResponseMetadata()), at: self.start,
+                alertsAuthorized: true, notificationsEnabled: true
+            )
+            _ = try await store.pendingNotificationCandidates(enabledFeeds: [feedID])
+        }
+    }
+
+    @MainActor
+    func testUnfollowing() async throws {
+        try await assertWorkIndependentOfLibrarySize { store, feedID in
+            await store.resetWork()
+            try await store.unfollow(feedID: feedID)
+        }
+    }
+}
