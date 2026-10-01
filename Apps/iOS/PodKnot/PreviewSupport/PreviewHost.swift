@@ -35,10 +35,10 @@ final class PreviewContext {
     // Retains isolated directories and settings for the lifetime of the preview.
     private let resources: PreviewResources
 
-    init(scenario: PreviewScenario) async throws {
+    init(scenario: PreviewScenario, titles: PreviewSamples.Titles = PreviewSamples.Titles()) async throws {
         let resources = try PreviewResources()
         let library = try await LibraryStore.open(inMemory: true)
-        let samples = try await PreviewSamples.seed(library, scenario: scenario)
+        let samples = try await PreviewSamples.seed(library, scenario: scenario, titles: titles)
         let session = URLSession(configuration: PreviewResources.offlineSessionConfiguration())
         let artwork = ArtworkStore(
             session: session,
@@ -118,6 +118,28 @@ final class PreviewContext {
     }
 }
 
+extension View {
+    /// Supplies every service a preview context owns; snapshot tests render with the same graph.
+    func previewEnvironment(_ context: PreviewContext) -> some View {
+        environment(context.library)
+            .environment(context.player)
+            .environment(context.downloads)
+            .environment(context.artwork)
+            .environment(context.sync)
+            .environment(context.feedRefresh)
+            .environment(context.notifications)
+            .environment(context.episodeActions)
+            .environment(context.discoveryClients)
+            .environment(context.studioDirectory)
+            .environment(context.discoverDirectory)
+            .environment(context.backup)
+            .environment(context.transcripts)
+            .environment(context.morph)
+            .defaultAppStorage(context.defaults)
+            .tint(AppTheme.petrol.primary)
+    }
+}
+
 /// Does not wrap its content in NavigationStack; callers can choose their own presentation.
 struct PreviewHost<Content: View>: View {
     private let scenario: PreviewScenario
@@ -138,22 +160,7 @@ struct PreviewHost<Content: View>: View {
                 ContentUnavailableView("Preview unavailable", systemImage: "exclamationmark.triangle", description: Text(message))
             case .ready(let context):
                 content(context)
-                    .environment(context.library)
-                    .environment(context.player)
-                    .environment(context.downloads)
-                    .environment(context.artwork)
-                    .environment(context.sync)
-                    .environment(context.feedRefresh)
-                    .environment(context.notifications)
-                    .environment(context.episodeActions)
-                    .environment(context.discoveryClients)
-                    .environment(context.studioDirectory)
-                    .environment(context.discoverDirectory)
-                    .environment(context.backup)
-                    .environment(context.transcripts)
-                    .environment(context.morph)
-                    .defaultAppStorage(context.defaults)
-                    .tint(AppTheme.petrol.primary)
+                    .previewEnvironment(context)
             }
         }
         .task {

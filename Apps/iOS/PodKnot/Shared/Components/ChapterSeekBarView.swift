@@ -421,8 +421,10 @@ enum DurationDisplayStyle: String, CaseIterable, Identifiable {
         }
     }
 
-    static var current: DurationDisplayStyle {
-        UserDefaults.standard.string(forKey: storageKey)
+    static var current: DurationDisplayStyle { stored(in: .standard) }
+
+    static func stored(in defaults: UserDefaults) -> DurationDisplayStyle {
+        defaults.string(forKey: storageKey)
             .flatMap(DurationDisplayStyle.init(rawValue:)) ?? .hoursMinutesSeconds
     }
 }

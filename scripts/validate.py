@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -20,6 +21,77 @@ UI_SCENARIOS = [
     "PlayerUITests/testPlayerChapterPickerSelectsAChapterAndSeeksPlayback",
     "GPodderProtocolUITests/testNextcloudDetailPullAndPlaybackBoundaryPost",
 ]
+
+# Test classes are grouped by scope folder (App, Library, Playback, …) in both iPhone test targets.
+SCOPED_TARGETS = ["PodKnotTests", "PodKnotUITests"]
+OPT_IN_UI_CLASSES = {"RealGPodderServerUITests"}
+
+
+def scopes():
+    return sorted({folder.name for target in SCOPED_TARGETS for folder in (ROOT / "Tests" / target).iterdir()
+                   if folder.is_dir() and any(folder.glob("*Tests.swift"))})
+
+
+def scoped_classes(target, names):
+    classes = []
+    for name in names:
+        for source in sorted((ROOT / "Tests" / target / name).glob("*.swift")):
+            classes += re.findall(r"^(?:@MainActor\s+)?(?:final\s+)?class\s+(\w+Tests)\s*:", source.read_text(), re.M)
+    return [name for name in classes if name not in OPT_IN_UI_CLASSES]
+
+# Source folders → the test scope that exercises them. Anything unmatched (shared components, project
+# files, test support) runs every scope.
+CHANGE_SCOPES = [
+    ("Apps/iOS/PodKnot/Features/Player/", "Playback"), ("Apps/iOS/PodKnot/Features/Queue/", "Playback"),
+    ("Apps/iOS/PodKnot/Playback/", "Playback"),
+    ("Apps/iOS/PodKnot/Features/Home/", "Library"), ("Apps/iOS/PodKnot/Features/Library/", "Library"),
+    ("Apps/iOS/PodKnot/Features/PodcastDetail/", "Library"), ("Apps/iOS/PodKnot/Features/EpisodeDetail/", "Library"),
+    ("Apps/iOS/PodKnot/Features/Studio/", "Library"), ("Apps/iOS/PodKnot/Features/History/", "Library"),
+    ("Apps/iOS/PodKnot/Features/Transcript/", "Library"), ("Apps/iOS/PodKnot/Persistence/", "Library"),
+    ("Apps/iOS/PodKnot/Backup/", "Library"),
+    ("Apps/iOS/PodKnot/Features/AddPodcast/", "Discovery"),
+    ("Apps/iOS/PodKnot/Features/Downloads/", "Downloads"), ("Apps/iOS/PodKnot/Downloads/", "Downloads"),
+    ("Apps/iOS/PodKnot/Features/Settings/", "Settings"),
+    ("Apps/iOS/PodKnot/Sync/", "Sync"), ("Apps/Shared/", "Sync"),
+    ("Apps/iOS/PodKnot/Services/", "Services"),
+    ("Apps/iOS/PodKnot/App/", "App"), ("Apps/iOS/PodKnot/Features/Diagnostics/", "App"),
+]
+NO_IOS_TESTS = ("Apps/watchOS/", "Tests/PodKnotWatchUITests/", "Tests/RealServer/", "Packages/", "scripts/",
+                ".github/", "Config/")
+
+
+def changed_files(base):
+    committed = subprocess.check_output(["git", "diff", "--name-only", f"{base}...HEAD"], cwd=ROOT, text=True)
+    local = subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=all"], cwd=ROOT, text=True)
+    paths = set(committed.split())
+    for line in local.splitlines():
+        paths.update(part.strip() for part in line[3:].split(" -> "))
+    return sorted(path for path in paths if path)
+
+
+def changed_checks(base):
+    """Picks the checks and scopes a change needs; returns (checks, scopes or None for every scope)."""
+    checks, selected = {"lint"}, set()
+    every_scope = False
+    for path in changed_files(base):
+        if path.endswith(".md"):
+            continue
+        if path.startswith("Packages/PodKnotCore/"):
+            checks.add("core")
+        if path.startswith(("Apps/watchOS/", "Apps/Shared/", "Tests/PodKnotWatchUITests/")):
+            checks.add("watch")
+        if path.startswith(NO_IOS_TESTS) and not path.startswith("Packages/PodKnotCore/Sources/"):
+            continue
+        checks.update({"unit", "ui"})
+        test_scope = next((path.split("/")[2] for target in SCOPED_TARGETS
+                           if path.startswith(f"Tests/{target}/") and path.count("/") >= 3), None)
+        source_scope = next((scope for prefix, scope in CHANGE_SCOPES if path.startswith(prefix)), None)
+        scope = test_scope if test_scope in scopes() else source_scope
+        if scope:
+            selected.add(scope)
+        else:
+            every_scope = True
+    return checks, None if every_scope else sorted(selected)
 
 
 def run(*args, timeout=900):
@@ -59,8 +131,32 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checks", nargs="+", choices=["lint", "core", "unit", "ui", "watch", "release"],
                         default=["lint", "core", "unit", "ui", "watch", "release"])
+    parser.add_argument("--scope", nargs="+", choices=scopes(), type=lambda name: name[:1].upper() + name[1:],
+                        help="run only these scope folders: every unit and UI test class in them "
+                             "(instead of all unit tests and the UI smoke scenarios); "
+                             "defaults --checks to unit ui")
+    parser.add_argument("--changed", nargs="?", const="origin/main", metavar="BASE",
+                        help="pick checks and scopes from files changed since BASE (default origin/main), "
+                             "including uncommitted ones")
     options = parser.parse_args()
+    if options.changed:
+        options.checks, changed_scopes = changed_checks(options.changed)
+        options.scope = options.scope or changed_scopes
+        print(f"Changed files select checks {sorted(options.checks)}, scopes {options.scope or 'all'}", flush=True)
+        if options.scope is None and "ui" in options.checks:
+            options.scope = scopes()
+    if options.scope and "--checks" not in sys.argv and not options.changed:
+        options.checks = ["unit", "ui"]
     checks = set(options.checks)
+    unit_tests = ["PodKnotTests"]
+    ui_tests = [f"PodKnotUITests/{scenario}" for scenario in UI_SCENARIOS]
+    if options.scope:
+        unit_tests = [f"PodKnotTests/{name}" for name in scoped_classes("PodKnotTests", options.scope)]
+        ui_tests = [f"PodKnotUITests/{name}" for name in scoped_classes("PodKnotUITests", options.scope)]
+        if not unit_tests:
+            checks.discard("unit")
+        if not ui_tests:
+            checks.discard("ui")
     if "lint" in checks:
         run("swiftlint", "lint", "--strict", "--config", ROOT / ".swiftlint.yml")
     if "core" in checks:
@@ -83,14 +179,20 @@ def main():
         testing = ["-destination", target, "-parallel-testing-enabled", "NO",
                    "-collect-test-diagnostics", "never", "-test-timeouts-enabled", "YES",
                    "-maximum-test-execution-time-allowance", "120"]
+        # Scoped UI runs use cloned simulators in parallel; each launch resets its own fixture state. The
+        # seven smoke scenarios stay serial: they take minutes anyway, and the sync smoke test's timed upload
+        # is sensitive to a loaded machine.
+        workers = os.environ.get("PODKNOT_UI_TEST_WORKERS", "3" if options.scope else "1")
+        ui_testing = [*testing[:2], "-parallel-testing-enabled", "YES" if workers != "1" else "NO",
+                      "-parallel-testing-worker-count", workers, *testing[4:]]
         if "unit" in checks:
-            run("xcodebuild", "test", *common, *testing, "-only-testing:PodKnotTests",
+            run("xcodebuild", "test", *common, *testing, *(f"-only-testing:{test}" for test in unit_tests),
                 "-resultBundlePath", results / "Unit.xcresult")
         elif "ui" in checks:
             run("xcodebuild", "build-for-testing", *common, "-destination", target)
         if "ui" in checks:
-            run("xcodebuild", "test-without-building", *common, *testing,
-                *(f"-only-testing:PodKnotUITests/{scenario}" for scenario in UI_SCENARIOS),
+            run("xcodebuild", "test-without-building", *common, *ui_testing,
+                *(f"-only-testing:{test}" for test in ui_tests),
                 "-resultBundlePath", results / "UI.xcresult")
     if "watch" in checks:
         run("xcodebuild", "test", "-project", "PodKnot.xcodeproj", "-scheme", "PodKnotWatch",

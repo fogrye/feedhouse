@@ -26,7 +26,7 @@ final class LibraryWorkTests: XCTestCase {
     private func library(episodes: Int) async throws -> (LibraryStore, FeedID) {
         let store = try await LibraryStore.open(inMemory: true)
         let outcome = try await store.follow(podcast("big", guids: (0..<episodes).map { "e\($0)" }))
-        guard case let .followed(feedID) = outcome else { throw XCTSkip("not followed") }
+        let feedID = try XCTUnwrap(outcome.newFeedID, "not followed")
         _ = try await store.follow(podcast("other", guids: (0..<episodes).map { "o\($0)" }))
         await store.resetWork()
         return (store, feedID)

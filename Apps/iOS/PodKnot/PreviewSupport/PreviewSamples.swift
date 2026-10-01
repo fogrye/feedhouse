@@ -20,34 +20,42 @@ enum PreviewSamples {
         Chapter(title: "The way home", startTime: 1_350)
     ]
 
-    private static let podcast = Podcast(
-        requestedURL: feedURL,
-        effectiveURL: feedURL,
-        title: "Field Notes",
-        author: "Mara Chen",
-        description: "Stories about landscapes, design and the quiet infrastructure connecting them.",
-        websiteURL: URL(string: "https://preview.invalid/field-notes"),
-        categories: [PodcastCategory(name: "Science"), PodcastCategory(name: "Design", parent: "Arts")],
-        episodes: [
-            Episode(
-                guid: "trail-001", title: "The Shape of a Trail",
-                description: "<p>Follow the first signal through a changing landscape.</p>",
-                enclosureURL: URL(string: "https://preview.invalid/trail-001.mp3")!,
-                publicationDate: Date(timeIntervalSince1970: 1_778_889_600), duration: 1_920,
-                chapters: chapters
-            ),
-            Episode(
-                guid: "trail-002", title: "Listening to the City",
-                enclosureURL: URL(string: "https://preview.invalid/trail-002.mp3")!,
-                publicationDate: Date(timeIntervalSince1970: 1_778_284_800), duration: 1_440
-            ),
-            Episode(
-                guid: "trail-003", title: "The Long Way Home",
-                enclosureURL: URL(string: "https://preview.invalid/trail-003.mp3")!,
-                publicationDate: Date(timeIntervalSince1970: 1_777_680_000), duration: 2_240
-            )
-        ]
-    )
+    /// Titles default to the sample show; snapshot tests override them to pin long-title layouts.
+    struct Titles {
+        var podcast = "Field Notes"
+        var currentEpisode = "The Shape of a Trail"
+    }
+
+    private static func podcast(_ titles: Titles) -> Podcast {
+        Podcast(
+            requestedURL: feedURL,
+            effectiveURL: feedURL,
+            title: titles.podcast,
+            author: "Mara Chen",
+            description: "Stories about landscapes, design and the quiet infrastructure connecting them.",
+            websiteURL: URL(string: "https://preview.invalid/field-notes"),
+            categories: [PodcastCategory(name: "Science"), PodcastCategory(name: "Design", parent: "Arts")],
+            episodes: [
+                Episode(
+                    guid: "trail-001", title: titles.currentEpisode,
+                    description: "<p>Follow the first signal through a changing landscape.</p>",
+                    enclosureURL: URL(string: "https://preview.invalid/trail-001.mp3")!,
+                    publicationDate: Date(timeIntervalSince1970: 1_778_889_600), duration: 1_920,
+                    chapters: chapters
+                ),
+                Episode(
+                    guid: "trail-002", title: "Listening to the City",
+                    enclosureURL: URL(string: "https://preview.invalid/trail-002.mp3")!,
+                    publicationDate: Date(timeIntervalSince1970: 1_778_284_800), duration: 1_440
+                ),
+                Episode(
+                    guid: "trail-003", title: "The Long Way Home",
+                    enclosureURL: URL(string: "https://preview.invalid/trail-003.mp3")!,
+                    publicationDate: Date(timeIntervalSince1970: 1_777_680_000), duration: 2_240
+                )
+            ]
+        )
+    }
 
     private static let companion = Podcast(
         requestedURL: secondFeedURL,
@@ -64,10 +72,10 @@ enum PreviewSamples {
         ]
     )
 
-    static func seed(_ library: LibraryStore, scenario: PreviewScenario) async throws -> (
+    static func seed(_ library: LibraryStore, scenario: PreviewScenario, titles: Titles = Titles()) async throws -> (
         podcast: StoredPodcast, episode: StoredEpisode
     ) {
-        _ = try await library.follow(podcast)
+        _ = try await library.follow(podcast(titles))
         _ = try await library.follow(companion)
         guard let storedPodcast = library.podcast(url: feedURL) else { throw PreviewSampleError.missingPodcast }
         let currentID = EpisodeID(feedID: storedPodcast.feedID, guid: "trail-001")

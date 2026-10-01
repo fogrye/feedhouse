@@ -19,7 +19,9 @@ class PodKnotUITestCase: XCTestCase, @unchecked Sendable {
         app.terminate()
         app.launchEnvironment = [
             "PODKNOT_UI_TESTING": "1",
-            "PODKNOT_SCENARIO": scenario
+            "PODKNOT_SCENARIO": scenario,
+            // Animations only slow the idle waits; tests that assert on timing pass "1" in `environment`.
+            "PODKNOT_ANIMATION_SPEED": "10"
         ]
         app.launchEnvironment.merge(environment) { _, new in new }
         if resetState {
@@ -203,6 +205,97 @@ class PodKnotUITestCase: XCTestCase, @unchecked Sendable {
             return app.buttons["missing.dock.tab"]
         }
         return app.buttons[identifier]
+    }
+
+    /// Opens the fixture podcast from the Library root; reselecting the tab pops any pushed pages first.
+    @MainActor
+    func openLibraryPodcast(_ name: String = "Atlas Signals, PodKnot") {
+        let library = tab("Library")
+        XCTAssertTrue(library.waitForExistence(timeout: 5))
+        library.tap()
+        let podcast = app.descendants(matching: .any)[name]
+        if !podcast.waitForExistence(timeout: 2) {
+            library.tap()
+        }
+        XCTAssertTrue(podcast.waitForExistence(timeout: 5))
+        podcast.tap()
+    }
+
+    /// Home lists only continue-listening and new releases; the Library always reaches every fixture episode.
+    @MainActor
+    func openLibraryEpisode(named title: String) {
+        openLibraryPodcast()
+        let episode = app.buttons[title]
+        XCTAssertTrue(episode.waitForExistence(timeout: 5))
+        episode.tap()
+        XCTAssertTrue(app.staticTexts["episode.detail.title"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    @discardableResult
+    func openPlayer() -> XCUIElement {
+        let miniPlayer = app.buttons["player.mini"]
+        XCTAssertTrue(miniPlayer.waitForExistence(timeout: 5))
+        XCTAssertTrue(miniPlayer.isHittable)
+        miniPlayer.tap()
+        let player = app.descendants(matching: .any)["player.nowPlaying"]
+        XCTAssertTrue(player.waitForExistence(timeout: 5))
+        return player
+    }
+
+    @MainActor
+    func minimizePlayer() {
+        let minimize = app.buttons["Minimize player"]
+        XCTAssertTrue(minimize.waitForExistence(timeout: 5))
+        XCTAssertTrue(minimize.isHittable)
+        minimize.tap()
+        XCTAssertTrue(app.buttons["player.mini"].waitForExistence(timeout: 5))
+    }
+
+    /// Scrolls `scrollable` until `control` is hittable; fixture screens need at most a few swipes.
+    @MainActor
+    func reveal(_ control: XCUIElement, in scrollable: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(control.waitForExistence(timeout: 5), file: file, line: line)
+        for _ in 0 ..< 3 where !control.isHittable {
+            scrollable.swipeUp()
+        }
+        XCTAssertTrue(control.isHittable, file: file, line: line)
+    }
+
+    /// An open queue or chapter panel slides the episode description (and the chapter heading) under the
+    /// controls, where they can't be tapped.
+    @MainActor
+    func assertFooterHiddenBehindPanel(
+        includingChapterHeading: Bool = false, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        var hidden = [app.buttons["player.description"]]
+        if includingChapterHeading { hidden.append(app.buttons["player.chapters"]) }
+        for element in hidden {
+            XCTAssertFalse(element.exists && element.isHittable, "\(element) is visible behind the panel", file: file, line: line)
+        }
+        // They should also be out of the accessibility tree; since ce837ee VoiceOver can still reach them.
+        // Strict: once the app hides them again this expected failure fails and should be removed.
+        XCTExpectFailure("ce837ee keeps the player footer in the accessibility tree behind panels") {
+            for element in hidden {
+                XCTAssertFalse(element.exists, "\(element) is exposed to accessibility behind the panel", file: file, line: line)
+            }
+        }
+    }
+
+    /// A queue row whose label starts with the episode title.
+    @MainActor
+    func queueEpisode(named title: String, in queue: XCUIElement) -> XCUIElement {
+        queue.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH %@", title))
+            .firstMatch
+    }
+
+    @MainActor
+    func attachScreenshot(named name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 
     /// Downloads opens from Library's shortcuts, above the podcast list.

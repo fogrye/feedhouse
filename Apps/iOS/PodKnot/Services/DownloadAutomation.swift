@@ -141,6 +141,11 @@ enum DownloadAutomationPolicy {
         return true
     }
 
+    /// Followed podcasts the listener hasn't left out of automatic downloads.
+    static func autoDownloadFeeds(_ podcasts: [StoredPodcast], excluding excluded: Set<String>) -> Set<FeedID> {
+        Set(podcasts.filter { !excluded.contains($0.podcastGUID) }.map(\.feedID))
+    }
+
     static func autoDownloadCandidates(
         episodes: [StoredEpisode],
         followedFeeds: Set<FeedID>,
@@ -278,8 +283,9 @@ final class DownloadAutomation {
         var handled = handledEpisodes().intersection(episodeIDs)
         let candidates = DownloadAutomationPolicy.autoDownloadCandidates(
             episodes: snapshot.episodes,
-            followedFeeds: Set(snapshot.podcasts
-                .filter { !preferences.excludedPodcasts.contains($0.podcastGUID) }.map(\.feedID)),
+            followedFeeds: DownloadAutomationPolicy.autoDownloadFeeds(
+                snapshot.podcasts, excluding: preferences.excludedPodcasts
+            ),
             since: since,
             handled: handled,
             tracked: Set(downloads.items.keys)

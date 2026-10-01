@@ -2,32 +2,43 @@ import XCTest
 @testable import PodKnotCore
 
 final class QueueRulesTests: XCTestCase {
-    func testPlayNextRemoveMoveClearAndCurrentItemInvariants() {
-        let feed = FeedID(rawValue: "feed")
-        let a = EpisodeID(feedID: feed, guid: "a")
-        let b = EpisodeID(feedID: feed, guid: "b")
-        let c = EpisodeID(feedID: feed, guid: "c")
-        let d = EpisodeID(feedID: feed, guid: "d")
-        let e = EpisodeID(feedID: feed, guid: "e")
-        let state = QueueState(current: a, upcoming: [b, c, b, a])
+    private let feed = FeedID(rawValue: "feed")
+    private var a: EpisodeID { EpisodeID(feedID: feed, guid: "a") }
+    private var b: EpisodeID { EpisodeID(feedID: feed, guid: "b") }
+    private var c: EpisodeID { EpisodeID(feedID: feed, guid: "c") }
+    private var d: EpisodeID { EpisodeID(feedID: feed, guid: "d") }
+    private var e: EpisodeID { EpisodeID(feedID: feed, guid: "e") }
 
-        let playNext = QueueRules.playNext(d, in: state)
-        XCTAssertEqual(playNext.current, a)
-        XCTAssertEqual(playNext.upcoming, [d, b, c])
+    func testPlayNextPutsItemFirstAndDropsDuplicatesAndCurrent() {
+        let playNext = QueueRules.playNext(d, in: QueueState(current: a, upcoming: [b, c, b, a]))
+        XCTAssertEqual(playNext, QueueState(current: a, upcoming: [d, b, c]))
+    }
 
-        let appended = QueueRules.append(e, in: playNext)
+    func testAppendAddsToEndOnlyWhenNotAlreadyQueuedOrCurrent() {
+        let state = QueueState(current: a, upcoming: [d, b, c])
+        let appended = QueueRules.append(e, in: state)
         XCTAssertEqual(appended.upcoming, [d, b, c, e])
         XCTAssertEqual(QueueRules.append(e, in: appended), appended)
         XCTAssertEqual(QueueRules.append(a, in: appended), appended)
+    }
 
-        let selected = QueueRules.selectCurrent(c, in: appended)
-        XCTAssertEqual(selected.current, c)
-        XCTAssertEqual(selected.upcoming, [d, b, e])
+    func testSelectCurrentReplacesCurrentAndRemovesItFromUpcoming() {
+        let selected = QueueRules.selectCurrent(c, in: QueueState(current: a, upcoming: [d, b, c, e]))
+        XCTAssertEqual(selected, QueueState(current: c, upcoming: [d, b, e]))
+    }
 
-        let moved = QueueRules.move(from: 1, to: 0, in: selected)
-        XCTAssertEqual(moved.upcoming, [b, d, e])
-        XCTAssertEqual(QueueRules.remove(b, from: moved).upcoming, [d, e])
-        XCTAssertEqual(QueueRules.clear(in: moved), QueueState(current: c))
+    func testMoveReordersUpcoming() {
+        let moved = QueueRules.move(from: 1, to: 0, in: QueueState(current: c, upcoming: [d, b, e]))
+        XCTAssertEqual(moved, QueueState(current: c, upcoming: [b, d, e]))
+    }
+
+    func testRemoveDropsItemFromUpcoming() {
+        let state = QueueState(current: c, upcoming: [b, d, e])
+        XCTAssertEqual(QueueRules.remove(b, from: state), QueueState(current: c, upcoming: [d, e]))
+    }
+
+    func testClearKeepsCurrentItem() {
+        XCTAssertEqual(QueueRules.clear(in: QueueState(current: c, upcoming: [b, d, e])), QueueState(current: c))
     }
 
     func testSelectingQueuedItemKeepsInterruptedCurrentBeforeRemainingQueue() {

@@ -1,0 +1,3 @@
+let richFeed = """
+<?xml version="1.0"?><rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>Example Show</title><itunes:author>Publisher</itunes:author><description>Show notes</description><itunes:image href="https://example.com/show.jpg"/><item><title>Episode</title><guid>episode-guid</guid><description>Episode notes</description><pubDate>Tue, 16 Sep 2026 12:30:00 +0000</pubDate><itunes:duration>01:02:03</itunes:duration><itunes:image href="https://example.com/episode.jpg"/><enclosure url="https://example.com/episode.mp3" type="audio/mpeg"/></item></channel></rss>
+"""

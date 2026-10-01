@@ -450,6 +450,11 @@ final class DownloadService {
     }
 
 #if DEBUG
+    /// Cancels every transfer and releases the session and its delegate, which a URLSession otherwise keeps alive.
+    func invalidateSession() {
+        session.invalidateAndCancel()
+    }
+
     func applyFixture(_ fixture: DownloadFixtureState, to episode: StoredEpisode) async throws {
         switch fixture {
         case let .downloading(bytesWritten, bytesExpected):

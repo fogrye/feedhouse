@@ -32,6 +32,9 @@ final class AppMaintenanceCoordinator {
     private var scheduleRevision = 0
     private var feedTask: Task<Void, Never>?
     private var exchangeTask: Task<SyncExchangeOutcome, Error>?
+    /// Scheduling work started and not yet finished; `waitUntilIdle()` waits for it to drain.
+    private var runningWork = 0
+    private var idleWaiters: [CheckedContinuation<Void, Never>] = []
     private var grants: [UUID: (work: GrantWork, deadline: Date)] = [:]
     private var pendingUrgent: Date?
     private var nextRepairAttemptAt: Date?
@@ -91,7 +94,7 @@ final class AppMaintenanceCoordinator {
 
     /// Opening the app pulls remote changes unless both domains exchanged recently.
     func foregroundEntered() {
-        Task { @MainActor [weak self] in
+        spawn { [weak self] in
             guard let self, started, (try? await library.syncAccount()) != nil,
                   let statuses = try? await library.syncDomainStatuses() else { return }
             let date = now()
@@ -112,7 +115,7 @@ final class AppMaintenanceCoordinator {
     func sceneChanged(active: Bool) {
         environment.setSceneActive(active)
         if !environment.snapshot.mayExecute {
-            Task { await cancelUnownedWork() }
+            spawn { await self.cancelUnownedWork() }
         }
     }
 
@@ -124,7 +127,7 @@ final class AppMaintenanceCoordinator {
     func audioChanged(active: Bool) {
         environment.setAudioActive(active)
         if !environment.snapshot.mayExecute {
-            Task { await cancelUnownedWork() }
+            spawn { await self.cancelUnownedWork() }
         }
     }
 
@@ -187,6 +190,30 @@ final class AppMaintenanceCoordinator {
         await reschedule(revision: scheduleRevision)
     }
 
+    /// Returns once nothing the coordinator started is still running: no pending reschedule, feed refresh or
+    /// exchange. Timers waiting for a later due date don't count, so a test can check that an opportunity did nothing.
+    func waitUntilIdle() async {
+        while runningWork > 0 {
+            await withCheckedContinuation { idleWaiters.append($0) }
+        }
+    }
+
+    private func spawn(_ work: @escaping @MainActor () async -> Void) {
+        runningWork += 1
+        Task { @MainActor [weak self] in
+            await work()
+            self?.finishWork()
+        }
+    }
+
+    private func finishWork() {
+        runningWork -= 1
+        guard runningWork == 0 else { return }
+        let waiters = idleWaiters
+        idleWaiters = []
+        for waiter in waiters { waiter.resume() }
+    }
+
     private func cancelUnownedWork() async {
         guard environment.snapshot.execution == .suspended else { return }
         timer?.cancel()
@@ -204,7 +231,7 @@ final class AppMaintenanceCoordinator {
         let revision = scheduleRevision
         timer?.cancel()
         timer = nil
-        Task { @MainActor [weak self] in await self?.reschedule(revision: revision) }
+        spawn { [weak self] in await self?.reschedule(revision: revision) }
     }
 
     private func reschedule(revision: Int) async {
@@ -255,12 +282,14 @@ final class AppMaintenanceCoordinator {
         }
         if feedDue.map({ $0 <= date }) == true && environment.snapshot.networkSatisfied && feedTask == nil {
             Diagnostics.log(.schedule, "feed refresh started")
-            feedTask = Task { @MainActor [weak self] in
+            let task = Task { @MainActor [weak self] in
                 guard let self else { return }
                 _ = await self.feeds.refreshDueFeeds(reason: .scheduled, deadline: self.activeDeadline())
                 self.feedTask = nil
                 self.opportunity()
             }
+            feedTask = task
+            spawn { await task.value }
         }
         if incremental.map({ $0 <= date }) == true && environment.snapshot.mayExchange && exchangeTask == nil {
             // Foreground and audio execution have no OS budget; a tight deadline aborts pushes mid-flight.
@@ -279,7 +308,7 @@ final class AppMaintenanceCoordinator {
                     dueDomains: domains, deadline: deadline, requestTimeout: requestTimeout
                 ))
             }
-            Task { @MainActor [weak self] in
+            spawn { [weak self] in
                 guard let self else { return }
                 _ = try? await self.exchangeTask?.value
                 self.exchangeTask = nil
@@ -297,7 +326,7 @@ final class AppMaintenanceCoordinator {
                     deadline: self.activeDeadline() ?? date.addingTimeInterval(60), requestTimeout: 60
                 ))
             }
-            Task { @MainActor [weak self] in
+            spawn { [weak self] in
                 guard let self else { return }
                 _ = try? await self.exchangeTask?.value
                 self.exchangeTask = nil

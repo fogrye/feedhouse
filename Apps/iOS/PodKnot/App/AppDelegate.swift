@@ -43,6 +43,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, @preconcurrency UNUser
         didFinishLaunchingWithOptions _: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         crashReporter.start()
+#if DEBUG
+        UITestAnimationSpeed.applyIfRequested()
+#endif
         UNUserNotificationCenter.current().delegate = self
         // Launch handlers written here inherit @MainActor isolation, which Swift 6 checks at entry:
         // they must be delivered on the main queue, or the isolation assertion traps.

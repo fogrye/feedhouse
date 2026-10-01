@@ -1,0 +1,142 @@
+import XCTest
+
+final class SettingsUITests: PodKnotUITestCase, @unchecked Sendable {
+    @MainActor
+    func testExportSubscriptionsOpensFileShareSheet() {
+        launch(scenario: "populated")
+        openSettings()
+
+        let export = app.buttons["settings.subscriptions.export"]
+        XCTAssertTrue(export.waitForExistence(timeout: 5))
+        // The row starts under the floating dock; scroll it clear so the tap reaches it.
+        let dock = app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "playback.dock.")
+        ).firstMatch
+        for _ in 0 ..< 2 where dock.exists && export.frame.maxY > dock.frame.minY {
+            app.descendants(matching: .any)["settings.root"].swipeUp()
+        }
+        export.tap()
+        // The share sheet's Save to Files action is a cell or button depending on the iOS version.
+        // The share sheet runs in its own process and appears slowly on a loaded machine.
+        XCTAssertTrue(app.descendants(matching: .any)["Save to Files"].firstMatch.waitForExistence(timeout: 10))
+    }
+
+    @MainActor
+    func testSettingsPickersChooseThemePlaybackRateAndDurationFormat() {
+        launch(scenario: "populated")
+        openSettings()
+
+        openTheme()
+        let petrol = app.buttons["settings.theme.petrol"]
+        let ember = app.buttons["settings.theme.ember"]
+        XCTAssertTrue(petrol.exists)
+        XCTAssertTrue(ember.exists)
+        XCTAssertTrue(app.buttons["settings.theme.leaf"].exists)
+        for text in [
+            "Petrol", "Ember", "Leaf", "Calm and premium", "Editorial and energetic", "Fresh and optimistic"
+        ] {
+            XCTAssertTrue(app.staticTexts[text].exists, text)
+        }
+        XCTAssertTrue(petrol.isSelected)
+        ember.tap()
+        XCTAssertTrue(ember.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        XCTAssertFalse(petrol.isSelected)
+        for omitted in ["Statistics", "Groups", "Watch", "Account"] {
+            XCTAssertFalse(app.staticTexts[omitted].exists, omitted)
+        }
+
+        app.navigationBars.buttons.firstMatch.tap()
+        let rate = app.descendants(matching: .any)["settings.rate"]
+        XCTAssertTrue(rate.waitForExistence(timeout: 5))
+        rate.tap()
+        let oneAndHalf = app.buttons["1.5×"]
+        XCTAssertTrue(oneAndHalf.waitForExistence(timeout: 5))
+        oneAndHalf.tap()
+
+        let format = app.descendants(matching: .any)["settings.durationFormat"]
+        XCTAssertTrue(format.waitForExistence(timeout: 5))
+        XCTAssertTrue(format.label.contains("Hours (1:40:00)"))
+        format.tap()
+        let minutes = app.buttons["Minutes (100:00)"]
+        XCTAssertTrue(minutes.waitForExistence(timeout: 5))
+        minutes.tap()
+        let chosen = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label CONTAINS %@", "Minutes (100:00)"), object: format
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [chosen], timeout: 5), .completed)
+        // The stored choices are read back after a relaunch: SettingsPreferencesTests.
+        XCTAssertTrue(rate.label.contains("1.5×"))
+    }
+
+    @MainActor
+    func testSettingsShowsDisconnectedSyncAndValidatesSetup() {
+        launch(scenario: "populated")
+        openSettings()
+
+        XCTAssertTrue(app.descendants(matching: .any)["settings.sync.local"].exists)
+        XCTAssertTrue(app.staticTexts["On this iPhone"].exists)
+        XCTAssertTrue(app.staticTexts["Primary"].exists)
+
+        let gPodder = app.buttons["settings.sync.gpodder"]
+        XCTAssertTrue(gPodder.exists)
+        XCTAssertTrue(app.staticTexts["Not configured"].exists)
+        gPodder.tap()
+
+        let serverURL = app.textFields["sync.serverURL"]
+        let username = app.textFields["sync.username"]
+        let secret = app.textFields["sync.secret"]
+        let test = app.buttons["sync.test"]
+        let connect = app.buttons["sync.connect"]
+        XCTAssertTrue(serverURL.waitForExistence(timeout: 5))
+        XCTAssertTrue(username.exists)
+        XCTAssertTrue(secret.exists)
+        XCTAssertTrue(test.exists)
+        XCTAssertTrue(connect.exists)
+        XCTAssertFalse(test.isEnabled)
+        XCTAssertFalse(connect.isEnabled)
+
+        serverURL.tap()
+        serverURL.typeText("https://podcasts.example.net")
+        username.tap()
+        username.typeText("yurii")
+        secret.tap()
+        secret.typeText("app-token")
+        XCTAssertTrue(test.isEnabled)
+        XCTAssertTrue(connect.isEnabled)
+    }
+
+    @MainActor
+    func testConnectedGPodderSettingsShowsSyncActions() {
+        app.launchArguments.append("--podknot-gpodder-connected")
+        launch(scenario: "populated")
+        openSettings()
+        XCTAssertTrue(app.staticTexts["podcasts.example.net"].exists)
+
+        app.buttons["settings.sync.gpodder"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["sync.configured"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.descendants(matching: .any)["sync.connecting"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["sync.syncing"].exists)
+        XCTAssertTrue(app.staticTexts["podcasts.example.net"].exists)
+        XCTAssertTrue(app.staticTexts["Account"].exists)
+        XCTAssertTrue(app.buttons["sync.now"].exists)
+        XCTAssertTrue(app.buttons["sync.repair"].exists)
+        XCTAssertTrue(app.buttons["sync.disconnect"].exists)
+        XCTAssertTrue(app.staticTexts["Subscriptions"].exists)
+        XCTAssertTrue(app.staticTexts["Listening"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["sync.playback.work"].exists)
+    }
+
+    @MainActor
+    private func openSettings() {
+        tab("Settings").tap()
+        XCTAssertTrue(app.descendants(matching: .any)["settings.root"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    private func openTheme() {
+        let link = app.buttons["settings.theme.link"]
+        XCTAssertTrue(link.waitForExistence(timeout: 5))
+        link.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["settings.theme"].waitForExistence(timeout: 5))
+    }
+}

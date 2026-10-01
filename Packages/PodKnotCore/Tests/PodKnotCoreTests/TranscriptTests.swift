@@ -94,10 +94,12 @@ final class TranscriptTests: XCTestCase {
     }
 
     func testParagraphsNeverRunPastTheMaximumWithoutASentenceEnd() {
-        let segments = (0..<10).map { TranscriptSegment(start: Double($0) * 4, end: Double($0) * 4 + 4, text: "and") }
+        let cue: TimeInterval = 4
+        let segments = (0..<10).map { TranscriptSegment(start: Double($0) * cue, end: Double($0) * cue + cue, text: "and") }
         let paragraphs = TranscriptParagraphs.group(segments)
-        XCTAssertTrue(paragraphs.allSatisfy { $0.end - $0.start <= TranscriptParagraphs.maximumDuration + 4 })
-        XCTAssertEqual(paragraphs.first?.end, 16)
+        XCTAssertTrue(paragraphs.allSatisfy { $0.end - $0.start <= TranscriptParagraphs.maximumDuration + cue })
+        // The paragraph closes on the first cue boundary at or past the maximum.
+        XCTAssertEqual(paragraphs.first?.end, (TranscriptParagraphs.maximumDuration / cue).rounded(.up) * cue)
     }
 
     func testTimedWordsSplitIntoSentences() {
