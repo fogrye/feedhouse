@@ -41,7 +41,8 @@ public enum PodcastGUID {
         return uuidV5(namespace: namespace, name: name).uuidString.lowercased()
     }
 
-    static func uuidV5(namespace: UUID, name: String) -> UUID {
+    /// A name-based (version 5) UUID: stable for the same namespace and name.
+    public static func uuidV5(namespace: UUID, name: String) -> UUID {
         var input = withUnsafeBytes(of: namespace.uuid) { Array($0) }
         input.append(contentsOf: Array(name.utf8))
         var bytes = Array(Insecure.SHA1.hash(data: input).prefix(16))

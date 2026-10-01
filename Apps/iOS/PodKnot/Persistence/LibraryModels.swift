@@ -202,14 +202,19 @@ struct LibrarySnapshot: Equatable, Sendable {
     /// Derived from the slices above whenever they change.
     let recent: RecentEpisodes
 
-    /// Derives the recent pool; build snapshots with this on the database actor.
+    /// Derives the recent pool; build snapshots with this on the database actor. With `previousRecent` and
+    /// `changedFeeds`, only those feeds' summaries are recomputed.
     init(
         podcasts: [StoredPodcast], feedSchedules: [FeedID: FeedSchedule], episodes: [StoredEpisode],
-        downloads: [EpisodeID: DownloadMetadata], session: PlaybackSessionState
+        downloads: [EpisodeID: DownloadMetadata], session: PlaybackSessionState,
+        previousRecent: RecentEpisodes? = nil, changedFeeds: Set<FeedID>? = nil
     ) {
         self.init(
             podcasts: podcasts, feedSchedules: feedSchedules, episodes: episodes, downloads: downloads,
-            session: session, recent: RecentEpisodes(podcasts: podcasts, episodes: episodes, session: session)
+            session: session, recent: RecentEpisodes(
+                podcasts: podcasts, episodes: episodes, session: session,
+                previous: previousRecent, changedFeeds: changedFeeds
+            )
         )
     }
 
@@ -259,10 +264,17 @@ struct LibrarySnapshotChanges: Sendable {
             && recent == nil
     }
 
-    init(from old: LibrarySnapshot, to new: LibrarySnapshot) {
+    /// `editedPositions`: when episodes were only edited in place, where they sit; then only those are
+    /// compared instead of the whole list.
+    init(from old: LibrarySnapshot, to new: LibrarySnapshot, editedPositions: [Int]? = nil) {
         podcasts = new.podcasts == old.podcasts ? nil : new.podcasts
         feedSchedules = new.feedSchedules == old.feedSchedules ? nil : new.feedSchedules
-        if new.episodes != old.episodes {
+        if let editedPositions, old.episodes.count == new.episodes.count {
+            changedEpisodes = editedPositions
+                .filter { old.episodes[$0] != new.episodes[$0] }
+                .map { new.episodes[$0] }
+            if !changedEpisodes.isEmpty { episodes = new.episodes }
+        } else if new.episodes != old.episodes {
             episodes = new.episodes
             let previous = Dictionary(old.episodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             changedEpisodes = new.episodes.filter { previous[$0.id] != $0 }
@@ -302,91 +314,89 @@ struct RecentEpisodes: Equatable, Sendable {
     /// progress republishes.
     let queuedEpisodeIDs: Set<EpisodeID>
 
-    init(podcasts: [StoredPodcast], episodes: [StoredEpisode], session: PlaybackSessionState) {
+    /// Episodes come grouped by feed, as `LibrarySnapshot.episodes` keeps them. With `previous` and
+    /// `changedFeeds`, other feeds keep their previous summaries.
+    init(
+        podcasts: [StoredPodcast], episodes: [StoredEpisode], session: PlaybackSessionState,
+        previous: RecentEpisodes? = nil, changedFeeds: Set<FeedID>? = nil
+    ) {
         queuedEpisodeIDs = Set(session.queue)
         let followed = Set(podcasts.map(\.feedID))
         let scheduled = session.scheduledEpisodeIDs
-        var members = scheduled
-        var latest: [FeedID: [EpisodeID]] = [:]
-        var totals: [FeedID: Int] = [:]
-        var newCounts: [FeedID: Int] = [:]
-        var newestNew: [FeedID: EpisodeID] = [:]
-        var reachedListened: Set<FeedID> = []
-        for (_, episode) in RecentEpisodeRules.newestFirst(episodes) {
-            let feedID = episode.id.feedID
-            totals[feedID, default: 0] += 1
-            if episode.download != nil { members.insert(episode.id) }
-            guard followed.contains(feedID) else { continue }
-            if latest[feedID, default: []].count < Self.latestPerFeed {
-                latest[feedID, default: []].append(episode.id)
-                members.insert(episode.id)
+        let reusable = changedFeeds.flatMap { changed in previous.map { ($0.summaries, changed) } }
+        var summaries: [FeedID: FeedEpisodeSummary] = [:]
+        var start = episodes.startIndex
+        while start < episodes.endIndex {
+            let feedID = episodes[start].id.feedID
+            let end = episodes[start...].firstIndex { $0.id.feedID != feedID } ?? episodes.endIndex
+            if let reusable, !reusable.1.contains(feedID), let summary = reusable.0[feedID] {
+                summaries[feedID] = summary
+            } else {
+                summaries[feedID] = Self.summary(
+                    of: episodes[start..<end], followed: followed.contains(feedID), scheduled: scheduled
+                )
             }
-            guard !reachedListened.contains(feedID) else { continue }
-            if RecentEpisodeRules.isListened(episode) {
-                reachedListened.insert(feedID)
-            } else if !scheduled.contains(episode.id) {
-                newCounts[feedID, default: 0] += 1
-                if newestNew[feedID] == nil {
-                    newestNew[feedID] = episode.id
-                    members.insert(episode.id)
-                }
+            start = end
+        }
+        var members = scheduled
+        for summary in summaries.values {
+            members.formUnion(summary.latest)
+            if let newestNew = summary.newestNew { members.insert(newestNew) }
+        }
+        var inProgress: [StoredEpisode] = []
+        for episode in episodes {
+            if episode.download != nil { members.insert(episode.id) }
+            if episode.isListened && !episode.isPlayed && episode.id != session.current
+                && followed.contains(episode.id.feedID) {
+                inProgress.append(episode)
             }
         }
-        let inProgress = episodes
-            .filter { followed.contains($0.id.feedID) && $0.isListened && !$0.isPlayed && $0.id != session.current }
+        let recentlyListened = inProgress
             .sorted {
                 ($0.lastListenedAt ?? .distantPast, $0.publicationDate ?? .distantPast, $0.id.guid)
                     > ($1.lastListenedAt ?? .distantPast, $1.publicationDate ?? .distantPast, $1.id.guid)
             }
             .prefix(Self.inProgressLimit)
-        members.formUnion(inProgress.map(\.id))
+        members.formUnion(recentlyListened.map(\.id))
         episodeIDs = episodes.lazy.map(\.id).filter { members.contains($0) }
-        summaries = totals.reduce(into: [:]) { summaries, entry in
-            let isNew = reachedListened.contains(entry.key)
-            summaries[entry.key] = FeedEpisodeSummary(
-                total: entry.value,
-                latest: latest[entry.key, default: []],
-                new: isNew ? newCounts[entry.key, default: 0] : 0,
-                catchUp: newCounts[entry.key, default: 0],
-                newestNew: isNew ? newestNew[entry.key] : nil
-            )
+        self.summaries = summaries
+    }
+
+    /// One feed's summary from its episodes; unfollowed feeds only count theirs.
+    private static func summary(
+        of episodes: ArraySlice<StoredEpisode>, followed: Bool, scheduled: Set<EpisodeID>
+    ) -> FeedEpisodeSummary {
+        var latest: [EpisodeID] = []
+        var newCount = 0
+        var newestNew: EpisodeID?
+        var reachedListened = false
+        if followed {
+            for (_, episode) in RecentEpisodeRules.newestFirst(Array(episodes)) {
+                if latest.count < latestPerFeed { latest.append(episode.id) }
+                if reachedListened {
+                    if latest.count == latestPerFeed { break }
+                    continue
+                }
+                if RecentEpisodeRules.isListened(episode) {
+                    reachedListened = true
+                } else if !scheduled.contains(episode.id) {
+                    newCount += 1
+                    if newestNew == nil { newestNew = episode.id }
+                }
+            }
         }
+        return FeedEpisodeSummary(
+            total: episodes.count,
+            latest: latest,
+            new: reachedListened ? newCount : 0,
+            catchUp: newCount,
+            newestNew: reachedListened ? newestNew : nil
+        )
     }
 }
 
 extension LibrarySnapshot {
     var scheduledEpisodeIDs: Set<EpisodeID> { session.scheduledEpisodeIDs }
-
-    func replacingEpisode(
-        _ episode: StoredEpisode, downloads: [EpisodeID: DownloadMetadata]? = nil
-    ) -> LibrarySnapshot? {
-        var episodes = episodes
-        guard let index = episodes.firstIndex(where: { $0.id == episode.id }) else { return nil }
-        episodes[index] = episode
-        return LibrarySnapshot(
-            podcasts: podcasts, feedSchedules: feedSchedules, episodes: episodes,
-            downloads: downloads ?? self.downloads, session: session
-        )
-    }
-
-    func replacingPlaybackSession(
-        position: TimeInterval,
-        queue: [EpisodeID],
-        rate: Double,
-        sleepDeadline: Date?,
-        sleepEndEpisode: EpisodeID?,
-        didReachEnd: Bool,
-        pausedAt: Date?
-    ) -> LibrarySnapshot {
-        LibrarySnapshot(
-            podcasts: podcasts, feedSchedules: feedSchedules, episodes: episodes, downloads: downloads,
-            session: PlaybackSessionState(
-                current: current, position: position, queue: queue, rate: rate,
-                sleepDeadline: sleepDeadline, sleepEndEpisode: sleepEndEpisode,
-                sessionRevision: sessionRevision, didReachEnd: didReachEnd, pausedAt: pausedAt
-            )
-        )
-    }
 
     static func downloadMetadata(from episodes: [StoredEpisode]) -> [EpisodeID: DownloadMetadata] {
         Dictionary(uniqueKeysWithValues: episodes.compactMap { episode in
@@ -603,3 +613,15 @@ struct EpisodeNotificationCandidate: Sendable {
     let requestIdentifier: String
 }
 
+#if DEBUG
+/// Work counted by `LibraryDatabase` since the last reset.
+struct LibraryWork: Equatable, Sendable {
+    /// Snapshots built from every record instead of patched.
+    var snapshotRebuilds = 0
+    /// Records inserted, changed or deleted by saves.
+    var savedModels = 0
+    var fetchCalls = 0
+    /// Episode records loaded by fetches.
+    var episodeRowsFetched = 0
+}
+#endif

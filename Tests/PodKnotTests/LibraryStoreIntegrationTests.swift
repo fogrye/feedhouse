@@ -422,6 +422,54 @@ final class LibraryStoreIntegrationTests: XCTestCase {
         XCTAssertEqual(store.allEpisodes.count, 2)
     }
 
+    // MARK: Patched snapshots
+
+    /// Writes patch the snapshot instead of rebuilding it; the result must match a full rebuild on reopen.
+    @MainActor
+    func testPatchedSnapshotMatchesAFullRebuild() async throws {
+        let store = try await LibraryStore.open(storeURL: storeURL)
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let bigOutcome = try await store.follow(episodicPodcast(slug: "big", count: 30, start: start))
+        let smallOutcome = try await store.follow(episodicPodcast(slug: "small", count: 4, start: start))
+        let big = try XCTUnwrap(followID(bigOutcome))
+        let small = try XCTUnwrap(followID(smallOutcome))
+        try await store.setPlayed(EpisodeID(feedID: big, guid: "e03"), isPlayed: true)
+        try await store.setPlayed(EpisodeID(feedID: small, guid: "e02"), isPlayed: true)
+        try await store.setQueue([EpisodeID(feedID: big, guid: "e00"), EpisodeID(feedID: small, guid: "e00")])
+        try await store.setQueue([EpisodeID(feedID: big, guid: "e10"), EpisodeID(feedID: small, guid: "e01")])
+        try await store.recordDownload(episodeID: EpisodeID(feedID: big, guid: "e20"), relativePath: "d/e20", byteCount: 3)
+        try await store.notificationsChanged(true, for: big)
+        // A refresh that adds two episodes and reverses the order of the rest.
+        let refreshed = episodicPodcast(slug: "big", count: 30, start: start)
+        let added = (0..<2).map { index in
+            Episode(guid: "new\(index)", title: "New \(index)",
+                    enclosureURL: URL(string: "https://example.com/big/new\(index).mp3")!,
+                    publicationDate: start.addingTimeInterval(Double(index + 1) * 3_600), duration: 80)
+        }
+        _ = try await store.commitFeedRefresh(
+            feedID: big,
+            outcome: .modified(Podcast(
+                requestedURL: refreshed.requestedURL, effectiveURL: refreshed.effectiveURL, title: "big",
+                episodes: added + refreshed.episodes.reversed()
+            ), FeedResponseMetadata()),
+            at: start, alertsAuthorized: false
+        )
+        let selected = try await store.selectPlaybackEpisode(EpisodeID(feedID: big, guid: "new0"))
+        try await store.enqueuePlaybackCheckpoint(PlaybackCheckpoint(
+            token: try XCTUnwrap(selected).token, position: 12, mediaDuration: 80, occurredAt: start, reason: .pause
+        ), metadata: PlaybackSessionMetadata(queue: store.session.queue, rate: 1.25, sleepDeadline: nil,
+                                            sleepEndEpisode: nil)).value
+        try await store.unfollow(feedID: small)
+        await store.flushPersistence()
+
+        let reopened = try await LibraryStore.open(storeURL: storeURL)
+        XCTAssertEqual(store.snapshot, reopened.snapshot)
+        XCTAssertEqual(store.recentEpisodeIDs, reopened.recentEpisodeIDs)
+        XCTAssertEqual(store.feedSummaries, reopened.feedSummaries)
+        XCTAssertEqual(store.allEpisodes.count, 36)
+        XCTAssertEqual(store.allEpisodes.map(\.id), reopened.allEpisodes.map(\.id))
+    }
+
     // MARK: Recent pool
 
     /// Screens reading the recent pool show exactly what they showed reading every episode.
@@ -437,7 +485,7 @@ final class LibraryStoreIntegrationTests: XCTestCase {
         XCTAssertEqual(home.continueListening(in: store, current: nil).map(\.id.guid), ["e23", "e22", "e21"])
         XCTAssertEqual(home.newReleases(in: store).map { "\($0.podcast.title)/\($0.episode.id.guid)×\($0.count)" },
                        ["quiet/e00×1", "big/e01×11"])
-        XCTAssertEqual(PodcastDetailViewModel().latestEpisodes(for: feedID, in: store).map(\.id),
+        XCTAssertEqual(PodcastDetailViewModel.latestEpisodes(for: feedID, in: store).map(\.id),
                        RecentEpisodeRules.newestFirst(store.allEpisodes.filter { $0.id.feedID == feedID })
                            .prefix(5).map(\.element.id))
         XCTAssertEqual(store.feedSummaries[feedID]?.total, 30)
@@ -520,7 +568,7 @@ final class LibraryStoreIntegrationTests: XCTestCase {
             ("other", { _ = store.episode(id: EpisodeID(feedID: feedID, guid: "e05")) }),
             ("continueListening", { _ = home.continueListening(in: store, current: playing) }),
             ("newReleases", { _ = home.newReleases(in: store) }),
-            ("podcastPage", { _ = PodcastDetailViewModel().latestEpisodes(for: feedID, in: store) })
+            ("podcastPage", { _ = PodcastDetailViewModel.latestEpisodes(for: feedID, in: store) })
         ]
         for (name, read) in reads {
             withObservationTracking(read) { changed.insert(name) }

@@ -192,6 +192,19 @@ final class LibraryStore {
         return changes
     }
 
+    #if DEBUG
+    /// The database work done since the last reset, after every submitted operation has finished.
+    func work() async -> LibraryWork {
+        await flushPersistence()
+        return await database.work
+    }
+
+    func resetWork() async {
+        await flushPersistence()
+        await database.resetWork()
+    }
+    #endif
+
     func flushPersistence() async {
         let tail = submissionTail
         await tail?.value

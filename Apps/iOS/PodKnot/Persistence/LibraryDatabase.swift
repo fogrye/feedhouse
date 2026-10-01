@@ -27,7 +27,33 @@ actor LibraryDatabase {
     private var pendingSave = false
     private var pendingSnapshot = false
     private var pendingLibraryList = false
-    private var pendingUpdatedSnapshot: LibrarySnapshot?
+    /// Where each episode sits in `snapshot.episodes` and its feed order, so a transaction that only edits
+    /// existing episodes patches the snapshot instead of rebuilding it from every record.
+    private var episodeIndex = EpisodeIndex(keys: [], sourceOrder: [:])
+    private var pendingEpisodeIndex: EpisodeIndex?
+    private var pendingEditedPositions: [Int]?
+    #if DEBUG
+    /// What operations cost, for tests that check work doesn't grow with the library (`LibraryWorkTests`).
+    private(set) var work = LibraryWork()
+    func resetWork() { work = LibraryWork() }
+    #endif
+
+    /// Every fetch goes through here (enforced by the `library_fetch` lint rule), so tests can count them.
+    private func fetch<Model: PersistentModel>(
+        _ descriptor: FetchDescriptor<Model>, in context: ModelContext
+    ) throws -> [Model] {
+        // swiftlint:disable:next library_fetch
+        let results = try context.fetch(descriptor)
+        #if DEBUG
+        work.fetchCalls += 1
+        if Model.self == StoredEpisodeRecord.self { work.episodeRowsFetched += results.count }
+        #endif
+        return results
+    }
+    /// Records saved by writes that didn't publish; the next publishing write rebuilds them, since its own
+    /// transaction no longer lists them as changed.
+    private var unpublishedFeeds: Set<String> = []
+    private var unpublishedPodcasts = false
 
     nonisolated static func defaultStoreURL() throws -> URL {
         try FileManager.default
@@ -71,8 +97,8 @@ actor LibraryDatabase {
         let context = ModelContext(container)
         context.autosaveEnabled = false
         do {
-            let episodes = try context.fetch(FetchDescriptor<StoredEpisodeRecord>())
-            let markers = try context.fetch(FetchDescriptor<StoredSyncMarkerRecord>())
+            let episodes = try fetch(FetchDescriptor<StoredEpisodeRecord>(), in: context)
+            let markers = try fetch(FetchDescriptor<StoredSyncMarkerRecord>(), in: context)
             let markerTimes = Dictionary(
                 markers.filter { $0.domainRaw == GPodderSyncDomain.playback.rawValue }
                     .map { ($0.entityID, $0.modifiedAt) },
@@ -91,8 +117,8 @@ actor LibraryDatabase {
                 }
                 changed = true
             }
-            let podcasts = try context.fetch(FetchDescriptor<StoredPodcastRecord>())
-            let accounts = try context.fetch(FetchDescriptor<StoredSyncAccountRecord>())
+            let podcasts = try fetch(FetchDescriptor<StoredPodcastRecord>(), in: context)
+            let accounts = try fetch(FetchDescriptor<StoredSyncAccountRecord>(), in: context)
             for account in accounts where account.serverKindRaw == nil && !account.needsFullRepair {
                 account.needsFullRepair = true
                 changed = true
@@ -108,7 +134,7 @@ actor LibraryDatabase {
             let episodeByKey = Dictionary(uniqueKeysWithValues: episodes.map { ($0.stableID, $0) })
             let podcastByKey = Dictionary(uniqueKeysWithValues: podcasts.map { ($0.feedID, $0) })
             let deviceByGeneration = Dictionary(uniqueKeysWithValues: accounts.map { ($0.generation, $0.deviceID) })
-            let existingAliases = try context.fetch(FetchDescriptor<SchemaV6.StoredURLAliasRecord>())
+            let existingAliases = try fetch(FetchDescriptor<SchemaV6.StoredURLAliasRecord>(), in: context)
             var aliasIdentifiers = Set(existingAliases.map(\.stableID))
             func insertAlias(kind: String, url: String, feedID: String?, target: String) {
                 guard let normalized = FeedURLNormalizer.normalize(url)?.absoluteString else { return }
@@ -182,12 +208,13 @@ actor LibraryDatabase {
             context.rollback()
             throw error
         }
-        let initialSnapshot = try Self.makeSnapshot(context)
+        let (initialSnapshot, initialIndex) = try makeSnapshot(context)
         let initialList = LibraryListProjection.make(initialSnapshot)
         self.container = container
         openedContext = context
         self.saveHook = saveHook
         snapshot = initialSnapshot
+        episodeIndex = initialIndex
         libraryList = initialList
         return LibraryDatabaseResult(
             value: initialSnapshot,
@@ -210,13 +237,20 @@ actor LibraryDatabase {
         do {
             let value = try operation(self)
             if pendingSave {
-                let preparedSnapshot = try pendingSnapshot
-                    ? pendingUpdatedSnapshot ?? Self.makeSnapshot(context) : nil
+                pendingEpisodeIndex = nil
+                pendingEditedPositions = nil
+                let preparedSnapshot = try pendingSnapshot ? patchedSnapshot() : nil
+                let preparedIndex = pendingEpisodeIndex
+                let unpublished = pendingSnapshot ? nil : touchedRecords()
                 let sessionChanged = preparedSnapshot.map {
                     $0.current != snapshot.current || $0.queue != snapshot.queue
                 } ?? false
                 let preparedList = pendingLibraryList || sessionChanged
                     ? preparedSnapshot.map(LibraryListProjection.make) : nil
+                #if DEBUG
+                work.savedModels += context.insertedModelsArray.count + context.changedModelsArray.count
+                    + context.deletedModelsArray.count
+                #endif
                 do {
                     try saveHook?()
                     try context.save()
@@ -226,9 +260,17 @@ actor LibraryDatabase {
                 // Only slices that actually differ are published, and the comparison happens here, off the
                 // main actor, so writes that leave what the library shows unchanged notify no one.
                 if let preparedSnapshot {
-                    let changes = LibrarySnapshotChanges(from: snapshot, to: preparedSnapshot)
+                    let changes = LibrarySnapshotChanges(
+                        from: snapshot, to: preparedSnapshot, editedPositions: pendingEditedPositions
+                    )
                     snapshot = preparedSnapshot
+                    if let preparedIndex { episodeIndex = preparedIndex }
+                    (unpublishedFeeds, unpublishedPodcasts) = ([], false)
                     if !changes.isEmpty { publishedChanges = changes }
+                }
+                if let unpublished {
+                    unpublishedFeeds.formUnion(unpublished.feeds)
+                    unpublishedPodcasts = unpublishedPodcasts || unpublished.podcasts
                 }
                 if let preparedList, preparedList != libraryList {
                     libraryList = preparedList
@@ -246,7 +288,6 @@ actor LibraryDatabase {
             pendingSave = false
             pendingSnapshot = false
             pendingLibraryList = false
-            pendingUpdatedSnapshot = nil
             publishedLibraryList = nil
             syncRequests.removeAll(keepingCapacity: true)
             listeningChanges.removeAll(keepingCapacity: true)
@@ -257,7 +298,6 @@ actor LibraryDatabase {
             pendingSave = false
             pendingSnapshot = false
             pendingLibraryList = false
-            pendingUpdatedSnapshot = nil
             publishedLibraryList = nil
             syncRequests.removeAll(keepingCapacity: true)
             listeningChanges.removeAll(keepingCapacity: true)
@@ -291,11 +331,11 @@ actor LibraryDatabase {
     }
 
     func syncAccount() throws -> SyncAccountSnapshot? {
-        try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first.flatMap(Self.syncAccountSnapshot)
+        try fetch(FetchDescriptor<StoredSyncAccountRecord>(), in: context).first.flatMap(Self.syncAccountSnapshot)
     }
 
     func removeSyncAccount() throws {
-        for account in try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()) {
+        for account in try fetch(FetchDescriptor<StoredSyncAccountRecord>(), in: context) {
             context.delete(account)
         }
         try deleteAccountScopedSyncRows()
@@ -304,7 +344,7 @@ actor LibraryDatabase {
 
 
     private func requireGeneration(_ expectedGeneration: UUID) throws {
-        guard let account = try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first else {
+        guard let account = try fetch(FetchDescriptor<StoredSyncAccountRecord>(), in: context).first else {
             throw LibraryStoreError.syncAccountUnavailable
         }
         guard account.generation == expectedGeneration.uuidString else {
@@ -314,7 +354,7 @@ actor LibraryDatabase {
 
 
     func unfollow(feedID: FeedID) throws {
-        guard let record = try context.fetch(FetchDescriptor<StoredPodcastRecord>()).first(where: {
+        guard let record = try fetch(FetchDescriptor<StoredPodcastRecord>(), in: context).first(where: {
             $0.feedID == feedID.rawValue
         }) else {
             return
@@ -334,10 +374,10 @@ actor LibraryDatabase {
         pulledAt: Date, isFullPull: Bool = false, expectedGeneration: UUID
     ) throws -> [FeedID] {
         try requireGeneration(expectedGeneration)
-        let account = try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first!
+        let account = try fetch(FetchDescriptor<StoredSyncAccountRecord>(), in: context).first!
         let additions = Set(additions.compactMap(FeedURLNormalizer.normalize).map(\.absoluteString))
         let removals = Set(removals.compactMap(FeedURLNormalizer.normalize).map(\.absoluteString))
-        let records = try context.fetch(FetchDescriptor<StoredPodcastRecord>())
+        let records = try fetch(FetchDescriptor<StoredPodcastRecord>(), in: context)
         var subscribed = [FeedID]()
         for address in additions {
             guard let url = URL(string: address) else { continue }
@@ -374,10 +414,10 @@ actor LibraryDatabase {
     private func reconcileSubscription(
         _ record: StoredPodcastRecord, incoming: Bool, generation: UUID
     ) throws {
-        let row = try context.fetch(FetchDescriptor<SchemaV6.StoredSyncSubscriptionRecord>())
+        let row = try fetch(FetchDescriptor<SchemaV6.StoredSyncSubscriptionRecord>(), in: context)
             .first { $0.generation == generation.uuidString && $0.feedID == record.feedID }
         let previous = row?.serverSubscribed
-        let pending = try context.fetch(FetchDescriptor<StoredSyncMarkerRecord>())
+        let pending = try fetch(FetchDescriptor<StoredSyncMarkerRecord>(), in: context)
             .filter { $0.generation == generation.uuidString
                 && $0.domainRaw == GPodderSyncDomain.subscriptions.rawValue
                 && $0.entityID == record.feedID }
@@ -400,7 +440,7 @@ actor LibraryDatabase {
         activeEpisodeID: EpisodeID?, expectedGeneration: UUID
     ) throws {
         try requireGeneration(expectedGeneration)
-        let account = try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first!
+        let account = try fetch(FetchDescriptor<StoredSyncAccountRecord>(), in: context).first!
         _ = try applyRemoteActions(actions, generation: expectedGeneration,
                                    serverTime: responseServerTime, activeEpisodeID: activeEpisodeID)
         if let cursor {
@@ -427,8 +467,8 @@ actor LibraryDatabase {
         activeEpisodeID: EpisodeID?, at date: Date
     ) throws -> SyncAccountSnapshot {
         let serverURLs = Set(subscriptions.add.compactMap(FeedURLNormalizer.normalize).map(\.absoluteString))
-        let podcasts = try context.fetch(FetchDescriptor<StoredPodcastRecord>())
-        for old in try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()) { context.delete(old) }
+        let podcasts = try fetch(FetchDescriptor<StoredPodcastRecord>(), in: context)
+        for old in try fetch(FetchDescriptor<StoredSyncAccountRecord>(), in: context) { context.delete(old) }
         try deleteAccountScopedSyncRows()
         let account = StoredSyncAccountRecord(
             generation: generation, serverURL: configuration.serverURL.absoluteString,
@@ -466,14 +506,14 @@ actor LibraryDatabase {
         }
         // Only listening that existed here before the merge is local work to upload; state the server
         // just supplied must not be echoed back under this device.
-        let locallyListened = Set(try context.fetch(FetchDescriptor<StoredEpisodeRecord>())
+        let locallyListened = Set(try fetch(FetchDescriptor<StoredEpisodeRecord>(), in: context)
             .filter { $0.furthestProgress > 0 || $0.playedState == true || $0.lastLocalExplicitAt != nil }
             .map(\.stableID))
         _ = try applyRemoteActions(
             actions.actions, generation: generation, serverTime: actions.responseServerTime,
             activeEpisodeID: activeEpisodeID
         )
-        for episode in try context.fetch(FetchDescriptor<StoredEpisodeRecord>())
+        for episode in try fetch(FetchDescriptor<StoredEpisodeRecord>(), in: context)
         where locallyListened.contains(episode.stableID) {
             let kind: String
             if episode.lastLocalExplicitAt != nil && episode.playedState != true
@@ -492,7 +532,7 @@ actor LibraryDatabase {
 
     func importLegacySyncState(_ legacy: GPodderLegacyImportSnapshot) throws {
         do {
-            let existing = try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first
+            let existing = try fetch(FetchDescriptor<StoredSyncAccountRecord>(), in: context).first
             if let existing,
                existing.serverURL != legacy.serverURL.absoluteString
                 || existing.username != legacy.username
@@ -567,8 +607,8 @@ actor LibraryDatabase {
     }
 
     private func remoteEpisodeActionLookup() throws -> RemoteEpisodeActionLookup {
-        let podcasts = try context.fetch(FetchDescriptor<StoredPodcastRecord>())
-        let episodes = try context.fetch(FetchDescriptor<StoredEpisodeRecord>())
+        let podcasts = try fetch(FetchDescriptor<StoredPodcastRecord>(), in: context)
+        let episodes = try fetch(FetchDescriptor<StoredEpisodeRecord>(), in: context)
         let recordsByID = Dictionary(uniqueKeysWithValues: episodes.map { ($0.stableID, $0) })
         var podcastsByURL: [String: StoredPodcastRecord] = [:]
         var recordsByFeedAndEnclosure: [String: [String: StoredEpisodeRecord]] = [:]
@@ -610,7 +650,7 @@ actor LibraryDatabase {
             return direct
         }
         let identifier = ["episode", podcast.feedID, enclosureURL.absoluteString].joined(separator: "|")
-        let alias = try? context.fetch(FetchDescriptor<SchemaV6.StoredURLAliasRecord>())
+        let alias = try? fetch(FetchDescriptor<SchemaV6.StoredURLAliasRecord>(), in: context)
             .first { $0.stableID == identifier }
         return alias.flatMap { lookup.recordsByID[$0.targetID] }
     }
@@ -674,10 +714,10 @@ actor LibraryDatabase {
         }
 
         let aliases = Set([requestedURL.absoluteString, effectiveURL.absoluteString])
-        let known = try context.fetch(FetchDescriptor<SchemaV6.StoredURLAliasRecord>())
+        let known = try fetch(FetchDescriptor<SchemaV6.StoredURLAliasRecord>(), in: context)
             .filter { $0.kindRaw == "feed" && aliases.contains($0.normalizedURL) }
         let aliasTargets = Set(known.map(\.targetID))
-        let podcasts = try context.fetch(FetchDescriptor<StoredPodcastRecord>())
+        let podcasts = try fetch(FetchDescriptor<StoredPodcastRecord>(), in: context)
         let follow = followRecord(
             for: podcast,
             requestedURL: requestedURL,
@@ -720,20 +760,10 @@ actor LibraryDatabase {
 
     func savePlaybackMetadata(_ metadata: PlaybackSessionMetadata) throws {
         let queue = QueueState(current: snapshot.current, upcoming: metadata.queue).upcoming
-        let records = try context.fetch(FetchDescriptor<StoredEpisodeRecord>())
-        let ids = Set(records.map(\.stableID))
-        for id in queue where !ids.contains(Self.episodeIDString(id)) {
-            throw LibraryStoreError.unknownEpisode(id)
-        }
-        if let end = metadata.sleepEndEpisode, !ids.contains(Self.episodeIDString(end)) {
+        if let end = metadata.sleepEndEpisode, try episodeRecord(stableID: Self.episodeIDString(end)) == nil {
             throw LibraryStoreError.unknownEpisode(end)
         }
-        let positions = Dictionary(uniqueKeysWithValues: queue.enumerated().map {
-            (Self.episodeIDString($0.element), $0.offset)
-        })
-        for record in records {
-            record.queuePosition = positions[record.stableID]
-        }
+        try storeQueuePositions(queue)
         let playback = try playbackRecord()
         playback.rate = metadata.rate.isFinite && metadata.rate > 0 ? metadata.rate : 1
         playback.sleepDeadline = metadata.sleepDeadline
@@ -742,8 +772,36 @@ actor LibraryDatabase {
         try saveAndPublish(publishSnapshot: true)
     }
 
+    /// Fetches one episode by its unique key instead of loading every episode.
+    private func episodeRecord(stableID: String?) throws -> StoredEpisodeRecord? {
+        guard let stableID else { return nil }
+        var descriptor = FetchDescriptor<StoredEpisodeRecord>(predicate: #Predicate { $0.stableID == stableID })
+        descriptor.fetchLimit = 1
+        return try fetch(descriptor, in: context).first
+    }
+
+    /// Stores the queue order on its episodes. Only the queued episodes and those queued before are read, and
+    /// only positions that move are written: an assignment marks a record changed even with the same value.
+    private func storeQueuePositions(_ queue: [EpisodeID]) throws {
+        let keys = queue.map(Self.episodeIDString)
+        let queued = try fetch(FetchDescriptor<StoredEpisodeRecord>(
+            predicate: #Predicate { keys.contains($0.stableID) }
+        ), in: context)
+        let found = Set(queued.map(\.stableID))
+        for (item, key) in zip(queue, keys) where !found.contains(key) {
+            throw LibraryStoreError.unknownEpisode(item)
+        }
+        let positions = Dictionary(keys.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        let previouslyQueued = try fetch(FetchDescriptor<StoredEpisodeRecord>(
+            predicate: #Predicate { $0.queuePosition != nil }
+        ), in: context)
+        for record in previouslyQueued + queued where record.queuePosition != positions[record.stableID] {
+            record.queuePosition = positions[record.stableID]
+        }
+    }
+
     private func playbackRecord() throws -> StoredPlaybackRecord {
-        if let record = try context.fetch(FetchDescriptor<StoredPlaybackRecord>()).first {
+        if let record = try fetch(FetchDescriptor<StoredPlaybackRecord>(), in: context).first {
             return record
         }
         let record = StoredPlaybackRecord()
@@ -753,8 +811,7 @@ actor LibraryDatabase {
 
     func selectPlaybackEpisode(_ episodeID: EpisodeID?) throws -> PlaybackSelection? {
         let key = episodeID.map(Self.episodeIDString)
-        let record = try context.fetch(FetchDescriptor<StoredEpisodeRecord>())
-            .first { $0.stableID == key }
+        let record = try episodeRecord(stableID: key)
         if let episodeID, record == nil { throw LibraryStoreError.unknownEpisode(episodeID) }
         let playback = try playbackRecord()
         if playback.currentEpisodeKey != key {
@@ -779,8 +836,7 @@ actor LibraryDatabase {
     func savePlaybackCheckpoint(_ checkpoint: PlaybackCheckpoint, metadata: PlaybackSessionMetadata) throws {
         let playback = try playbackRecord()
         let key = Self.episodeIDString(checkpoint.token.episodeID)
-        let record = try context.fetch(FetchDescriptor<StoredEpisodeRecord>())
-            .first { $0.stableID == key }
+        let record = try episodeRecord(stableID: key)
         let valid = playback.currentEpisodeKey == key
             && playback.sessionRevision == checkpoint.token.sessionRevision
             && record?.controlRevision == checkpoint.token.controlRevision
@@ -823,49 +879,24 @@ actor LibraryDatabase {
             }
         }
         let queue = QueueState(current: snapshot.current, upcoming: metadata.queue).upcoming
-        let ids = Set(try context.fetch(FetchDescriptor<StoredEpisodeRecord>()).map(\.stableID))
-        for item in queue where !ids.contains(Self.episodeIDString(item)) {
-            throw LibraryStoreError.unknownEpisode(item)
-        }
-        let positions = Dictionary(uniqueKeysWithValues: queue.enumerated().map {
-            (Self.episodeIDString($0.element), $0.offset)
-        })
-        for item in try context.fetch(FetchDescriptor<StoredEpisodeRecord>()) {
-            item.queuePosition = positions[item.stableID]
-        }
+        try storeQueuePositions(queue)
         playback.rate = metadata.rate.isFinite && metadata.rate > 0 ? metadata.rate : 1
         playback.sleepDeadline = metadata.sleepDeadline
         playback.sleepEndEpisodeKey = metadata.sleepEndEpisode.map(Self.episodeIDString)
         if valid && [.pause, .background, .switchEpisode, .ended].contains(checkpoint.reason),
-           let account = try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first,
+           let account = try fetch(FetchDescriptor<StoredSyncAccountRecord>(), in: context).first,
            let generation = UUID(uuidString: account.generation) {
             _ = try applyRemoteActions(
                 [], generation: generation, serverTime: nil, activeEpisodeID: nil,
                 releasingPlaybackBoundaryFor: checkpoint.token.episodeID
             )
         }
-        // Periodic checkpoints run every minute while playing. Patching the one episode and the session
-        // keeps every other episode's (bridged) strings identical, so publishing skips a full rebuild and
-        // the store's equality check doesn't compare every title and description in the library.
-        let updatedSnapshot = checkpoint.reason == .periodic && valid
-            ? record.flatMap { snapshot.replacingEpisode(Self.storedEpisodes(from: [$0])[0]) }?
-                .replacingPlaybackSession(
-                    position: playback.position,
-                    queue: queue,
-                    rate: playback.rate,
-                    sleepDeadline: playback.sleepDeadline,
-                    sleepEndEpisode: metadata.sleepEndEpisode,
-                    didReachEnd: playback.didReachEnd,
-                    pausedAt: playback.pausedAt
-                )
-            : nil
-        try saveAndPublish(updatedSnapshot: updatedSnapshot, publishLibraryList: valid)
+        try saveAndPublish(publishLibraryList: valid)
     }
 
     func beginListeningPass(_ episodeID: EpisodeID, at date: Date) throws -> ListeningState {
         let key = Self.episodeIDString(episodeID)
-        guard let record = try context.fetch(FetchDescriptor<StoredEpisodeRecord>())
-            .first(where: { $0.stableID == key }) else { throw LibraryStoreError.unknownEpisode(episodeID) }
+        guard let record = try episodeRecord(stableID: key) else { throw LibraryStoreError.unknownEpisode(episodeID) }
         let old = Self.listeningState(record)
         let state = ListeningRules.beginPass(old, passID: UUID(), at: Self.nextLocalWireDate(for: record, at: date))
         Self.updateListening(record, state: state)
@@ -891,8 +922,7 @@ actor LibraryDatabase {
     func recordMediaDuration(_ duration: TimeInterval, for episodeID: EpisodeID) throws {
         guard duration.isFinite && duration > 0 else { return }
         let key = Self.episodeIDString(episodeID)
-        guard let record = try context.fetch(FetchDescriptor<StoredEpisodeRecord>())
-            .first(where: { $0.stableID == key }) else { throw LibraryStoreError.unknownEpisode(episodeID) }
+        guard let record = try episodeRecord(stableID: key) else { throw LibraryStoreError.unknownEpisode(episodeID) }
         record.observedDuration = duration
         record.progress = min(record.progress, duration)
         try promoteCompletionIntent(for: record)
@@ -921,26 +951,22 @@ actor LibraryDatabase {
         }
 
         let episodeKey = Self.episodeIDString(episodeID)
-        guard let record = try context.fetch(FetchDescriptor<StoredEpisodeRecord>(
+        guard let record = try fetch(FetchDescriptor<StoredEpisodeRecord>(
             predicate: #Predicate { $0.stableID == episodeKey }
-        )).first else {
+        ), in: context).first else {
             throw LibraryStoreError.unknownEpisode(episodeID)
         }
 
         record.downloadRelativePath = metadata?.relativePath
         record.downloadByteCount = metadata?.byteCount
-        var downloads = snapshot.downloads
-        downloads[episodeID] = metadata
-        try saveAndPublish(updatedSnapshot: snapshot.replacingEpisode(
-            Self.storedEpisodes(from: [record])[0], downloads: downloads
-        ))
+        try saveAndPublish()
     }
 
     func setPlayed(_ episodeID: EpisodeID, isPlayed: Bool) throws {
         let episodeKey = Self.episodeIDString(episodeID)
-        guard let record = try context.fetch(FetchDescriptor<StoredEpisodeRecord>(
+        guard let record = try fetch(FetchDescriptor<StoredEpisodeRecord>(
             predicate: #Predicate { $0.stableID == episodeKey }
-        )).first else {
+        ), in: context).first else {
             throw LibraryStoreError.unknownEpisode(episodeID)
         }
 
@@ -972,8 +998,7 @@ actor LibraryDatabase {
     func applyCompanionListening(_ update: CompanionListeningUpdate, activeEpisodeID: EpisodeID?) throws -> Bool {
         guard activeEpisodeID != update.episodeID else { return false }
         let key = Self.episodeIDString(update.episodeID)
-        guard let record = try context.fetch(FetchDescriptor<StoredEpisodeRecord>())
-            .first(where: { $0.stableID == key }) else { return false }
+        guard let record = try episodeRecord(stableID: key) else { return false }
         let old = Self.listeningState(record)
         guard let next = CompanionListeningRules.merge(local: old, incoming: update.state) else { return true }
         let changedPass = next.passID != old.passID
@@ -992,7 +1017,7 @@ actor LibraryDatabase {
                 playback.didReachEnd = false
             }
         }
-        if try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first != nil {
+        if try fetch(FetchDescriptor<StoredSyncAccountRecord>(), in: context).first != nil {
             let kind = changedPass ? "reset" : next.isPlayed && !old.isPlayed ? "completion" : "checkpoint"
             try enqueueListeningIntent(record, kind: kind, at: next.updatedAt!)
             // The gPodder outbox has whole-second timestamps. Keep the original
@@ -1011,13 +1036,17 @@ actor LibraryDatabase {
 
     @discardableResult
     private func upsert(_ episodes: [Episode], feedID: String, language: String?) throws -> [StoredEpisodeRecord] {
-        var records = try context.fetch(FetchDescriptor<StoredEpisodeRecord>(
+        var records = try fetch(FetchDescriptor<StoredEpisodeRecord>(
             predicate: #Predicate { $0.feedID == feedID }
-        ))
+        ), in: context)
         let existing = Dictionary(uniqueKeysWithValues: records.map { ($0.stableID, $0) })
-        let enclosureAliases = Set(try context.fetch(FetchDescriptor<SchemaV6.StoredURLAliasRecord>())
-            .filter { $0.kindRaw == "episode" && $0.feedID == feedID }
+        let aliases = try fetch(FetchDescriptor<SchemaV6.StoredURLAliasRecord>(
+            predicate: #Predicate { $0.feedID == feedID }
+        ), in: context)
+        let enclosureAliases = Set(aliases
+            .filter { $0.kindRaw == "episode" }
             .map { $0.targetID + "|" + $0.normalizedURL })
+        var knownAliases = Set(aliases.map(\.stableID))
         let chapterEncoder = JSONEncoder()
 
         for (sourceOrder, episode) in episodes.enumerated() {
@@ -1030,50 +1059,84 @@ actor LibraryDatabase {
                 record.listenPassID = UUID().uuidString
             }
 
-            record.stableID = stableID
-            record.feedID = feedID
-            record.guid = episode.guid
-            record.title = episode.title
-            record.author = episode.author
-            record.episodeDescription = episode.description
+            // Fields are written only when they differ: an assignment marks the record changed even with the
+            // same value, and a refresh would then save every episode of the feed.
+            Self.assign(\.stableID, stableID, to: record)
+            Self.assign(\.feedID, feedID, to: record)
+            Self.assign(\.guid, episode.guid, to: record)
+            Self.assign(\.title, episode.title, to: record)
+            Self.assign(\.author, episode.author, to: record)
+            Self.assign(\.episodeDescription, episode.description, to: record)
             let suppliedEnclosure = episode.enclosureURL.absoluteString
             if existing[stableID] == nil || record.enclosureURL == suppliedEnclosure
                 || !enclosureAliases.contains(stableID + "|" + suppliedEnclosure) {
-                record.enclosureURL = suppliedEnclosure
+                Self.assign(\.enclosureURL, suppliedEnclosure, to: record)
             }
             // A refetch that omits <pubDate> must not erase the date an earlier fetch supplied.
-            record.publicationDate = episode.publicationDate ?? record.publicationDate
+            Self.assign(\.publicationDate, episode.publicationDate ?? record.publicationDate, to: record)
             if ProgressRules.hasKnownDuration(episode.duration) || !ProgressRules.hasKnownDuration(record.duration) {
-                record.duration = episode.duration
+                Self.assign(\.duration, episode.duration, to: record)
             }
             try promoteCompletionIntent(for: record)
-            record.artworkURL = episode.artworkURL?.absoluteString
-            record.sourceOrder = sourceOrder
-            record.chaptersData = try chapterEncoder.encode(episode.chapters)
-            record.transcriptsData = episode.transcripts.isEmpty ? nil : try chapterEncoder.encode(episode.transcripts)
-            record.language = language
-            try insertAlias(
-                kind: "episode", url: episode.enclosureURL,
-                feedID: feedID, target: stableID
+            Self.assign(\.artworkURL, episode.artworkURL?.absoluteString, to: record)
+            // Counted from the feed's end, so episodes prepended by a refresh leave the others' order untouched
+            // and only the new rows are written.
+            Self.assign(\.sourceOrder, sourceOrder - episodes.count, to: record)
+            Self.assign(\.chaptersData, try chapterEncoder.encode(episode.chapters), to: record)
+            Self.assign(
+                \.transcriptsData,
+                episode.transcripts.isEmpty ? nil : try chapterEncoder.encode(episode.transcripts),
+                to: record
             )
+            Self.assign(\.language, language, to: record)
+            insertAlias(
+                kind: "episode", url: episode.enclosureURL,
+                feedID: feedID, target: stableID, known: &knownAliases
+            )
+        }
+        // Episodes the feed no longer lists follow its current ones, in the order they already had. The feed's
+        // own episodes are numbered below zero, so these never interleave with them, and they keep their
+        // numbers from one refresh to the next.
+        let listed = Set(episodes.map { Self.episodeIDString(EpisodeID(feedID: FeedID(rawValue: feedID), guid: $0.guid)) })
+        let dropped = existing.values
+            .filter { !listed.contains($0.stableID) }
+            .sorted { ($0.sourceOrder, $0.guid) < ($1.sourceOrder, $1.guid) }
+        for (order, record) in dropped.enumerated() {
+            Self.assign(\.sourceOrder, order, to: record)
         }
         return records
     }
+    /// Writes only a differing value: an assignment marks a record changed even with the same value.
+    private static func assign<Record: PersistentModel, Value: Equatable>(
+        _ keyPath: ReferenceWritableKeyPath<Record, Value>, _ value: Value, to record: Record
+    ) {
+        if record[keyPath: keyPath] != value { record[keyPath: keyPath] = value }
+    }
+
     private func podcastRecord(matching podcastURL: URL) throws -> StoredPodcastRecord? {
         let address = podcastURL.absoluteString
-        let podcasts = try context.fetch(FetchDescriptor<StoredPodcastRecord>())
+        let podcasts = try fetch(FetchDescriptor<StoredPodcastRecord>(), in: context)
         if let record = podcasts.first(where: { $0.requestedURL == address || $0.effectiveURL == address }) {
             return record
         }
-        let alias = try context.fetch(FetchDescriptor<SchemaV6.StoredURLAliasRecord>())
+        let alias = try fetch(FetchDescriptor<SchemaV6.StoredURLAliasRecord>(), in: context)
             .first { $0.kindRaw == "feed" && $0.normalizedURL == address }
         return podcasts.first { $0.feedID == alias?.targetID }
     }
     private func insertAlias(kind: String, url: URL, feedID: String?, target: String) throws {
         guard let normalized = FeedURLNormalizer.normalize(url)?.absoluteString else { return }
         let identifier = [kind, feedID ?? "", normalized].joined(separator: "|")
-        let aliases = try context.fetch(FetchDescriptor<SchemaV6.StoredURLAliasRecord>())
-        if aliases.contains(where: { $0.stableID == identifier }) { return }
+        var descriptor = FetchDescriptor<SchemaV6.StoredURLAliasRecord>(predicate: #Predicate { $0.stableID == identifier })
+        descriptor.fetchLimit = 1
+        var known: Set<String> = try fetch(descriptor, in: context).isEmpty ? [] : [identifier]
+        insertAlias(kind: kind, url: url, feedID: feedID, target: target, known: &known)
+    }
+
+    /// Checks against `known` instead of fetching every alias, so registering a feed's episodes is linear.
+    private func insertAlias(kind: String, url: URL, feedID: String?, target: String, known: inout Set<String>) {
+        guard let normalized = FeedURLNormalizer.normalize(url)?.absoluteString else { return }
+        let identifier = [kind, feedID ?? "", normalized].joined(separator: "|")
+        guard known.insert(identifier).inserted else { return }
         let alias = SchemaV6.StoredURLAliasRecord()
         alias.stableID = identifier
         alias.kindRaw = kind
@@ -1084,7 +1147,7 @@ actor LibraryDatabase {
     }
 
     private func makePodcastStub(url: URL) throws -> StoredPodcastRecord {
-        let podcasts = try context.fetch(FetchDescriptor<StoredPodcastRecord>())
+        let podcasts = try fetch(FetchDescriptor<StoredPodcastRecord>(), in: context)
         let title = url.host(percentEncoded: false) ?? url.absoluteString
         let record = StoredPodcastRecord(
             feedID: UUID().uuidString.lowercased(),
@@ -1145,9 +1208,9 @@ actor LibraryDatabase {
     private func enqueueListeningIntent(
         _ episode: StoredEpisodeRecord, kind: String, at date: Date
     ) throws {
-        guard let account = try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first,
+        guard let account = try fetch(FetchDescriptor<StoredSyncAccountRecord>(), in: context).first,
               let generation = UUID(uuidString: account.generation),
-              let podcast = try context.fetch(FetchDescriptor<StoredPodcastRecord>())
+              let podcast = try fetch(FetchDescriptor<StoredPodcastRecord>(), in: context)
                 .first(where: { $0.feedID == episode.feedID }) else { return }
         let wireTime = max(Int(date.timeIntervalSince1970), episode.lastLocalWireTimestamp)
         episode.lastLocalWireTimestamp = wireTime
@@ -1173,7 +1236,7 @@ actor LibraryDatabase {
         let payload = try JSONEncoder().encode(SyncOutboxEvent(
             version: 1, subscribedURL: nil, isSubscribed: nil, action: action
         ))
-        let markers = try context.fetch(FetchDescriptor<StoredSyncMarkerRecord>())
+        let markers = try fetch(FetchDescriptor<StoredSyncMarkerRecord>(), in: context)
         if kind == "checkpoint" {
             for prior in markers where prior.generation == account.generation
                 && prior.domainRaw == GPodderSyncDomain.playback.rawValue
@@ -1199,11 +1262,11 @@ actor LibraryDatabase {
         guard episode.playedState == true,
               let duration = episode.observedDuration ?? episode.duration,
               duration.isFinite && duration > 0 else { return }
-        let markers = try context.fetch(FetchDescriptor<StoredSyncMarkerRecord>())
+        let markers = try fetch(FetchDescriptor<StoredSyncMarkerRecord>(), in: context)
             .filter { $0.entityID == episode.stableID && $0.passID == episode.listenPassID
                 && $0.kindRaw == "completion" && $0.blockedReason == "durationUnavailable"
                 && $0.batchID == nil }
-        guard let account = try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first,
+        guard let account = try fetch(FetchDescriptor<StoredSyncAccountRecord>(), in: context).first,
               let generation = UUID(uuidString: account.generation) else { return }
         for marker in markers {
             guard let data = marker.payloadData,
@@ -1238,24 +1301,23 @@ actor LibraryDatabase {
         modifiedAt: Date = .now, advancing: Bool = true
     ) throws -> Bool {
         if domain == .subscriptions {
-            guard let podcast = try context.fetch(FetchDescriptor<StoredPodcastRecord>())
+            guard let podcast = try fetch(FetchDescriptor<StoredPodcastRecord>(), in: context)
                 .first(where: { $0.feedID == entityID }) else { return false }
             if advancing {
                 podcast.localSubscriptionRevision += 1
                 podcast.localSubscriptionChangedAt = modifiedAt
             }
         }
-        guard let account = try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first,
+        guard let account = try fetch(FetchDescriptor<StoredSyncAccountRecord>(), in: context).first,
               let generation = UUID(uuidString: account.generation) else { return false }
         if domain == .playback {
-            guard let episode = try context.fetch(FetchDescriptor<StoredEpisodeRecord>())
-                .first(where: { $0.stableID == entityID }) else { return false }
+            guard let episode = try episodeRecord(stableID: entityID) else { return false }
             try enqueueListeningIntent(episode, kind: "checkpoint", at: modifiedAt)
             return true
         }
-        guard let podcast = try context.fetch(FetchDescriptor<StoredPodcastRecord>())
+        guard let podcast = try fetch(FetchDescriptor<StoredPodcastRecord>(), in: context)
             .first(where: { $0.feedID == entityID }) else { return false }
-        for marker in try context.fetch(FetchDescriptor<StoredSyncMarkerRecord>())
+        for marker in try fetch(FetchDescriptor<StoredSyncMarkerRecord>(), in: context)
         where marker.generation == account.generation && marker.domainRaw == domain.rawValue
             && marker.entityID == entityID && marker.batchID == nil {
             context.delete(marker)
@@ -1276,16 +1338,16 @@ actor LibraryDatabase {
 
 
     private func deleteAccountScopedSyncRows() throws {
-        for row in try context.fetch(FetchDescriptor<StoredSyncMarkerRecord>()) { context.delete(row) }
-        for row in try context.fetch(FetchDescriptor<SchemaV6.StoredSyncBatchRecord>()) { context.delete(row) }
-        for row in try context.fetch(FetchDescriptor<SchemaV6.StoredRemoteActionRecord>()) { context.delete(row) }
-        for row in try context.fetch(FetchDescriptor<SchemaV6.StoredRemoteActionHeadRecord>()) {
+        for row in try fetch(FetchDescriptor<StoredSyncMarkerRecord>(), in: context) { context.delete(row) }
+        for row in try fetch(FetchDescriptor<SchemaV6.StoredSyncBatchRecord>(), in: context) { context.delete(row) }
+        for row in try fetch(FetchDescriptor<SchemaV6.StoredRemoteActionRecord>(), in: context) { context.delete(row) }
+        for row in try fetch(FetchDescriptor<SchemaV6.StoredRemoteActionHeadRecord>(), in: context) {
             context.delete(row)
         }
-        for row in try context.fetch(FetchDescriptor<SchemaV6.StoredSyncSubscriptionRecord>()) {
+        for row in try fetch(FetchDescriptor<SchemaV6.StoredSyncSubscriptionRecord>(), in: context) {
             context.delete(row)
         }
-        for row in try context.fetch(FetchDescriptor<SchemaV6.StoredSyncDomainRecord>()) { context.delete(row) }
+        for row in try fetch(FetchDescriptor<SchemaV6.StoredSyncDomainRecord>(), in: context) { context.delete(row) }
     }
 
     private func rollbackChanges() {
@@ -1298,12 +1360,7 @@ actor LibraryDatabase {
         return value >= TimeInterval(Int.max) ? Int.max : Int(value)
     }
 
-    private func saveAndPublish(
-        publishSnapshot: Bool = true,
-        updatedSnapshot: LibrarySnapshot? = nil,
-        publishLibraryList: Bool = false
-    ) throws {
-        pendingUpdatedSnapshot = pendingSave ? nil : updatedSnapshot
+    private func saveAndPublish(publishSnapshot: Bool = true, publishLibraryList: Bool = false) throws {
         pendingSave = true
         pendingSnapshot = pendingSnapshot || publishSnapshot || publishLibraryList
         pendingLibraryList = pendingLibraryList || publishLibraryList
@@ -1341,15 +1398,35 @@ actor LibraryDatabase {
     }
 
 
-    private static func makeSnapshot(_ context: ModelContext) throws -> LibrarySnapshot {
-        let podcastRecords = try context.fetch(FetchDescriptor<StoredPodcastRecord>()).filter(\.isSubscribed)
-        let episodeRecords = try context.fetch(FetchDescriptor<StoredEpisodeRecord>())
-        let playback = try context.fetch(FetchDescriptor<StoredPlaybackRecord>()).first
-        let podcasts = podcastRecords
-            .sorted { ($0.followedOrder, $0.feedID) < ($1.followedOrder, $1.feedID) }
-            .map(storedPodcast)
+    /// Each snapshot episode's stored key, in snapshot order, and its feed order.
+    private struct EpisodeIndex {
+        let keys: [String]
+        let sourceOrder: [String: Int]
+        let position: [String: Int]
 
-        let episodes = storedEpisodes(from: episodeRecords)
+        init(keys: [String], sourceOrder: [String: Int]) {
+            self.keys = keys
+            self.sourceOrder = sourceOrder
+            position = Dictionary(keys.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        }
+    }
+
+    private func makeSnapshot(_ context: ModelContext) throws -> (LibrarySnapshot, EpisodeIndex) {
+        #if DEBUG
+        work.snapshotRebuilds += 1
+        #endif
+        let podcastRecords = try fetch(FetchDescriptor<StoredPodcastRecord>(), in: context).filter(\.isSubscribed)
+        let episodeRecords = try fetch(FetchDescriptor<StoredEpisodeRecord>(), in: context)
+        let playback = try fetch(FetchDescriptor<StoredPlaybackRecord>(), in: context).first
+        let (podcasts, feedSchedules) = Self.podcastSlices(podcastRecords)
+
+        let sortedRecords = Self.sortedEpisodeRecords(episodeRecords)
+        let episodes = sortedRecords.map(Self.storedEpisode)
+        let index = EpisodeIndex(
+            keys: sortedRecords.map(\.stableID),
+            sourceOrder: Dictionary(sortedRecords.map { ($0.stableID, $0.sourceOrder) },
+                                    uniquingKeysWith: { first, _ in first })
+        )
         let episodeIDs = Dictionary(uniqueKeysWithValues: episodeRecords.map {
             ($0.stableID, EpisodeID(feedID: FeedID(rawValue: $0.feedID), guid: $0.guid))
         })
@@ -1359,12 +1436,7 @@ actor LibraryDatabase {
             .compactMap { episodeIDs[$0.1] }
         let downloads = LibrarySnapshot.downloadMetadata(from: episodes)
 
-        let feedSchedules = Dictionary(podcastRecords.map {
-            (FeedID(rawValue: $0.feedID),
-             FeedSchedule(lastCheckedAt: $0.lastFeedCheckedAt, nextAttemptAt: $0.nextFeedAttemptAt))
-        }, uniquingKeysWith: { first, _ in first })
-
-        return LibrarySnapshot(
+        return (LibrarySnapshot(
             podcasts: podcasts,
             feedSchedules: feedSchedules,
             episodes: episodes,
@@ -1380,41 +1452,174 @@ actor LibraryDatabase {
                 didReachEnd: playback?.didReachEnd ?? false,
                 pausedAt: playback?.pausedAt
             )
+        ), index)
+    }
+
+    /// Rebuilds only what the transaction touched: edited episodes in place, the episodes of any feed that
+    /// gained, lost or reordered episodes, the podcasts if any changed, and the small session. Episodes are
+    /// sorted by feed, so each feed is one run of the list and can be replaced on its own.
+    private func patchedSnapshot() throws -> LibrarySnapshot? {
+        var rebuiltFeeds = unpublishedFeeds
+        var podcastsChanged = unpublishedPodcasts
+        for model in context.insertedModelsArray + context.deletedModelsArray {
+            if let record = model as? StoredEpisodeRecord { rebuiltFeeds.insert(record.feedID) }
+            if model is StoredPodcastRecord { podcastsChanged = true }
+        }
+        var edited: [StoredEpisodeRecord] = []
+        for model in context.changedModelsArray {
+            if model is StoredPodcastRecord { podcastsChanged = true }
+            guard let record = model as? StoredEpisodeRecord else { continue }
+            if episodeIndex.position[record.stableID] == nil
+                || episodeIndex.sourceOrder[record.stableID] != record.sourceOrder {
+                rebuiltFeeds.insert(record.feedID)
+            } else {
+                edited.append(record)
+            }
+        }
+        var episodes = snapshot.episodes
+        var downloads = snapshot.downloads
+        var index = episodeIndex
+        if !rebuiltFeeds.isEmpty {
+            // Unchanged feeds keep their episodes and stored keys; rebuilt feeds take theirs from the records.
+            var runs: [(feedID: String, episodes: ArraySlice<StoredEpisode>, keys: ArraySlice<String>)] = []
+            var start = episodes.startIndex
+            while start < episodes.endIndex {
+                let feedID = episodes[start].id.feedID.rawValue
+                let end = episodes[start...].firstIndex { $0.id.feedID.rawValue != feedID } ?? episodes.endIndex
+                if !rebuiltFeeds.contains(feedID) { runs.append((feedID, episodes[start..<end], index.keys[start..<end])) }
+                start = end
+            }
+            var sourceOrder = index.sourceOrder
+            for feedID in rebuiltFeeds {
+                let records = Self.sortedEpisodeRecords(try fetch(FetchDescriptor<StoredEpisodeRecord>(
+                    predicate: #Predicate { $0.feedID == feedID }
+                ), in: context))
+                for record in records { sourceOrder[record.stableID] = record.sourceOrder }
+                runs.append((feedID, ArraySlice(records.map(Self.storedEpisode)), ArraySlice(records.map(\.stableID))))
+            }
+            runs.sort { $0.feedID < $1.feedID }
+            episodes = runs.flatMap(\.episodes)
+            let keys = runs.flatMap(\.keys)
+            let present = Set(keys)
+            index = EpisodeIndex(keys: keys, sourceOrder: sourceOrder.filter { present.contains($0.key) })
+            downloads = LibrarySnapshot.downloadMetadata(from: episodes)
+        }
+        var editedPositions: [Int] = []
+        for record in edited {
+            guard let position = index.position[record.stableID] else { continue }
+            let episode = Self.storedEpisode(record)
+            episodes[position] = episode
+            downloads[episode.id] = episode.download
+            editedPositions.append(position)
+        }
+        pendingEpisodeIndex = index
+        // Positions only hold when no feed was rebuilt; otherwise the diff compares the whole list.
+        pendingEditedPositions = rebuiltFeeds.isEmpty ? editedPositions : nil
+        let (podcasts, feedSchedules) = podcastsChanged
+            ? Self.podcastSlices(try fetch(FetchDescriptor<StoredPodcastRecord>(), in: context).filter(\.isSubscribed))
+            : (snapshot.podcasts, snapshot.feedSchedules)
+        let playback = try fetch(FetchDescriptor<StoredPlaybackRecord>(), in: context).first
+        let queue = try fetch(FetchDescriptor<StoredEpisodeRecord>(
+            predicate: #Predicate { $0.queuePosition != nil }
+        ), in: context)
+            .compactMap { record in record.queuePosition.map { ($0, Self.episodeID(record)) } }
+            .sorted { $0.0 < $1.0 }
+            .map(\.1)
+        let episodeID = { (key: String?) in key.flatMap { index.position[$0] }.map { episodes[$0].id } }
+        let session = PlaybackSessionState(
+            current: episodeID(playback?.currentEpisodeKey),
+            position: playback?.position ?? 0,
+            queue: queue,
+            rate: playback.map { $0.rate.isFinite && $0.rate > 0 ? $0.rate : 1 } ?? 1,
+            sleepDeadline: playback?.sleepDeadline,
+            sleepEndEpisode: episodeID(playback?.sleepEndEpisodeKey),
+            sessionRevision: playback?.sessionRevision ?? 0,
+            didReachEnd: playback?.didReachEnd ?? false,
+            pausedAt: playback?.pausedAt
+        )
+        // A feed's summary depends on its episodes, whether it is followed and which of its episodes are
+        // current or queued; only feeds where one of those moved are recomputed.
+        var changedFeeds = Set(rebuiltFeeds.map(FeedID.init(rawValue:)))
+        changedFeeds.formUnion(edited.map { FeedID(rawValue: $0.feedID) })
+        changedFeeds.formUnion(snapshot.session.scheduledEpisodeIDs
+            .symmetricDifference(session.scheduledEpisodeIDs).map(\.feedID))
+        return LibrarySnapshot(
+            podcasts: podcasts,
+            feedSchedules: feedSchedules,
+            episodes: episodes,
+            downloads: downloads,
+            session: session,
+            previousRecent: snapshot.recent,
+            changedFeeds: podcastsChanged ? nil : changedFeeds
         )
     }
 
+    /// The feeds and podcasts a non-publishing write touched, kept for the next publishing write.
+    private func touchedRecords() -> (feeds: Set<String>, podcasts: Bool) {
+        var feeds: Set<String> = []
+        var podcasts = false
+        for model in context.insertedModelsArray + context.changedModelsArray + context.deletedModelsArray {
+            if let record = model as? StoredEpisodeRecord { feeds.insert(record.feedID) }
+            if model is StoredPodcastRecord { podcasts = true }
+        }
+        return (feeds, podcasts)
+    }
+
+    private static func podcastSlices(
+        _ records: [StoredPodcastRecord]
+    ) -> ([StoredPodcast], [FeedID: FeedSchedule]) {
+        let podcasts = records
+            .sorted { ($0.followedOrder, $0.feedID) < ($1.followedOrder, $1.feedID) }
+            .map(storedPodcast)
+        let schedules = Dictionary(records.map {
+            (FeedID(rawValue: $0.feedID),
+             FeedSchedule(lastCheckedAt: $0.lastFeedCheckedAt, nextAttemptAt: $0.nextFeedAttemptAt))
+        }, uniquingKeysWith: { first, _ in first })
+        return (podcasts, schedules)
+    }
+
+    private static func sortedEpisodeRecords(_ records: [StoredEpisodeRecord]) -> [StoredEpisodeRecord] {
+        records.sorted { ($0.feedID, $0.sourceOrder, $0.guid) < ($1.feedID, $1.sourceOrder, $1.guid) }
+    }
 
     private static func storedEpisodes(from records: [StoredEpisodeRecord]) -> [StoredEpisode] {
-        return records
-            .sorted { ($0.feedID, $0.sourceOrder, $0.guid) < ($1.feedID, $1.sourceOrder, $1.guid) }
-            .map { record in
-                let episodeID = EpisodeID(feedID: FeedID(rawValue: record.feedID), guid: record.guid)
-                let download = record.downloadRelativePath.flatMap { path in
-                    record.downloadByteCount.map { DownloadMetadata(relativePath: path, byteCount: $0) }
-                }
-                return StoredEpisode(
-                    id: episodeID,
-                    title: record.title,
-                    author: record.author,
-                    description: record.episodeDescription,
-                    enclosureURL: URL(string: record.enclosureURL)!,
-                    publicationDate: record.publicationDate,
-                    duration: record.observedDuration ?? record.duration,
-                    artworkURL: record.artworkURL.flatMap(URL.init(string:)),
-                    progress: record.progress,
-                    listening: listeningState(record),
-                    controlRevision: record.controlRevision,
-                    lastListenedAt: record.lastListenedAt,
-                    download: download,
-                    chaptersData: record.chaptersData,
-                    transcriptsData: record.transcriptsData,
-                    language: record.language
-                )
-            }
+        sortedEpisodeRecords(records).map(storedEpisode)
     }
+
+    private static func storedEpisode(_ record: StoredEpisodeRecord) -> StoredEpisode {
+        let download = record.downloadRelativePath.flatMap { path in
+            record.downloadByteCount.map { DownloadMetadata(relativePath: path, byteCount: $0) }
+        }
+        return StoredEpisode(
+            id: EpisodeID(feedID: FeedID(rawValue: record.feedID), guid: record.guid),
+            title: record.title,
+            author: record.author,
+            description: record.episodeDescription,
+            enclosureURL: URL(string: record.enclosureURL)!,
+            publicationDate: record.publicationDate,
+            duration: record.observedDuration ?? record.duration,
+            artworkURL: record.artworkURL.flatMap(URL.init(string:)),
+            progress: record.progress,
+            listening: listeningState(record),
+            controlRevision: record.controlRevision,
+            lastListenedAt: record.lastListenedAt,
+            download: download,
+            chaptersData: record.chaptersData,
+            transcriptsData: record.transcriptsData,
+            language: record.language
+        )
+    }
+    private static let fallbackPassNamespace = UUID(uuidString: "8d1c6f3e-5b2a-4c7e-9f10-3a6b2d4e5f71")!
+
+    private static func fallbackPassID(_ stableID: String) -> UUID {
+        PodcastGUID.uuidV5(namespace: fallbackPassNamespace, name: stableID)
+    }
+
     private static func listeningState(_ record: StoredEpisodeRecord) -> ListeningState {
         ListeningState(
-            passID: UUID(uuidString: record.listenPassID ?? "") ?? UUID(),
+            // Without a stored pass, the fallback is derived from the episode, so rebuilding the snapshot doesn't
+            // make an unchanged episode look changed.
+            passID: UUID(uuidString: record.listenPassID ?? "") ?? fallbackPassID(record.stableID),
             passStartedAt: record.listenPassStartedAt,
             position: record.progress,
             furthestPosition: record.furthestProgress,
@@ -1430,7 +1635,7 @@ actor LibraryDatabase {
     /// UI-test fixtures only: finishes every episode of a feed in one save, the way a big sync leaves them.
     func fixtureFinishAllEpisodes(of feedID: FeedID, at date: Date) throws {
         let key = feedID.rawValue
-        let records = try context.fetch(FetchDescriptor<StoredEpisodeRecord>(predicate: #Predicate { $0.feedID == key }))
+        let records = try fetch(FetchDescriptor<StoredEpisodeRecord>(predicate: #Predicate { $0.feedID == key }), in: context)
         for record in records {
             let duration = record.duration ?? 0
             Self.updateListening(record, state: ListeningState(
@@ -1455,7 +1660,7 @@ actor LibraryDatabase {
     }
     func setCredentialKey(_ pointer: String, expectedGeneration: UUID) throws {
         try requireGeneration(expectedGeneration)
-        let account = try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first!
+        let account = try fetch(FetchDescriptor<StoredSyncAccountRecord>(), in: context).first!
         account.credentialKey = pointer
         try saveAndPublish(publishSnapshot: false)
     }
@@ -1464,28 +1669,28 @@ actor LibraryDatabase {
         serverKindRaw: String, actionCursorSupported: Bool?, expectedGeneration: UUID
     ) throws {
         try requireGeneration(expectedGeneration)
-        let account = try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first!
+        let account = try fetch(FetchDescriptor<StoredSyncAccountRecord>(), in: context).first!
         account.serverKindRaw = serverKindRaw
         account.actionCursorSupported = actionCursorSupported
         try saveAndPublish(publishSnapshot: false)
     }
     func advanceExchangeDomain(expectedGeneration: UUID) throws {
         try requireGeneration(expectedGeneration)
-        let account = try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first!
+        let account = try fetch(FetchDescriptor<StoredSyncAccountRecord>(), in: context).first!
         account.nextExchangeDomainRaw = account.nextExchangeDomainRaw == "subscriptions"
             ? "playback" : "subscriptions"
         try saveAndPublish(publishSnapshot: false)
     }
     func finishFullRepair(at date: Date, expectedGeneration: UUID) throws {
         try requireGeneration(expectedGeneration)
-        let account = try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first!
+        let account = try fetch(FetchDescriptor<StoredSyncAccountRecord>(), in: context).first!
         account.needsFullRepair = false
         account.lastFullActionPull = date
         try saveAndPublish(publishSnapshot: false)
     }
     private func setServerSubscription(_ feedID: String, membership: Bool, generation: UUID) throws {
         let identifier = generation.uuidString + "|" + feedID
-        let rows = try context.fetch(FetchDescriptor<SchemaV6.StoredSyncSubscriptionRecord>())
+        let rows = try fetch(FetchDescriptor<SchemaV6.StoredSyncSubscriptionRecord>(), in: context)
         let row = rows.first { $0.feedID == feedID && $0.generation == generation.uuidString }
             ?? SchemaV6.StoredSyncSubscriptionRecord()
         if row.generation.isEmpty {
@@ -1497,9 +1702,9 @@ actor LibraryDatabase {
         row.serverSubscribed = membership
     }
     func syncDomainStatuses() throws -> [SyncDomainStatus] {
-        let generation = try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first?.generation
-        let domains = try context.fetch(FetchDescriptor<SchemaV6.StoredSyncDomainRecord>())
-        let markers = try context.fetch(FetchDescriptor<StoredSyncMarkerRecord>())
+        let generation = try fetch(FetchDescriptor<StoredSyncAccountRecord>(), in: context).first?.generation
+        let domains = try fetch(FetchDescriptor<SchemaV6.StoredSyncDomainRecord>(), in: context)
+        let markers = try fetch(FetchDescriptor<StoredSyncMarkerRecord>(), in: context)
         return [GPodderSyncDomain.subscriptions, .playback].map { domain in
             let row = domains.first { $0.generation == generation && $0.domainRaw == domain.rawValue }
             let rows = markers.filter { $0.generation == generation && $0.domainRaw == domain.rawValue }
@@ -1517,7 +1722,7 @@ actor LibraryDatabase {
     ) throws {
         try requireGeneration(expectedGeneration)
         let identifier = expectedGeneration.uuidString + "|" + domain.rawValue
-        let rows = try context.fetch(FetchDescriptor<SchemaV6.StoredSyncDomainRecord>())
+        let rows = try fetch(FetchDescriptor<SchemaV6.StoredSyncDomainRecord>(), in: context)
         let row = rows.first { $0.generation == expectedGeneration.uuidString
             && $0.domainRaw == domain.rawValue } ?? SchemaV6.StoredSyncDomainRecord()
         if row.generation.isEmpty {
@@ -1535,7 +1740,7 @@ actor LibraryDatabase {
         row.errorCode = errorCode
         row.errorMessage = errorMessage
         row.retryAt = retryAt
-        let account = try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first!
+        let account = try fetch(FetchDescriptor<StoredSyncAccountRecord>(), in: context).first!
         let dates = [GPodderSyncDomain.subscriptions, .playback].compactMap { current in
             if current == domain { return row.lastSuccessfulAt }
             return rows.first { $0.domainRaw == current.rawValue
@@ -1546,7 +1751,7 @@ actor LibraryDatabase {
     }
     func syncBatches(expectedGeneration: UUID) throws -> [SyncCapturedBatch] {
         try requireGeneration(expectedGeneration)
-        return try context.fetch(FetchDescriptor<SchemaV6.StoredSyncBatchRecord>())
+        return try fetch(FetchDescriptor<SchemaV6.StoredSyncBatchRecord>(), in: context)
             .filter { $0.generation == expectedGeneration.uuidString }
             .sorted { $0.capturedAt < $1.capturedAt }
             .compactMap(Self.batchSnapshot)
@@ -1567,12 +1772,12 @@ actor LibraryDatabase {
         domain: GPodderSyncDomain, limit: Int, expectedGeneration: UUID
     ) throws -> SyncCapturedBatch? {
         try requireGeneration(expectedGeneration)
-        let rows = try context.fetch(FetchDescriptor<StoredSyncMarkerRecord>())
+        let rows = try fetch(FetchDescriptor<StoredSyncMarkerRecord>(), in: context)
             .filter { $0.generation == expectedGeneration.uuidString && $0.domainRaw == domain.rawValue }
             .sorted { ($0.entityID, $0.modifiedAt, $0.markerIdentifier)
                 < ($1.entityID, $1.modifiedAt, $1.markerIdentifier) }
         let claimed = Set(rows.filter { $0.batchID != nil }.map(\.entityID))
-        let deferred = Set<String>(try context.fetch(FetchDescriptor<SchemaV6.StoredRemoteActionRecord>())
+        let deferred = Set<String>(try fetch(FetchDescriptor<SchemaV6.StoredRemoteActionRecord>(), in: context)
             .filter { $0.generation == expectedGeneration.uuidString
                 && $0.waitingReason == "activePlaybackBoundary" }
             .compactMap { action in
@@ -1602,7 +1807,7 @@ actor LibraryDatabase {
             body = try JSONSerialization.data(withJSONObject: ["add": additions, "remove": removals],
                                               options: [.sortedKeys])
         case .playback:
-            let kind = try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first?.serverKindRaw
+            let kind = try fetch(FetchDescriptor<StoredSyncAccountRecord>(), in: context).first?.serverKindRaw
             let actions = events.compactMap { $0.action }.map { action in
                 if kind == GPodderServerKind.nextcloud.rawValue && action.action == "new" {
                     return GPodderEpisodeAction(
@@ -1641,7 +1846,7 @@ actor LibraryDatabase {
     func releaseSyncBatch(batchID: UUID, expectedGeneration: UUID) throws {
         try requireGeneration(expectedGeneration)
         guard let batch = try syncBatchRecord(batchID) else { return }
-        for row in try context.fetch(FetchDescriptor<StoredSyncMarkerRecord>())
+        for row in try fetch(FetchDescriptor<StoredSyncMarkerRecord>(), in: context)
         where row.batchID == batchID.uuidString && row.generation == expectedGeneration.uuidString {
             row.batchID = nil
         }
@@ -1650,14 +1855,14 @@ actor LibraryDatabase {
     }
 
     private func syncBatchRecord(_ id: UUID) throws -> SchemaV6.StoredSyncBatchRecord? {
-        try context.fetch(FetchDescriptor<SchemaV6.StoredSyncBatchRecord>())
+        try fetch(FetchDescriptor<SchemaV6.StoredSyncBatchRecord>(), in: context)
             .first { $0[keyPath: \.key] == id.uuidString }
     }
 
     func reconcileSyncBatch(batchID: UUID, expectedGeneration: UUID) throws -> SyncCapturedBatch? {
         try requireGeneration(expectedGeneration)
         guard let batch = try syncBatchRecord(batchID) else { return nil }
-        let claimed = try context.fetch(FetchDescriptor<StoredSyncMarkerRecord>())
+        let claimed = try fetch(FetchDescriptor<StoredSyncMarkerRecord>(), in: context)
             .filter { $0.batchID == batchID.uuidString }
         let rows = try JSONDecoder().decode([CapturedEventID].self, from: batch.eventIDsAndRevisions)
         guard claimed.count == rows.count && claimed.allSatisfy({ row in
@@ -1668,8 +1873,8 @@ actor LibraryDatabase {
             try saveAndPublish(publishSnapshot: false)
             return nil
         }
-        let episodes = try context.fetch(FetchDescriptor<StoredEpisodeRecord>())
-        let deferredEntities = Set<String>(try context.fetch(FetchDescriptor<SchemaV6.StoredRemoteActionRecord>())
+        let episodes = try fetch(FetchDescriptor<StoredEpisodeRecord>(), in: context)
+        let deferredEntities = Set<String>(try fetch(FetchDescriptor<SchemaV6.StoredRemoteActionRecord>(), in: context)
             .filter { $0.generation == expectedGeneration.uuidString
                 && $0.waitingReason == "activePlaybackBoundary" }
             .compactMap { action in
@@ -1682,7 +1887,7 @@ actor LibraryDatabase {
                 return Self.episodeIDString(EpisodeID(feedID: FeedID(rawValue: podcast.feedID), guid: guid))
             })
         if claimed.contains(where: { deferredEntities.contains($0.entityID) }) { return nil }
-        let heads = try context.fetch(FetchDescriptor<SchemaV6.StoredRemoteActionHeadRecord>())
+        let heads = try fetch(FetchDescriptor<SchemaV6.StoredRemoteActionHeadRecord>(), in: context)
         var mustRecapture = false
         var retired = Set<String>()
         for row in claimed {
@@ -1715,7 +1920,7 @@ actor LibraryDatabase {
     ) throws {
         try requireGeneration(expectedGeneration)
         guard let batch = try syncBatchRecord(batchID) else { throw LibraryStoreError.saveFailed }
-        let claimed = try context.fetch(FetchDescriptor<StoredSyncMarkerRecord>())
+        let claimed = try fetch(FetchDescriptor<StoredSyncMarkerRecord>(), in: context)
             .filter { $0.batchID == batchID.uuidString && $0.generation == expectedGeneration.uuidString }
         let captured = try JSONDecoder().decode([CapturedEventID].self, from: batch.eventIDsAndRevisions)
         guard captured.count == claimed.count && claimed.allSatisfy({ row in
@@ -1735,10 +1940,9 @@ actor LibraryDatabase {
                 }
                 let kind = event.subscribedURL == nil ? "episode" : "feed"
                 let feedID = kind == "episode"
-                    ? try context.fetch(FetchDescriptor<StoredEpisodeRecord>())
-                        .first { $0.stableID == row.entityID }?.feedID : nil
+                    ? try episodeRecord(stableID: row.entityID)?.feedID : nil
                 let identifier = [kind, feedID ?? "", normalized.absoluteString].joined(separator: "|")
-                let aliases = try context.fetch(FetchDescriptor<SchemaV6.StoredURLAliasRecord>())
+                let aliases = try fetch(FetchDescriptor<SchemaV6.StoredURLAliasRecord>(), in: context)
                 if aliases.contains(where: { $0.stableID == identifier && $0.targetID != row.entityID }) {
                     row.batchID = nil
                     row.blockedReason = "identityConflict"
@@ -1754,13 +1958,12 @@ actor LibraryDatabase {
                     context.insert(alias)
                 }
                 if kind == "feed" {
-                    if let podcast = try context.fetch(FetchDescriptor<StoredPodcastRecord>())
+                    if let podcast = try fetch(FetchDescriptor<StoredPodcastRecord>(), in: context)
                         .first(where: { $0.feedID == row.entityID }) {
                         podcast.effectiveURL = normalized.absoluteString
                         changedURL = true
                     }
-                } else if let episode = try context.fetch(FetchDescriptor<StoredEpisodeRecord>())
-                    .first(where: { $0.stableID == row.entityID }) {
+                } else if let episode = try episodeRecord(stableID: row.entityID) {
                     episode.enclosureURL = normalized.absoluteString
                     changedURL = true
                 }
@@ -1784,7 +1987,7 @@ actor LibraryDatabase {
         releasingPlaybackBoundaryFor boundaryEpisodeID: EpisodeID? = nil
     ) throws -> Bool {
         let lookup = try remoteEpisodeActionLookup()
-        let inbox = try context.fetch(FetchDescriptor<SchemaV6.StoredRemoteActionRecord>())
+        let inbox = try fetch(FetchDescriptor<SchemaV6.StoredRemoteActionRecord>(), in: context)
         var seen = Set(inbox.map { $0[keyPath: \.key] })
         var changed = false
         for action in actions where action.action == "new" || action.action == "play" {
@@ -1803,7 +2006,7 @@ actor LibraryDatabase {
             row.waitingReason = "unknownEpisode"
             context.insert(row)
         }
-        let rows = try context.fetch(FetchDescriptor<SchemaV6.StoredRemoteActionRecord>())
+        let rows = try fetch(FetchDescriptor<SchemaV6.StoredRemoteActionRecord>(), in: context)
             .filter { $0.generation == generation.uuidString }
             .map { row -> (row: SchemaV6.StoredRemoteActionRecord, action: GPodderEpisodeAction,
                            event: ListeningEvent) in
@@ -1814,7 +2017,7 @@ actor LibraryDatabase {
                 return (row, action, event)
             }
             .sorted { ListeningRules.remoteEventPrecedes($0.event, $1.event) }
-        var headRows = try context.fetch(FetchDescriptor<SchemaV6.StoredRemoteActionHeadRecord>())
+        var headRows = try fetch(FetchDescriptor<SchemaV6.StoredRemoteActionHeadRecord>(), in: context)
         var deferredEpisodes = Set<EpisodeID>()
         for (row, action, event) in rows {
             guard let url = URL(string: row.podcastURL),
@@ -1886,7 +2089,7 @@ actor LibraryDatabase {
     func feedRefreshCandidates(
         now: Date, feedIDs: Set<FeedID>? = nil, force: Bool = false
     ) throws -> [FeedRefreshCandidate] {
-        try context.fetch(FetchDescriptor<StoredPodcastRecord>())
+        try fetch(FetchDescriptor<StoredPodcastRecord>(), in: context)
             .filter { record in
                 record.isSubscribed
                     && (feedIDs == nil || feedIDs!.contains(FeedID(rawValue: record.feedID)))
@@ -1907,14 +2110,14 @@ actor LibraryDatabase {
     }
 
     func nextFeedRefreshDate(now: Date) throws -> Date? {
-        try context.fetch(FetchDescriptor<StoredPodcastRecord>())
+        try fetch(FetchDescriptor<StoredPodcastRecord>(), in: context)
             .filter(\.isSubscribed)
             .map { max($0.nextFeedAttemptAt ?? now, $0.retryAfter ?? .distantPast) }
             .min()
     }
 
     func beginFeedAttempt(feedID: FeedID, at date: Date, force: Bool) throws -> Bool {
-        guard let record = try context.fetch(FetchDescriptor<StoredPodcastRecord>())
+        guard let record = try fetch(FetchDescriptor<StoredPodcastRecord>(), in: context)
             .first(where: { $0.feedID == feedID.rawValue }),
               record.isSubscribed,
               record.retryAfter == nil || record.retryAfter! <= date,
@@ -1929,7 +2132,7 @@ actor LibraryDatabase {
     /// only updates the library's notification state for the change: a fresh baseline and an early check when
     /// turned on, pending alerts suppressed when turned off.
     func notificationsChanged(_ enabled: Bool, for feedID: FeedID) throws {
-        guard let podcast = try context.fetch(FetchDescriptor<StoredPodcastRecord>())
+        guard let podcast = try fetch(FetchDescriptor<StoredPodcastRecord>(), in: context)
             .first(where: { $0.feedID == feedID.rawValue }) else { return }
         if enabled { podcast.notificationBaselineReady = false; podcast.nextFeedAttemptAt = nil }
         else { try suppressNotifications(feedID: podcast.feedID) }
@@ -1938,13 +2141,13 @@ actor LibraryDatabase {
 
     /// Podcasts whose notifications were on when the choice was stored in the library, before it became a setting.
     func legacyNotificationFeeds() throws -> [FeedID] {
-        try context.fetch(FetchDescriptor<StoredPodcastRecord>())
+        try fetch(FetchDescriptor<StoredPodcastRecord>(), in: context)
             .filter { $0.isSubscribed && $0.notificationsEnabled }
             .map { FeedID(rawValue: $0.feedID) }
     }
 
     private func suppressNotifications(feedID: String) throws {
-        for row in try context.fetch(FetchDescriptor<SchemaV6.StoredEpisodeNotificationRecord>())
+        for row in try fetch(FetchDescriptor<SchemaV6.StoredEpisodeNotificationRecord>(), in: context)
         where row.feedID == feedID && row.deliveryStateRaw == "pending" {
             row.deliveryStateRaw = "suppressed"
         }
@@ -1955,7 +2158,7 @@ actor LibraryDatabase {
         at date: Date, alertsAuthorized: Bool, notificationsEnabled: Bool
     ) throws -> FeedRefreshCommitResult {
         var result = FeedRefreshCommitResult()
-        guard let record = try context.fetch(FetchDescriptor<StoredPodcastRecord>())
+        guard let record = try fetch(FetchDescriptor<StoredPodcastRecord>(), in: context)
             .first(where: { $0.feedID == feedID.rawValue }), record.isSubscribed
         else { return result }
         switch outcome {
@@ -1978,24 +2181,26 @@ actor LibraryDatabase {
                 record.nextFeedAttemptAt = date.addingTimeInterval(60)
             }
         case .modified(let podcast, let metadata):
-            let oldRows = try context.fetch(FetchDescriptor<StoredEpisodeRecord>())
-                .filter { $0.feedID == record.feedID }
+            let refreshedFeedID = record.feedID
+            let oldRows = try fetch(FetchDescriptor<StoredEpisodeRecord>(
+                predicate: #Predicate { $0.feedID == refreshedFeedID }
+            ), in: context)
             let previousIDs = Set(oldRows.map(\.stableID))
             let newestPublished = oldRows.compactMap(\.publicationDate).max()
             let baselineReady = record.notificationBaselineReady
-            record.title = podcast.title
-            record.author = podcast.author
-            record.podcastDescription = podcast.description
-            record.artworkURL = podcast.artworkURL?.absoluteString
-            record.websiteURL = podcast.websiteURL?.absoluteString
-            record.categoriesData = try JSONEncoder().encode(podcast.categories)
-            record.copyright = podcast.copyright
-            record.podcastGUID = podcast.guid
+            Self.assign(\.title, podcast.title, to: record)
+            Self.assign(\.author, podcast.author, to: record)
+            Self.assign(\.podcastDescription, podcast.description, to: record)
+            Self.assign(\.artworkURL, podcast.artworkURL?.absoluteString, to: record)
+            Self.assign(\.websiteURL, podcast.websiteURL?.absoluteString, to: record)
+            Self.assign(\.categoriesData, try JSONEncoder().encode(podcast.categories), to: record)
+            Self.assign(\.copyright, podcast.copyright, to: record)
+            Self.assign(\.podcastGUID, podcast.guid, to: record)
             if let url = FeedURLNormalizer.normalize(podcast.effectiveURL) {
                 let aliasID = ["feed", "", url.absoluteString].joined(separator: "|")
-                let aliased = try context.fetch(FetchDescriptor<SchemaV6.StoredURLAliasRecord>(
+                let aliased = try fetch(FetchDescriptor<SchemaV6.StoredURLAliasRecord>(
                     predicate: #Predicate { $0.stableID == aliasID }
-                )).first?.targetID == record.feedID
+                ), in: context).first?.targetID == record.feedID
                 if !aliased || record.effectiveURL == url.absoluteString {
                     record.effectiveURL = url.absoluteString
                 }
@@ -2003,7 +2208,7 @@ actor LibraryDatabase {
             }
             updateFeedMetadata(record, metadata: metadata)
             let rows = try upsert(podcast.episodes, feedID: record.feedID, language: podcast.language)
-            if let account = try context.fetch(FetchDescriptor<StoredSyncAccountRecord>()).first,
+            if let account = try fetch(FetchDescriptor<StoredSyncAccountRecord>(), in: context).first,
                let generation = UUID(uuidString: account.generation) {
                 _ = try applyRemoteActions([], generation: generation, serverTime: nil, activeEpisodeID: nil)
             }
@@ -2034,19 +2239,30 @@ actor LibraryDatabase {
         return result
     }
     func notificationIdentifiers(for feedID: FeedID) throws -> [String] {
-        try context.fetch(FetchDescriptor<SchemaV6.StoredEpisodeNotificationRecord>())
+        try fetch(FetchDescriptor<SchemaV6.StoredEpisodeNotificationRecord>(), in: context)
             .filter { $0.feedID == feedID.rawValue }
             .map { "episode." + SHA256.hash(data: Data($0[keyPath: \.key].utf8))
                 .map { String(format: "%02x", $0) }.joined() }
     }
 
     func pendingNotificationCandidates(enabledFeeds: Set<FeedID>) throws -> [EpisodeNotificationCandidate] {
-        let rows = try context.fetch(FetchDescriptor<SchemaV6.StoredEpisodeNotificationRecord>())
-        let episodes = try context.fetch(FetchDescriptor<StoredEpisodeRecord>())
-        let podcasts = try context.fetch(FetchDescriptor<StoredPodcastRecord>())
-        return rows.filter { $0.deliveryStateRaw == "pending" }.compactMap { row in
-            guard let episode = episodes.first(where: { $0.stableID == row[keyPath: \.key] }),
-                  let podcast = podcasts.first(where: { $0.feedID == row.feedID }),
+        let rows = try fetch(FetchDescriptor<SchemaV6.StoredEpisodeNotificationRecord>(
+            predicate: #Predicate { $0.deliveryStateRaw == "pending" }
+        ), in: context)
+        guard !rows.isEmpty else { return [] }
+        let keys = rows.map { $0[keyPath: \.key] }
+        let episodes = Dictionary(
+            try fetch(FetchDescriptor<StoredEpisodeRecord>(predicate: #Predicate { keys.contains($0.stableID) }), in: context)
+                .map { ($0.stableID, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let podcasts = Dictionary(
+            try fetch(FetchDescriptor<StoredPodcastRecord>(), in: context).map { ($0.feedID, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        return rows.compactMap { row in
+            guard let episode = episodes[row[keyPath: \.key]],
+                  let podcast = podcasts[row.feedID],
                   podcast.isSubscribed && enabledFeeds.contains(FeedID(rawValue: row.feedID)),
                   episode.playedState != true && episode.furthestProgress == 0 else { return nil }
             return EpisodeNotificationCandidate(
@@ -2065,7 +2281,7 @@ actor LibraryDatabase {
     func markNotificationSubmitted(id: EpisodeID, enabledFeeds: Set<FeedID>) throws -> Bool {
         guard try notificationEligibility(id: id, enabledFeeds: enabledFeeds) else { return false }
         let identifier = Self.episodeIDString(id)
-        guard let row = try context.fetch(FetchDescriptor<SchemaV6.StoredEpisodeNotificationRecord>())
+        guard let row = try fetch(FetchDescriptor<SchemaV6.StoredEpisodeNotificationRecord>(), in: context)
             .first(where: { $0[keyPath: \.key] == identifier && $0.deliveryStateRaw == "pending" })
         else { return false }
         row.deliveryStateRaw = "submitted"
