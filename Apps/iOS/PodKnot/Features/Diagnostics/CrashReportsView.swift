@@ -21,7 +21,7 @@ struct CrashReportsView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
                             Text(report.date.formatted(date: .abbreviated, time: .shortened))
-                            Text(report.source == .metricKit ? "metrickit" : "exception")
+                            Text(report.source.rawValue.lowercased())
                                 .padding(.horizontal, 4)
                                 .background(.quaternary, in: .rect(cornerRadius: 3))
                         }

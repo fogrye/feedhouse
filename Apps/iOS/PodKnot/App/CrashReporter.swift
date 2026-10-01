@@ -2,10 +2,12 @@ import CryptoKit
 import Foundation
 import MetricKit
 
-/// Collects crash reports without a third-party SDK.
+/// Collects crash and hang reports, and daily performance metrics, without a third-party SDK.
 ///
 /// - MetricKit delivers `MXCrashDiagnostic`s (exception type, signal, crashed thread's call stack) on the
 ///   launch after a crash. Frames are unsymbolicated `binary + offset`; resolve them with the build's dSYM.
+/// - `MXHangDiagnostic`s (the main thread blocked for a while, with its stack) are kept the same way.
+/// - Daily `MXMetricPayload`s are summarized into the diagnostics log (`PerformanceReport`).
 /// - Uncaught Objective-C exceptions are also written synchronously as they happen, with their symbols.
 ///
 /// Reports live in `Application Support/CrashReports/`, independent of the prototype `DiagnosticsLog`.
@@ -35,10 +37,20 @@ final class CrashReporter: NSObject, MXMetricManagerSubscriber, Sendable {
         receive(payloads)
     }
 
+    nonisolated func didReceive(_ payloads: [MXMetricPayload]) {
+        let summaries = payloads.compactMap { PerformanceReport.summary(json: $0.jsonRepresentation()) }
+        guard !summaries.isEmpty else { return }
+        Task { @MainActor in
+            for summary in summaries { Diagnostics.log(.performance, summary) }
+        }
+    }
+
     private nonisolated func receive(_ payloads: [MXDiagnosticPayload]) {
         let reports = payloads.flatMap { payload in
             (payload.crashDiagnostics ?? []).compactMap { diagnostic in
                 CrashReport.metricKit(json: diagnostic.jsonRepresentation(), date: payload.timeStampEnd)
+            } + (payload.hangDiagnostics ?? []).compactMap { diagnostic in
+                CrashReport.metricKitHang(json: diagnostic.jsonRepresentation(), date: payload.timeStampEnd)
             }
         }
         guard !reports.isEmpty else { return }
@@ -54,7 +66,7 @@ final class CrashReporter: NSObject, MXMetricManagerSubscriber, Sendable {
 }
 
 struct CrashReport: Codable, Identifiable, Sendable, Equatable {
-    enum Source: String, Codable, Sendable { case metricKit, exception }
+    enum Source: String, Codable, Sendable { case metricKit, exception, hang }
 
     let id: String
     let source: Source
@@ -106,6 +118,23 @@ struct CrashReport: Codable, Identifiable, Sendable, Equatable {
             id: "metrickit-\(stamp(date))-\(digest(raw))",
             source: .metricKit, date: date, title: title,
             subtitle: reason ?? frames.first ?? "No details", detail: lines.joined(separator: "\n")
+        )
+    }
+
+    /// Builds a report from `MXHangDiagnostic.jsonRepresentation()`: how long the main thread was blocked and
+    /// where. It has the crash report's layout, so it reuses that parser.
+    static func metricKitHang(json: Data, date: Date) -> CrashReport? {
+        guard let report = metricKit(json: json, date: date),
+              let root = try? JSONSerialization.jsonObject(with: json) as? [String: Any] else { return nil }
+        let meta = root["diagnosticMetaData"] as? [String: Any] ?? [:]
+        let duration = meta["hangDuration"] as? String ?? "unknown duration"
+        let frames = crashedThreadFrames(root["callStackTree"] as? [String: Any])
+        return CrashReport(
+            id: "hang-\(report.id)", source: .hang, date: date, title: "Hang \(duration)",
+            subtitle: frames.first ?? "No details",
+            detail: report.detail
+                .replacingOccurrences(of: "Crashed: unknown", with: "Main thread blocked for \(duration)")
+                .replacingOccurrences(of: "Crashed thread (unsymbolicated):", with: "Blocked thread (unsymbolicated):")
         )
     }
 

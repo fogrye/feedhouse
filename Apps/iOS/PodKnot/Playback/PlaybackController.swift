@@ -1,4 +1,5 @@
 import Foundation
+import os
 import PodKnotCore
 import UIKit
 
@@ -20,7 +21,16 @@ final class PlaybackController {
     private var queue = QueueState<EpisodeID>()
     private var itemGeneration: UInt64 = 0
     private var seekState = PlaybackSeekState()
-    private var state: TransportState = .idle
+    private var state: TransportState = .idle {
+        didSet {
+            // Tap-to-play ends when audio plays, or fails.
+            guard let playInterval, state == .playing || state == .failed else { return }
+            PerformanceSignposts.signposter.endInterval("Play", playInterval)
+            self.playInterval = nil
+        }
+    }
+    /// The Instruments interval from asking to play an episode until it plays.
+    private var playInterval: OSSignpostIntervalState?
     private var duration: TimeInterval?
     private var observedDuration: TimeInterval?
     private var position: TimeInterval = 0
@@ -147,6 +157,8 @@ final class PlaybackController {
             return
         }
         clearEndOfEpisodeSleepIfNeeded(for: episodeID)
+        if let playInterval { PerformanceSignposts.signposter.endInterval("Play", playInterval) }
+        playInterval = PerformanceSignposts.signposter.beginInterval("Play")
         let replay = source.isPlayed || (didReachEnd && current?.episodeID == episodeID)
         let startingPosition = startingAt.map { ProgressRules.clampedPosition($0, duration: source.duration) }
             ?? (replay ? 0 : source.restoredPosition)

@@ -10,7 +10,7 @@ enum Diagnostics {
     static let isEnabled = true
 
     enum Category: String, Codable, Sendable, CaseIterable {
-        case lifecycle, schedule, feeds, sync, notifications, background, crash, transcripts
+        case lifecycle, schedule, feeds, sync, notifications, background, crash, transcripts, performance
     }
 
     @MainActor

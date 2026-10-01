@@ -116,6 +116,7 @@ final class LibraryStore {
 
     // ponytail: one FIFO serializes whole transactions; chunking needs an explicit atomicity policy.
     private func submit<Value: Sendable>(
+        _ name: StaticString = #function,
         validating validate: (@MainActor () throws -> Void)? = nil,
         _ operation: @escaping @Sendable (isolated LibraryDatabase) throws -> Value
     ) -> Task<Value, Error> {
@@ -123,6 +124,11 @@ final class LibraryStore {
         let task = Task<Value, Error> {
             if let previous { await previous.value }
             try validate?()
+            // One interval per store method in Instruments' Points of Interest, from the database work to the
+            // published change.
+            let signposter = PerformanceSignposts.signposter
+            let interval = signposter.beginInterval(name)
+            defer { signposter.endInterval(name, interval) }
             let result = try await database.perform(operation)
             if let changes = result.changes { apply(changes) }
             if let libraryList = result.libraryList { self.libraryList = libraryList }
