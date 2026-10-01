@@ -49,3 +49,23 @@ enum AppTheme: String, CaseIterable, Identifiable {
         }
     }
 }
+
+/// Reads the theme in its own small view. `@AppStorage` re-renders its view on writes to any setting, so a
+/// screen that holds it directly would rebuild everything under it whenever, say, alerts are switched.
+struct AppThemeReader<Content: View>: View {
+    @AppStorage(AppTheme.storageKey) private var themeRawValue = AppTheme.petrol.rawValue
+    @ViewBuilder let content: (AppTheme) -> Content
+
+    var body: some View {
+        content(AppTheme(rawValue: themeRawValue) ?? .petrol)
+    }
+}
+
+/// Tints content with the theme without the caller observing the setting (see `AppThemeReader`).
+struct AppThemeTint: ViewModifier {
+    @AppStorage(AppTheme.storageKey) private var themeRawValue = AppTheme.petrol.rawValue
+
+    func body(content: Content) -> some View {
+        content.tint((AppTheme(rawValue: themeRawValue) ?? .petrol).primary)
+    }
+}

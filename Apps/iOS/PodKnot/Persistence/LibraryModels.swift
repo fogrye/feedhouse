@@ -14,14 +14,11 @@ struct StoredPodcast: Equatable, Sendable {
     let copyright: String?
     /// Identity across devices (`PodcastGUID`); `feedID` is only meaningful in this library.
     let podcastGUID: String
-    let lastFeedCheckedAt: Date?
-    let nextFeedAttemptAt: Date?
     init(
         feedID: FeedID, requestedURL: URL, effectiveURL: URL, title: String,
         author: String?, description: String?, artworkURL: URL?, websiteURL: URL?,
         categories: [PodcastCategory], copyright: String?,
-        podcastGUID: String? = nil, lastFeedCheckedAt: Date? = nil,
-        nextFeedAttemptAt: Date? = nil
+        podcastGUID: String? = nil
     ) {
         self.feedID = feedID
         self.requestedURL = requestedURL
@@ -34,9 +31,14 @@ struct StoredPodcast: Equatable, Sendable {
         self.categories = categories
         self.copyright = copyright
         self.podcastGUID = podcastGUID ?? PodcastGUID.derived(from: effectiveURL)
-        self.lastFeedCheckedAt = lastFeedCheckedAt
-        self.nextFeedAttemptAt = nextFeedAttemptAt
     }
+}
+
+/// When a followed feed was last checked and may next be fetched. Kept apart from `StoredPodcast` so feed
+/// scheduling, which changes on every refresh, doesn't republish the podcasts screens show.
+struct FeedSchedule: Equatable, Sendable {
+    let lastCheckedAt: Date?
+    let nextAttemptAt: Date?
 }
 
 struct StoredEpisode: Equatable, Sendable {
@@ -165,13 +167,11 @@ struct DownloadMetadata: Equatable, Sendable {
     let byteCount: Int64
 }
 
-struct LibrarySnapshot: Equatable, Sendable {
-    let podcasts: [StoredPodcast]
-    let episodes: [StoredEpisode]
+/// The playback session as stored in the library: what is current, where, and what comes next.
+struct PlaybackSessionState: Equatable, Sendable {
     let current: EpisodeID?
     let position: TimeInterval
     let queue: [EpisodeID]
-    let downloads: [EpisodeID: DownloadMetadata]
     let rate: Double
     let sleepDeadline: Date?
     let sleepEndEpisode: EpisodeID?
@@ -179,28 +179,65 @@ struct LibrarySnapshot: Equatable, Sendable {
     let didReachEnd: Bool
     let pausedAt: Date?
 
-    static let empty = LibrarySnapshot(
-        podcasts: [],
-        episodes: [],
-        current: nil,
-        position: 0,
-        queue: [],
-        downloads: [:],
-        rate: 1,
-        sleepDeadline: nil,
-        sleepEndEpisode: nil,
-        sessionRevision: 0,
-        didReachEnd: false,
-        pausedAt: nil
+    static let empty = PlaybackSessionState(
+        current: nil, position: 0, queue: [], rate: 1, sleepDeadline: nil, sleepEndEpisode: nil,
+        sessionRevision: 0, didReachEnd: false, pausedAt: nil
     )
-}
 
-extension LibrarySnapshot {
     var scheduledEpisodeIDs: Set<EpisodeID> {
         var ids = Set(queue)
         if let current { ids.insert(current) }
         return ids
     }
+}
+
+/// The whole library at one moment. `LibraryStore` publishes it in slices (`LibrarySnapshotChanges`), so a
+/// screen only redraws for the slice it reads.
+struct LibrarySnapshot: Equatable, Sendable {
+    let podcasts: [StoredPodcast]
+    let feedSchedules: [FeedID: FeedSchedule]
+    let episodes: [StoredEpisode]
+    let downloads: [EpisodeID: DownloadMetadata]
+    let session: PlaybackSessionState
+
+    static let empty = LibrarySnapshot(
+        podcasts: [], feedSchedules: [:], episodes: [], downloads: [:], session: .empty
+    )
+
+    var current: EpisodeID? { session.current }
+    var position: TimeInterval { session.position }
+    var queue: [EpisodeID] { session.queue }
+    var rate: Double { session.rate }
+    var sleepDeadline: Date? { session.sleepDeadline }
+    var sleepEndEpisode: EpisodeID? { session.sleepEndEpisode }
+    var sessionRevision: Int64 { session.sessionRevision }
+    var didReachEnd: Bool { session.didReachEnd }
+    var pausedAt: Date? { session.pausedAt }
+}
+
+/// The slices of a snapshot that differ from the last published one; nil means unchanged.
+struct LibrarySnapshotChanges: Sendable {
+    var podcasts: [StoredPodcast]?
+    var feedSchedules: [FeedID: FeedSchedule]?
+    var episodes: [StoredEpisode]?
+    var downloads: [EpisodeID: DownloadMetadata]?
+    var session: PlaybackSessionState?
+
+    var isEmpty: Bool {
+        podcasts == nil && feedSchedules == nil && episodes == nil && downloads == nil && session == nil
+    }
+
+    init(from old: LibrarySnapshot, to new: LibrarySnapshot) {
+        podcasts = new.podcasts == old.podcasts ? nil : new.podcasts
+        feedSchedules = new.feedSchedules == old.feedSchedules ? nil : new.feedSchedules
+        episodes = new.episodes == old.episodes ? nil : new.episodes
+        downloads = new.downloads == old.downloads ? nil : new.downloads
+        session = new.session == old.session ? nil : new.session
+    }
+}
+
+extension LibrarySnapshot {
+    var scheduledEpisodeIDs: Set<EpisodeID> { session.scheduledEpisodeIDs }
 
     func replacingEpisode(
         _ episode: StoredEpisode, downloads: [EpisodeID: DownloadMetadata]? = nil
@@ -209,11 +246,8 @@ extension LibrarySnapshot {
         guard let index = episodes.firstIndex(where: { $0.id == episode.id }) else { return nil }
         episodes[index] = episode
         return LibrarySnapshot(
-            podcasts: podcasts, episodes: episodes, current: current, position: position,
-            queue: queue, downloads: downloads ?? self.downloads, rate: rate,
-            sleepDeadline: sleepDeadline, sleepEndEpisode: sleepEndEpisode,
-            sessionRevision: sessionRevision, didReachEnd: didReachEnd,
-            pausedAt: pausedAt
+            podcasts: podcasts, feedSchedules: feedSchedules, episodes: episodes,
+            downloads: downloads ?? self.downloads, session: session
         )
     }
 
@@ -227,11 +261,12 @@ extension LibrarySnapshot {
         pausedAt: Date?
     ) -> LibrarySnapshot {
         LibrarySnapshot(
-            podcasts: podcasts, episodes: episodes, current: current, position: position,
-            queue: queue, downloads: downloads, rate: rate,
-            sleepDeadline: sleepDeadline, sleepEndEpisode: sleepEndEpisode,
-            sessionRevision: sessionRevision, didReachEnd: didReachEnd,
-            pausedAt: pausedAt
+            podcasts: podcasts, feedSchedules: feedSchedules, episodes: episodes, downloads: downloads,
+            session: PlaybackSessionState(
+                current: current, position: position, queue: queue, rate: rate,
+                sleepDeadline: sleepDeadline, sleepEndEpisode: sleepEndEpisode,
+                sessionRevision: sessionRevision, didReachEnd: didReachEnd, pausedAt: pausedAt
+            )
         )
     }
 
@@ -297,7 +332,8 @@ struct LibrarySyncRequest: Sendable {
 
 struct LibraryDatabaseResult<Value: Sendable>: Sendable {
     let value: Value
-    let snapshot: LibrarySnapshot?
+    /// The slices that changed since the last publish; nil when nothing the library shows changed.
+    let changes: LibrarySnapshotChanges?
     let libraryList: LibraryListProjection?
     let syncRequests: [LibrarySyncRequest]
     let listeningChanges: [EpisodeListeningChange]

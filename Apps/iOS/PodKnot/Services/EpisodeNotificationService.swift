@@ -74,7 +74,7 @@ final class EpisodeNotificationService {
     /// The followed podcasts, as this library's feed IDs, whose notifications are on.
     var enabledFeeds: Set<FeedID> {
         let enabled = NotificationPreferences.enabledPodcasts(in: defaults) ?? []
-        return Set(libraryStore.snapshot.podcasts.filter { enabled.contains($0.podcastGUID) }.map(\.feedID))
+        return Set(libraryStore.podcasts.filter { enabled.contains($0.podcastGUID) }.map(\.feedID))
     }
 
     func isEnabled(_ feedID: FeedID) -> Bool {

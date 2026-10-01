@@ -127,8 +127,8 @@ final class PlaybackControllerTests: XCTestCase {
         let identity = try XCTUnwrap(proxy.playback.identity)
         XCTAssertEqual(proxy.clock.position, 46)
         try await controller.flushPersistence()
-        XCTAssertEqual(fixture.store.snapshot.current, fixture.firstEpisode)
-        XCTAssertEqual(fixture.store.snapshot.position, 46)
+        XCTAssertEqual(fixture.store.session.current, fixture.firstEpisode)
+        XCTAssertEqual(fixture.store.session.position, 46)
         XCTAssertFalse(engine.commands.contains {
             if case .seek(identity, position: 12, seekGeneration: _) = $0 { return true }
             return false
@@ -188,7 +188,7 @@ final class PlaybackControllerTests: XCTestCase {
         controller.saveForBackground()
         try await controller.flushPersistence()
         XCTAssertGreaterThan(boundaryCount, 0)
-        XCTAssertEqual(fixture.store.snapshot.position, 40)
+        XCTAssertEqual(fixture.store.session.position, 40)
     }
 
     @MainActor
@@ -235,7 +235,7 @@ final class PlaybackControllerTests: XCTestCase {
         engine.emitTime(13, identity: identity)
         controller.pausePlayback()
         try await controller.flushPersistence()
-        XCTAssertEqual(fixture.store.snapshot.position, 13)
+        XCTAssertEqual(fixture.store.session.position, 13)
     }
 
     @MainActor
@@ -254,7 +254,7 @@ final class PlaybackControllerTests: XCTestCase {
         XCTAssertEqual(controller.projection.playback.state, .playing)
         try await controller.saveAndFlushForBackground()
 
-        XCTAssertEqual(fixture.store.snapshot.position, 40)
+        XCTAssertEqual(fixture.store.session.position, 40)
     }
 
     @MainActor
@@ -267,7 +267,7 @@ final class PlaybackControllerTests: XCTestCase {
         engine.emitTime(90)
         controller.pausePlayback()
         try await controller.flushPersistence()
-        XCTAssertEqual(fixture.store.snapshot.pausedAt, clock.now)
+        XCTAssertEqual(fixture.store.session.pausedAt, clock.now)
 
         clock.now.addTimeInterval(30 * 60 - 1)
         controller.resumePlayback()
@@ -287,7 +287,7 @@ final class PlaybackControllerTests: XCTestCase {
         XCTAssertEqual(controller.projection.clock.position, 75)
         try await controller.flushPersistence()
         XCTAssertEqual(fixture.store.episode(id: fixture.firstEpisode)?.progress, 75)
-        XCTAssertNil(fixture.store.snapshot.pausedAt)
+        XCTAssertNil(fixture.store.session.pausedAt)
     }
 
     @MainActor
@@ -323,7 +323,7 @@ final class PlaybackControllerTests: XCTestCase {
 
         clock.now.addTimeInterval(30 * 60)
         let reopened = try await LibraryStore.open(storeURL: storeURL)
-        XCTAssertEqual(reopened.snapshot.pausedAt, Date(timeIntervalSinceReferenceDate: 1_000))
+        XCTAssertEqual(reopened.session.pausedAt, Date(timeIntervalSinceReferenceDate: 1_000))
         let restoredEngine = ManualPlaybackEngine()
         let restored = PlaybackController(library: reopened, engine: restoredEngine, now: { clock.now })
         XCTAssertEqual(restored.projection.clock.position, 90)
@@ -375,7 +375,7 @@ final class PlaybackControllerTests: XCTestCase {
         XCTAssertEqual(engine.commands.filter { if case .seek = $0 { true } else { false } }.count, seekCount)
         XCTAssertEqual(engine.commands.last, .play(1))
         try await controller.flushPersistence()
-        XCTAssertEqual(fixture.store.snapshot.position, 55)
+        XCTAssertEqual(fixture.store.session.position, 55)
     }
 
     @MainActor
@@ -531,7 +531,7 @@ final class PlaybackControllerTests: XCTestCase {
         engine.emitPrepared(duration: 100, identity: identity)
         engine.emitEnded(position: 100, identity: identity)
         try await controller.flushPersistence()
-        XCTAssertTrue(fixture.store.snapshot.didReachEnd)
+        XCTAssertTrue(fixture.store.session.didReachEnd)
 
         proxy.resumePlayback()
 
@@ -561,7 +561,7 @@ final class PlaybackControllerTests: XCTestCase {
         XCTAssertEqual(proxy.playback.state, .paused)
         XCTAssertEqual(proxy.queue.map(\.episodeID), [fixture.secondEpisode])
         try await controller.flushPersistence()
-        XCTAssertFalse(fixture.store.snapshot.didReachEnd)
+        XCTAssertFalse(fixture.store.session.didReachEnd)
     }
 
     @MainActor
@@ -679,15 +679,15 @@ final class PlaybackControllerTests: XCTestCase {
         clock.now = clock.now.addingTimeInterval(60)
         engine.emitTime(60, identity: identity)
         try await controller.flushPersistence()
-        XCTAssertEqual(fixture.store.snapshot.position, 60)
+        XCTAssertEqual(fixture.store.session.position, 60)
         clock.now = clock.now.addingTimeInterval(1)
         engine.emitTime(61, identity: identity)
         try await controller.flushPersistence()
         XCTAssertEqual(proxy.clock.position, 61)
-        XCTAssertEqual(fixture.store.snapshot.position, 60)
+        XCTAssertEqual(fixture.store.session.position, 60)
         controller.saveForBackground()
         try await controller.flushPersistence()
-        XCTAssertEqual(fixture.store.snapshot.position, 61)
+        XCTAssertEqual(fixture.store.session.position, 61)
     }
 
     @MainActor
@@ -722,8 +722,8 @@ final class PlaybackControllerTests: XCTestCase {
         try await controller.flushPersistence()
         let reopened = try await LibraryStore.open(storeURL: storeURL)
         XCTAssertEqual(reopened.episode(id: fixture.firstEpisode)?.progress, 100)
-        XCTAssertEqual(reopened.snapshot.current, fixture.secondEpisode)
-        XCTAssertTrue(reopened.snapshot.queue.isEmpty)
+        XCTAssertEqual(reopened.session.current, fixture.secondEpisode)
+        XCTAssertTrue(reopened.session.queue.isEmpty)
     }
 
     @MainActor
@@ -756,16 +756,16 @@ final class PlaybackControllerTests: XCTestCase {
         } catch {
             XCTAssertEqual(error as? LibraryStoreError, .saveFailed)
         }
-        XCTAssertEqual(fixture.store.snapshot.position, 0)
+        XCTAssertEqual(fixture.store.session.position, 0)
 
         clock.now = clock.now.addingTimeInterval(1)
         engine.emitTime(61, identity: identity)
         try await controller.flushPersistence()
-        XCTAssertEqual(fixture.store.snapshot.position, 0, "A failed save must not trigger a retry on every tick")
+        XCTAssertEqual(fixture.store.session.position, 0, "A failed save must not trigger a retry on every tick")
         clock.now = clock.now.addingTimeInterval(59)
         engine.emitTime(62, identity: identity)
         try await controller.flushPersistence()
-        XCTAssertEqual(fixture.store.snapshot.position, 62)
+        XCTAssertEqual(fixture.store.session.position, 62)
 
         var boundaries = 0
         controller.bindPlaybackBoundary { boundaries += 1 }
@@ -826,7 +826,7 @@ final class PlaybackControllerTests: XCTestCase {
             if case .replace(_, position: 64, rate: _, shouldPlay: true) = $0 { return true }
             return false
         })
-        XCTAssertEqual(fixture.store.snapshot.position, 64)
+        XCTAssertEqual(fixture.store.session.position, 64)
         XCTAssertFalse(fixture.store.episode(id: fixture.firstEpisode)?.isPlayed == true)
     }
 
@@ -849,7 +849,7 @@ final class PlaybackControllerTests: XCTestCase {
             return false
         }.count, 2)
         XCTAssertFalse(fixture.store.episode(id: fixture.firstEpisode)?.isPlayed == true)
-        XCTAssertFalse(fixture.store.snapshot.didReachEnd)
+        XCTAssertFalse(fixture.store.session.didReachEnd)
     }
 
     @MainActor
@@ -983,7 +983,7 @@ final class PlaybackControllerTests: XCTestCase {
         controller.setSleepEndOfEpisode()
         engine.emitEnded(position: nil)
         try await controller.flushPersistence()
-        XCTAssertTrue(fixture.store.snapshot.didReachEnd)
+        XCTAssertTrue(fixture.store.session.didReachEnd)
 
         let reopened = try await LibraryStore.open(storeURL: storeURL)
         let restored = PlaybackController(library: reopened, engine: ManualPlaybackEngine())
@@ -1006,7 +1006,7 @@ final class PlaybackControllerTests: XCTestCase {
         let before = try XCTUnwrap(fixture.store.episode(id: fixture.firstEpisode))
         let oldToken = PlaybackSessionToken(
             episodeID: fixture.firstEpisode,
-            sessionRevision: fixture.store.snapshot.sessionRevision,
+            sessionRevision: fixture.store.session.sessionRevision,
             controlRevision: before.controlRevision,
             passID: before.listening.passID
         )
@@ -1103,10 +1103,10 @@ final class PlaybackControllerTests: XCTestCase {
             throw TestError.failedToFollow
         }
         let metadata = PlaybackSessionMetadata(
-            queue: store.snapshot.queue,
-            rate: store.snapshot.rate,
-            sleepDeadline: store.snapshot.sleepDeadline,
-            sleepEndEpisode: store.snapshot.sleepEndEpisode
+            queue: store.session.queue,
+            rate: store.session.rate,
+            sleepDeadline: store.session.sleepDeadline,
+            sleepEndEpisode: store.session.sleepEndEpisode
         )
         try await store.enqueuePlaybackCheckpoint(
             PlaybackCheckpoint(

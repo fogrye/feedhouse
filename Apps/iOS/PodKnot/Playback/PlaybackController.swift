@@ -77,7 +77,7 @@ final class PlaybackController {
             self?.receive(event)
         }
 
-        let saved = library.snapshot
+        let saved = library.session
         queue = QueueState(current: saved.current, upcoming: saved.queue)
         rate = Self.validRate(saved.rate) ?? 1
         didReachEnd = saved.didReachEnd
@@ -309,7 +309,7 @@ final class PlaybackController {
     func addToQueue(_ episodeIDs: [EpisodeID]) {
         guard !episodeIDs.isEmpty else { return }
         acceptAction()
-        let known = Set(library.snapshot.episodes.map(\.id))
+        let known = Set(library.episodes.map(\.id))
         if let unknown = episodeIDs.first(where: { !known.contains($0) }) {
             reject(.unknownEpisode(unknown))
             return
@@ -545,7 +545,7 @@ final class PlaybackController {
             }
         }
         let needsLocalCheckpoint = state == .paused
-            && library.snapshot.current == current.episodeID
+            && library.session.current == current.episodeID
             && library.episode(id: current.episodeID)?.progress != position
         pausedAt = nil
         shouldAutoplay = true
@@ -957,7 +957,7 @@ final class PlaybackController {
             return
         }
         if let previousSelection = selection {
-            let sessionRevision = library.snapshot.sessionRevision
+            let sessionRevision = library.session.sessionRevision
             selection = Task {
                 guard let selected = try await previousSelection.value else { return nil }
                 let token = PlaybackSessionToken(
@@ -1177,9 +1177,8 @@ final class PlaybackController {
         guard queue.upcoming.count > 32 else {
             return queue.upcoming.compactMap { queueRow(for: $0) }
         }
-        let snapshot = library.snapshot
-        let episodes = Dictionary(uniqueKeysWithValues: snapshot.episodes.map { ($0.id, $0) })
-        let podcasts = Dictionary(uniqueKeysWithValues: snapshot.podcasts.map { ($0.feedID, $0) })
+        let episodes = Dictionary(uniqueKeysWithValues: library.episodes.map { ($0.id, $0) })
+        let podcasts = Dictionary(uniqueKeysWithValues: library.podcasts.map { ($0.feedID, $0) })
         return queue.upcoming.compactMap { episodeID in
             guard let episode = episodes[episodeID] else { return nil }
             let podcast = podcasts[episodeID.feedID]
@@ -1193,9 +1192,8 @@ final class PlaybackController {
     }
 
     private func queueRow(for episodeID: EpisodeID) -> QueueRowProjection? {
-        let snapshot = library.snapshot
-        guard let episode = snapshot.episodes.first(where: { $0.id == episodeID }) else { return nil }
-        let podcast = snapshot.podcasts.first { $0.feedID == episodeID.feedID }
+        guard let episode = library.episode(id: episodeID) else { return nil }
+        let podcast = library.podcast(feedID: episodeID.feedID)
         return QueueRowProjection(
             episodeID: episodeID,
             title: episode.title,

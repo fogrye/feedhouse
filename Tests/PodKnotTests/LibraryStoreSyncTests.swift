@@ -45,13 +45,13 @@ final class LibraryStoreSyncTests: XCTestCase {
             activeEpisodeID: nil, at: Date()
         )
         XCTAssertEqual(account.subscriptionCursor, 41)
-        XCTAssertEqual(library.snapshot.podcasts.count, 2)
-        XCTAssertTrue(library.snapshot.podcasts.contains { $0.feedID == localID })
-        XCTAssertFalse(library.snapshot.podcasts.contains { $0.feedID == removedID })
+        XCTAssertEqual(library.podcasts.count, 2)
+        XCTAssertTrue(library.podcasts.contains { $0.feedID == localID })
+        XCTAssertFalse(library.podcasts.contains { $0.feedID == removedID })
         XCTAssertTrue(try XCTUnwrap(library.episode(id: localEpisode)).isPlayed)
         let reopened = try await LibraryStore.open(storeURL: storeURL)
-        XCTAssertEqual(reopened.snapshot.podcasts.count, 2)
-        XCTAssertFalse(reopened.snapshot.podcasts.contains { $0.feedID == removedID })
+        XCTAssertEqual(reopened.podcasts.count, 2)
+        XCTAssertFalse(reopened.podcasts.contains { $0.feedID == removedID })
         XCTAssertTrue(try XCTUnwrap(reopened.episode(id: localEpisode)).isPlayed)
     }
 
@@ -224,7 +224,7 @@ final class LibraryStoreSyncTests: XCTestCase {
                                                     responseServerTime: now),
             activeEpisodeID: nil, at: now
         )
-        let feedID = try XCTUnwrap(library.snapshot.podcasts.first?.feedID)
+        let feedID = try XCTUnwrap(library.podcasts.first?.feedID)
         try await library.commitFeedRefresh(
             feedID: feedID,
             outcome: .modified(Podcast(

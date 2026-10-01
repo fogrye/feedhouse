@@ -16,7 +16,7 @@ final class PodcastDetailViewModel {
     var showsAbout = false
 
     func episodes(for feedID: FeedID, in library: LibraryStore) -> [StoredEpisode] {
-        library.snapshot.episodes.filter { $0.id.feedID == feedID }
+        library.episodes.filter { $0.id.feedID == feedID }
     }
 
     func recentEpisodes(_ episodes: [StoredEpisode]) -> [StoredEpisode] {
@@ -32,7 +32,7 @@ final class PodcastDetailViewModel {
 
     func studioName(for podcast: StoredPodcast, directory: StudioDirectory, library: LibraryStore) -> String? {
         guard let author = podcast.author, !author.isEmpty else { return nil }
-        return directory.podcasts(for: author, library: library.snapshot.podcasts).count > 1 ? author : nil
+        return directory.podcasts(for: author, library: library.podcasts).count > 1 ? author : nil
     }
 
     func load(feedID: FeedID, notifications: EpisodeNotificationService, refresh: FeedRefreshService) async {

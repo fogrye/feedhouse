@@ -159,9 +159,9 @@ final class PlaybackSequenceTests: XCTestCase {
         _ previous: Fixture, current: EpisodeID?, queue: [EpisodeID], position: Double
     ) async throws -> Fixture {
         try await previous.controller.flushPersistence()
-        XCTAssertEqual(previous.store.snapshot.current, current)
-        XCTAssertEqual(previous.store.snapshot.queue, queue)
-        XCTAssertEqual(previous.store.snapshot.position, position)
+        XCTAssertEqual(previous.store.session.current, current)
+        XCTAssertEqual(previous.store.session.queue, queue)
+        XCTAssertEqual(previous.store.session.position, position)
         previous.engine.eventHandler = nil
         let store = try await LibraryStore.open(storeURL: storeURL)
         let engine = ManualPlaybackEngine(automaticallyPrepare: true)
@@ -173,9 +173,9 @@ final class PlaybackSequenceTests: XCTestCase {
         try prepare(restored)
         assertState(restored, current: current, queue: queue, position: position)
         XCTAssertEqual(restored.controller.projection.playback.state, .paused)
-        XCTAssertEqual(store.snapshot.current, current)
-        XCTAssertEqual(store.snapshot.queue, queue)
-        XCTAssertEqual(store.snapshot.position, position)
+        XCTAssertEqual(store.session.current, current)
+        XCTAssertEqual(store.session.queue, queue)
+        XCTAssertEqual(store.session.position, position)
         return restored
     }
 

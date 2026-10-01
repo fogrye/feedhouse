@@ -212,7 +212,7 @@ final class AppRuntime {
             return (try await LibraryStore.open(), false)
         }
         // Downloads aren't in a backup: keep this iPhone's own files where the restored library has the episode.
-        let known = Set(libraryStore.snapshot.episodes.map(\.id))
+        let known = Set(libraryStore.episodes.map(\.id))
         for (episodeID, download) in staging.replacedDownloads() where known.contains(episodeID) {
             try? await libraryStore.recordDownload(
                 episodeID: episodeID, relativePath: download.relativePath, byteCount: download.byteCount
@@ -228,7 +228,7 @@ final class AppRuntime {
     /// The default speed used to be the last speed saved with the playback session; it's a setting now.
     private static func migrateLegacyDefaultRate(from library: LibraryStore, defaults: UserDefaults = .standard) {
         guard library.storeURL != nil, defaults.object(forKey: PlaybackPreferences.defaultRateKey) == nil else { return }
-        let rate = library.snapshot.rate
+        let rate = library.session.rate
         defaults.set(rate.isFinite && rate > 0 ? rate : 1, forKey: PlaybackPreferences.defaultRateKey)
     }
 

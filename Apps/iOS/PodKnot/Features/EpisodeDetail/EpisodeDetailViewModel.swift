@@ -8,7 +8,7 @@ final class EpisodeDetailViewModel {
     var markingPlayedFailed = false
 
     func hasStudio(_ author: String, directory: StudioDirectory, library: LibraryStore) -> Bool {
-        directory.podcasts(for: author, library: library.snapshot.podcasts).count > 1
+        directory.podcasts(for: author, library: library.podcasts).count > 1
     }
 
     func isCurrent(_ episode: StoredEpisode, player: PlayerProxy) -> Bool {

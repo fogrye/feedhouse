@@ -13,13 +13,13 @@ final class HomeViewModel {
     var markingPlayedFailed = false
 
     private func followedEpisodes(in libraryStore: LibraryStore) -> [StoredEpisode] {
-        let followedFeedIDs = Set(libraryStore.snapshot.podcasts.map(\.feedID))
-        return libraryStore.snapshot.episodes.filter { followedFeedIDs.contains($0.id.feedID) }
+        let followedFeedIDs = Set(libraryStore.podcasts.map(\.feedID))
+        return libraryStore.episodes.filter { followedFeedIDs.contains($0.id.feedID) }
     }
 
     /// The episode in the player is left out: the mini player already offers it.
     func continueListening(in libraryStore: LibraryStore, current: EpisodeID?) -> [StoredEpisode] {
-        let current = current ?? libraryStore.snapshot.current
+        let current = current ?? libraryStore.session.current
         return followedEpisodes(in: libraryStore)
             .filter { $0.isListened && !$0.isPlayed && $0.id != current }
             .sorted {
@@ -32,12 +32,12 @@ final class HomeViewModel {
 
     func newReleases(in libraryStore: LibraryStore) -> [Release] {
         let podcastsByFeed = Dictionary(
-            uniqueKeysWithValues: libraryStore.snapshot.podcasts.map { ($0.feedID, $0) }
+            uniqueKeysWithValues: libraryStore.podcasts.map { ($0.feedID, $0) }
         )
         var indicesByFeed = [FeedID: Int]()
         var releases = [Release]()
         for episode in RecentEpisodeRules.newEpisodes(
-            followedEpisodes(in: libraryStore), excluding: libraryStore.snapshot.scheduledEpisodeIDs
+            followedEpisodes(in: libraryStore), excluding: libraryStore.session.scheduledEpisodeIDs
         ) {
             if let index = indicesByFeed[episode.id.feedID] {
                 releases[index].count += 1

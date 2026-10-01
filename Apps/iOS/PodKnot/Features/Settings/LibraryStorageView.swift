@@ -13,8 +13,8 @@ struct LibraryStorageView: View {
             }
 
             Section("Library") {
-                Text("\(library.snapshot.podcasts.count) subscriptions")
-                Text("\(library.snapshot.episodes.count) episodes saved")
+                Text("\(library.podcasts.count) subscriptions")
+                Text("\(library.episodes.count) episodes saved")
             }
 
             Section {

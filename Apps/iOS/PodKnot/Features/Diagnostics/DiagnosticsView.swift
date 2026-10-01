@@ -69,15 +69,16 @@ struct DiagnosticsView: View {
     private var feedSection: some View {
         Section("Feeds") {
             let notifyingPodcasts = NotificationPreferences.decode(notificationPodcastsData) ?? []
-            ForEach(library.snapshot.podcasts, id: \.feedID) { podcast in
+            ForEach(library.podcasts, id: \.feedID) { podcast in
                 let notifies = notifyingPodcasts.contains(podcast.podcastGUID)
+                let schedule = library.feedSchedules[podcast.feedID]
                 HStack(alignment: .firstTextBaseline) {
                     Image(systemName: notifies ? "bell.fill" : "bell.slash")
                         .foregroundStyle(notifies ? Color.accentColor : .secondary)
                         .frame(width: 18)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(podcast.title).lineLimit(1)
-                        Text("checked \(relative(podcast.lastFeedCheckedAt)) · \(nextAttempt(podcast.nextFeedAttemptAt))")
+                        Text("checked \(relative(schedule?.lastCheckedAt)) · \(nextAttempt(schedule?.nextAttemptAt))")
                             .foregroundStyle(.secondary)
                     }
                 }

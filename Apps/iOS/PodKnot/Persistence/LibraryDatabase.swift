@@ -19,7 +19,7 @@ actor LibraryDatabase {
     private var libraryList = LibraryListProjection(
         podcasts: [], latestEpisodeByFeed: [:], recentUnplayedCountByFeed: [:]
     )
-    private var publishedSnapshot: LibrarySnapshot?
+    private var publishedChanges: LibrarySnapshotChanges?
     private var publishedLibraryList: LibraryListProjection?
     private var syncRequests: [LibrarySyncRequest] = []
     private var listeningChanges: [EpisodeListeningChange] = []
@@ -39,7 +39,7 @@ actor LibraryDatabase {
         storeURL: URL? = nil,
         inMemory: Bool = false,
         saveHook: (@Sendable () throws -> Void)? = nil
-    ) throws -> LibraryDatabaseResult<Void> {
+    ) throws -> LibraryDatabaseResult<LibrarySnapshot> {
         precondition(openedContext == nil, "LibraryDatabase can only be opened once")
         let schema = Schema(versionedSchema: SchemaV9.self)
         let configuration: ModelConfiguration
@@ -190,8 +190,8 @@ actor LibraryDatabase {
         snapshot = initialSnapshot
         libraryList = initialList
         return LibraryDatabaseResult(
-            value: (),
-            snapshot: initialSnapshot,
+            value: initialSnapshot,
+            changes: nil,
             libraryList: initialList,
             syncRequests: [],
             listeningChanges: []
@@ -203,7 +203,7 @@ actor LibraryDatabase {
         _ operation: @Sendable (isolated LibraryDatabase) throws -> Value
     ) throws -> LibraryDatabaseResult<Value> {
         precondition(openedContext != nil, "Open the library before submitting work")
-        publishedSnapshot = nil
+        publishedChanges = nil
         publishedLibraryList = nil
         syncRequests.removeAll(keepingCapacity: true)
         listeningChanges.removeAll(keepingCapacity: true)
@@ -223,9 +223,12 @@ actor LibraryDatabase {
                 } catch {
                     throw LibraryStoreError.saveFailed
                 }
+                // Only slices that actually differ are published, and the comparison happens here, off the
+                // main actor, so writes that leave what the library shows unchanged notify no one.
                 if let preparedSnapshot {
+                    let changes = LibrarySnapshotChanges(from: snapshot, to: preparedSnapshot)
                     snapshot = preparedSnapshot
-                    publishedSnapshot = preparedSnapshot
+                    if !changes.isEmpty { publishedChanges = changes }
                 }
                 if let preparedList, preparedList != libraryList {
                     libraryList = preparedList
@@ -234,12 +237,12 @@ actor LibraryDatabase {
             }
             let result = LibraryDatabaseResult(
                 value: value,
-                snapshot: publishedSnapshot,
+                changes: publishedChanges,
                 libraryList: publishedLibraryList,
                 syncRequests: syncRequests,
                 listeningChanges: listeningChanges
             )
-            publishedSnapshot = nil
+            publishedChanges = nil
             pendingSave = false
             pendingSnapshot = false
             pendingLibraryList = false
@@ -250,7 +253,7 @@ actor LibraryDatabase {
             return result
         } catch {
             context.rollback()
-            publishedSnapshot = nil
+            publishedChanges = nil
             pendingSave = false
             pendingSnapshot = false
             pendingLibraryList = false
@@ -1333,9 +1336,7 @@ actor LibraryDatabase {
             } ?? [],
             copyright: record.copyright,
             podcastGUID: record.podcastGUID
-                ?? URL(string: record.effectiveURL).map(PodcastGUID.derived(from:)) ?? record.feedID,
-            lastFeedCheckedAt: record.lastFeedCheckedAt,
-            nextFeedAttemptAt: record.nextFeedAttemptAt
+                ?? URL(string: record.effectiveURL).map(PodcastGUID.derived(from:)) ?? record.feedID
         )
     }
 
@@ -1358,19 +1359,27 @@ actor LibraryDatabase {
             .compactMap { episodeIDs[$0.1] }
         let downloads = LibrarySnapshot.downloadMetadata(from: episodes)
 
+        let feedSchedules = Dictionary(podcastRecords.map {
+            (FeedID(rawValue: $0.feedID),
+             FeedSchedule(lastCheckedAt: $0.lastFeedCheckedAt, nextAttemptAt: $0.nextFeedAttemptAt))
+        }, uniquingKeysWith: { first, _ in first })
+
         return LibrarySnapshot(
             podcasts: podcasts,
+            feedSchedules: feedSchedules,
             episodes: episodes,
-            current: playback?.currentEpisodeKey.flatMap { episodeIDs[$0] },
-            position: playback?.position ?? 0,
-            queue: queue,
             downloads: downloads,
-            rate: playback.map { $0.rate.isFinite && $0.rate > 0 ? $0.rate : 1 } ?? 1,
-            sleepDeadline: playback?.sleepDeadline,
-            sleepEndEpisode: playback?.sleepEndEpisodeKey.flatMap { episodeIDs[$0] },
-            sessionRevision: playback?.sessionRevision ?? 0,
-            didReachEnd: playback?.didReachEnd ?? false,
-            pausedAt: playback?.pausedAt
+            session: PlaybackSessionState(
+                current: playback?.currentEpisodeKey.flatMap { episodeIDs[$0] },
+                position: playback?.position ?? 0,
+                queue: queue,
+                rate: playback.map { $0.rate.isFinite && $0.rate > 0 ? $0.rate : 1 } ?? 1,
+                sleepDeadline: playback?.sleepDeadline,
+                sleepEndEpisode: playback?.sleepEndEpisodeKey.flatMap { episodeIDs[$0] },
+                sessionRevision: playback?.sessionRevision ?? 0,
+                didReachEnd: playback?.didReachEnd ?? false,
+                pausedAt: playback?.pausedAt
+            )
         )
     }
 

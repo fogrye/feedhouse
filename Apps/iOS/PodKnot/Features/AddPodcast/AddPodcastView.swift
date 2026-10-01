@@ -90,8 +90,8 @@ struct AddPodcastView: View {
         .submitLabel(.search)
         .onSubmit(of: .search) { viewModel.search(in: libraryStore) }
         .onChange(of: viewModel.query) { viewModel.queryChanged() }
-        .task(id: libraryStore.snapshot.podcasts) {
-            await discoverDirectory.load(library: libraryStore.snapshot.podcasts)
+        .task(id: libraryStore.podcasts) {
+            await discoverDirectory.load(library: libraryStore.podcasts)
         }
     }
 

@@ -11,10 +11,44 @@ final class LibraryStore {
     /// The on-disk SwiftData store, or nil for an in-memory library.
     @ObservationIgnored let storeURL: URL?
     @ObservationIgnored private var submissionTail: Task<Void, Never>?
-    private(set) var snapshot: LibrarySnapshot {
-        didSet { snapshotRevision &+= 1 }
+    // The library is published in slices so a screen redraws only for the slice it reads. The slices are
+    // ignored by the macro and notified by hand: the database already decided what changed, so the macro's
+    // own equality check on every assignment would only repeat that work on the main actor.
+    @ObservationIgnored private var podcastsStorage: [StoredPodcast]
+    @ObservationIgnored private var feedSchedulesStorage: [FeedID: FeedSchedule]
+    @ObservationIgnored private var episodesStorage: [StoredEpisode]
+    @ObservationIgnored private var downloadsStorage: [EpisodeID: DownloadMetadata]
+    @ObservationIgnored private var sessionStorage: PlaybackSessionState
+
+    var podcasts: [StoredPodcast] {
+        access(keyPath: \.podcasts)
+        return podcastsStorage
     }
-    /// Bumps with every published snapshot, so screens can cache what they derive from it.
+    /// Feed check times; only diagnostics shows them.
+    var feedSchedules: [FeedID: FeedSchedule] {
+        access(keyPath: \.feedSchedules)
+        return feedSchedulesStorage
+    }
+    var episodes: [StoredEpisode] {
+        access(keyPath: \.episodes)
+        return episodesStorage
+    }
+    var downloads: [EpisodeID: DownloadMetadata] {
+        access(keyPath: \.downloads)
+        return downloadsStorage
+    }
+    var session: PlaybackSessionState {
+        access(keyPath: \.session)
+        return sessionStorage
+    }
+    /// The whole library. Reading it observes every slice, so screens should read the slices they need.
+    var snapshot: LibrarySnapshot {
+        LibrarySnapshot(
+            podcasts: podcasts, feedSchedules: feedSchedules, episodes: episodes,
+            downloads: downloads, session: session
+        )
+    }
+    /// Bumps with every published change, so screens can cache what they derive from the library.
     @ObservationIgnored private(set) var snapshotRevision = 0
     private(set) var libraryList: LibraryListProjection
     @ObservationIgnored var onSyncNeeded: (@MainActor (GPodderSyncDomain, GPodderSyncUrgency) -> Void)?
@@ -29,7 +63,11 @@ final class LibraryStore {
     ) {
         self.database = database
         self.storeURL = storeURL
-        self.snapshot = snapshot
+        podcastsStorage = snapshot.podcasts
+        feedSchedulesStorage = snapshot.feedSchedules
+        episodesStorage = snapshot.episodes
+        downloadsStorage = snapshot.downloads
+        sessionStorage = snapshot.session
         self.libraryList = libraryList
     }
 
@@ -44,7 +82,7 @@ final class LibraryStore {
         return LibraryStore(
             database: database,
             storeURL: resolvedURL,
-            snapshot: initial.snapshot!,
+            snapshot: initial.value,
             libraryList: initial.libraryList!
         )
     }
@@ -59,11 +97,7 @@ final class LibraryStore {
             if let previous { await previous.value }
             try validate?()
             let result = try await database.perform(operation)
-            if let snapshot = result.snapshot {
-                let guidChanges = Self.podcastGUIDChanges(from: self.snapshot, to: snapshot)
-                self.snapshot = snapshot
-                if !guidChanges.isEmpty { onPodcastGUIDsChanged?(guidChanges) }
-            }
+            if let changes = result.changes { apply(changes) }
             if let libraryList = result.libraryList { self.libraryList = libraryList }
             for request in result.syncRequests { onSyncNeeded?(request.domain, request.urgency) }
             for change in result.listeningChanges {
@@ -76,10 +110,33 @@ final class LibraryStore {
         return task
     }
 
-    static func podcastGUIDChanges(from old: LibrarySnapshot, to new: LibrarySnapshot) -> [String: String] {
-        let previous = Dictionary(old.podcasts.map { ($0.feedID, $0.podcastGUID) }, uniquingKeysWith: { first, _ in first })
+    /// Applies every changed slice in one main-actor step, so no observer sees a half-applied library.
+    private func apply(_ changes: LibrarySnapshotChanges) {
+        var guidChanges: [String: String] = [:]
+        if let podcasts = changes.podcasts {
+            guidChanges = Self.podcastGUIDChanges(from: podcastsStorage, to: podcasts)
+            withMutation(keyPath: \.podcasts) { podcastsStorage = podcasts }
+        }
+        if let feedSchedules = changes.feedSchedules {
+            withMutation(keyPath: \.feedSchedules) { feedSchedulesStorage = feedSchedules }
+        }
+        if let episodes = changes.episodes {
+            withMutation(keyPath: \.episodes) { episodesStorage = episodes }
+        }
+        if let downloads = changes.downloads {
+            withMutation(keyPath: \.downloads) { downloadsStorage = downloads }
+        }
+        if let session = changes.session {
+            withMutation(keyPath: \.session) { sessionStorage = session }
+        }
+        snapshotRevision &+= 1
+        if !guidChanges.isEmpty { onPodcastGUIDsChanged?(guidChanges) }
+    }
+
+    static func podcastGUIDChanges(from old: [StoredPodcast], to new: [StoredPodcast]) -> [String: String] {
+        let previous = Dictionary(old.map { ($0.feedID, $0.podcastGUID) }, uniquingKeysWith: { first, _ in first })
         var changes: [String: String] = [:]
-        for podcast in new.podcasts {
+        for podcast in new {
             if let guid = previous[podcast.feedID], guid != podcast.podcastGUID { changes[guid] = podcast.podcastGUID }
         }
         return changes
@@ -91,21 +148,21 @@ final class LibraryStore {
     }
 
     func podcast(feedID: FeedID) -> StoredPodcast? {
-        snapshot.podcasts.first { $0.feedID == feedID }
+        podcasts.first { $0.feedID == feedID }
     }
 
     func podcast(url: URL) -> StoredPodcast? {
         guard let url = FeedURLNormalizer.normalize(url) else { return nil }
-        return snapshot.podcasts.first { $0.requestedURL == url || $0.effectiveURL == url }
+        return podcasts.first { $0.requestedURL == url || $0.effectiveURL == url }
     }
 
     func episode(id: EpisodeID) -> StoredEpisode? {
-        snapshot.episodes.first { $0.id == id }
+        episodes.first { $0.id == id }
     }
 
     func episode(podcastURL: URL, guid: String?, enclosureURL: URL?) -> StoredEpisode? {
         guard let feedID = podcast(url: podcastURL)?.feedID else { return nil }
-        let episodes = snapshot.episodes.filter { $0.id.feedID == feedID }
+        let episodes = self.episodes.filter { $0.id.feedID == feedID }
         if let guid, !guid.isEmpty,
            let episode = episodes.first(where: { $0.id.guid == guid }) {
             return episode

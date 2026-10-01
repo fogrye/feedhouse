@@ -1,5 +1,6 @@
 import Dispatch
 import Foundation
+import Observation
 import Synchronization
 import XCTest
 @testable import PodKnot
@@ -39,11 +40,11 @@ final class LibraryStoreIntegrationTests: XCTestCase {
         let account = try await store.syncAccount()
         XCTAssertNil(account)
         let reopened = try await LibraryStore.open(storeURL: storeURL)
-        XCTAssertEqual(reopened.snapshot.current, episodeID)
+        XCTAssertEqual(reopened.session.current, episodeID)
         XCTAssertEqual(reopened.episode(id: episodeID)?.progress, 42.125)
-        XCTAssertEqual(reopened.snapshot.queue, [nextID])
-        XCTAssertEqual(reopened.snapshot.rate, 1.5)
-        XCTAssertEqual(reopened.snapshot.downloads[episodeID]?.byteCount, 12)
+        XCTAssertEqual(reopened.session.queue, [nextID])
+        XCTAssertEqual(reopened.session.rate, 1.5)
+        XCTAssertEqual(reopened.downloads[episodeID]?.byteCount, 12)
         let health = try await reopened.syncDomainStatuses()
         XCTAssertEqual(health.map(\.pendingCount), [0, 0])
     }
@@ -122,7 +123,7 @@ final class LibraryStoreIntegrationTests: XCTestCase {
         let reopened = try await LibraryStore.open(storeURL: storeURL)
         XCTAssertEqual(reopened.episode(id: id)?.progress, 0)
         XCTAssertFalse(try XCTUnwrap(reopened.episode(id: id)).isPlayed)
-        XCTAssertEqual(reopened.snapshot.rate, 2)
+        XCTAssertEqual(reopened.session.rate, 2)
     }
 
     @MainActor
@@ -131,14 +132,14 @@ final class LibraryStoreIntegrationTests: XCTestCase {
             let path = directory.appendingPathComponent("v\(version).store")
             try seedLegacyStore(version: version, url: path)
             let library = try await LibraryStore.open(storeURL: path)
-            let episode = try XCTUnwrap(library.snapshot.episodes.first)
+            let episode = try XCTUnwrap(library.episodes.first)
             XCTAssertEqual(episode.progress, 19)
             XCTAssertEqual(episode.listening.position, 19)
             XCTAssertGreaterThan(episode.listening.furthestPosition, 0)
-            XCTAssertEqual(library.snapshot.current?.guid, "legacy")
+            XCTAssertEqual(library.session.current?.guid, "legacy")
             if version >= 3 {
-                XCTAssertEqual(library.snapshot.queue.first?.guid, "legacy")
-                XCTAssertEqual(library.snapshot.downloads.first?.value.byteCount, 5)
+                XCTAssertEqual(library.session.queue.first?.guid, "legacy")
+                XCTAssertEqual(library.downloads.first?.value.byteCount, 5)
             }
             if version >= 2 {
                 let configured = try await library.syncAccount()
@@ -175,8 +176,8 @@ final class LibraryStoreIntegrationTests: XCTestCase {
         XCTAssertEqual(migrated.snapshot.rate, 1.25)
         XCTAssertNil(migrated.snapshot.pausedAt)
         let reopened = try await LibraryStore.open(storeURL: storeURL)
-        XCTAssertEqual(reopened.snapshot.podcasts.map(\.title), ["Retained Podcast"])
-        XCTAssertEqual(reopened.snapshot.rate, 1.25)
+        XCTAssertEqual(reopened.podcasts.map(\.title), ["Retained Podcast"])
+        XCTAssertEqual(reopened.session.rate, 1.25)
     }
 
     @MainActor
@@ -187,17 +188,17 @@ final class LibraryStoreIntegrationTests: XCTestCase {
         )
         try FileManager.default.copyItem(at: fixture, to: storeURL)
         let library = try await LibraryStore.open(storeURL: storeURL)
-        let episode = try XCTUnwrap(library.snapshot.episodes.first)
+        let episode = try XCTUnwrap(library.episodes.first)
         XCTAssertEqual(episode.title, "Historical episode")
         XCTAssertEqual(episode.progress, 19)
-        XCTAssertEqual(library.snapshot.current, episode.id)
-        XCTAssertEqual(library.snapshot.queue, [episode.id])
-        XCTAssertEqual(library.snapshot.downloads[episode.id]?.byteCount, 5)
+        XCTAssertEqual(library.session.current, episode.id)
+        XCTAssertEqual(library.session.queue, [episode.id])
+        XCTAssertEqual(library.downloads[episode.id]?.byteCount, 5)
         let account = try await library.syncAccount()
         XCTAssertEqual(account?.actionCursor, 42)
         let reopened = try await LibraryStore.open(storeURL: storeURL)
         XCTAssertEqual(reopened.episode(id: episode.id)?.listening.passID, episode.listening.passID)
-        XCTAssertEqual(reopened.snapshot.queue, [episode.id])
+        XCTAssertEqual(reopened.session.queue, [episode.id])
     }
 
     @MainActor
@@ -241,8 +242,8 @@ final class LibraryStoreIntegrationTests: XCTestCase {
             XCTFail("The composed operation must fail")
         } catch IntegrationSaveFailure.requested { }
         let reopened = try await LibraryStore.open(storeURL: storeURL)
-        XCTAssertTrue(reopened.snapshot.podcasts.isEmpty)
-        XCTAssertTrue(reopened.snapshot.episodes.isEmpty)
+        XCTAssertTrue(reopened.podcasts.isEmpty)
+        XCTAssertTrue(reopened.episodes.isEmpty)
     }
 
     private func seedLegacyStore(version: Int, url: URL) throws {
@@ -323,6 +324,123 @@ final class LibraryStoreIntegrationTests: XCTestCase {
         try context.save()
     }
 
+    // MARK: Published slices
+
+    @MainActor
+    func testFeedCheckPublishesOnlyTheFeedSchedule() async throws {
+        let store = try await LibraryStore.open(inMemory: true)
+        let outcome = try await store.follow(podcast)
+        let feedID = try XCTUnwrap(followID(outcome))
+        let published = try await publishedSlices(of: store) {
+            _ = try await store.commitFeedRefresh(
+                feedID: feedID, outcome: .notModified(FeedResponseMetadata()), at: Date(), alertsAuthorized: false
+            )
+        }
+        XCTAssertEqual(published, ["feedSchedules"])
+        XCTAssertNotNil(store.feedSchedules[feedID]?.nextAttemptAt)
+    }
+
+    @MainActor
+    func testTurningAlertsOnPublishesOnlyTheFeedSchedule() async throws {
+        let store = try await LibraryStore.open(inMemory: true)
+        let outcome = try await store.follow(podcast)
+        let feedID = try XCTUnwrap(followID(outcome))
+        _ = try await store.commitFeedRefresh(
+            feedID: feedID, outcome: .notModified(FeedResponseMetadata()),
+            at: Date(), alertsAuthorized: false
+        )
+        XCTAssertNotNil(store.feedSchedules[feedID]?.nextAttemptAt)
+        let published = try await publishedSlices(of: store) {
+            try await store.notificationsChanged(true, for: feedID)
+        }
+        XCTAssertEqual(published, ["feedSchedules"])
+        XCTAssertNil(store.feedSchedules[feedID]?.nextAttemptAt)
+    }
+
+    @MainActor
+    func testWritingWhatIsAlreadyStoredPublishesNothing() async throws {
+        let store = try await LibraryStore.open(inMemory: true)
+        let outcome = try await store.follow(podcast)
+        let feedID = try XCTUnwrap(followID(outcome))
+        try await store.setQueue([EpisodeID(feedID: feedID, guid: "two")])
+        let published = try await publishedSlices(of: store) {
+            try await store.setQueue([EpisodeID(feedID: feedID, guid: "two")])
+        }
+        XCTAssertEqual(published, [])
+    }
+
+    @MainActor
+    func testQueueEditPublishesOnlyTheSession() async throws {
+        let store = try await LibraryStore.open(inMemory: true)
+        let outcome = try await store.follow(podcast)
+        let feedID = try XCTUnwrap(followID(outcome))
+        let published = try await publishedSlices(of: store) {
+            try await store.setQueue([EpisodeID(feedID: feedID, guid: "two")])
+        }
+        XCTAssertEqual(published, ["session"])
+        XCTAssertEqual(store.session.queue, [EpisodeID(feedID: feedID, guid: "two")])
+    }
+
+    @MainActor
+    func testMarkingPlayedPublishesTheEpisodes() async throws {
+        let store = try await LibraryStore.open(inMemory: true)
+        let outcome = try await store.follow(podcast)
+        let feedID = try XCTUnwrap(followID(outcome))
+        let episodeID = EpisodeID(feedID: feedID, guid: "one")
+        let published = try await publishedSlices(of: store) {
+            try await store.setPlayed(episodeID, isPlayed: true)
+        }
+        XCTAssertTrue(published.contains("episodes"))
+        XCTAssertFalse(published.contains("podcasts"))
+        XCTAssertFalse(published.contains("feedSchedules"))
+        XCTAssertEqual(store.episode(id: episodeID)?.isPlayed, true)
+    }
+
+    @MainActor
+    func testRecordingADownloadPublishesTheDownloads() async throws {
+        let store = try await LibraryStore.open(inMemory: true)
+        let outcome = try await store.follow(podcast)
+        let feedID = try XCTUnwrap(followID(outcome))
+        let episodeID = EpisodeID(feedID: feedID, guid: "one")
+        let published = try await publishedSlices(of: store) {
+            try await store.recordDownload(episodeID: episodeID, relativePath: "downloads/one.mp3", byteCount: 12)
+        }
+        XCTAssertTrue(published.contains("downloads"))
+        XCTAssertFalse(published.contains("podcasts"))
+        XCTAssertEqual(store.downloads[episodeID]?.byteCount, 12)
+    }
+
+    @MainActor
+    func testFollowingPublishesPodcastsEpisodesAndSchedule() async throws {
+        let store = try await LibraryStore.open(inMemory: true)
+        let published = try await publishedSlices(of: store) {
+            _ = try await store.follow(podcast)
+        }
+        XCTAssertTrue(published.isSuperset(of: ["podcasts", "episodes", "feedSchedules"]))
+        XCTAssertEqual(store.podcasts.count, 1)
+        XCTAssertEqual(store.episodes.count, 2)
+    }
+
+    /// Which slices notified their observers while `work` ran.
+    @MainActor
+    private func publishedSlices(
+        of store: LibraryStore, during work: () async throws -> Void
+    ) async throws -> Set<String> {
+        let changed = ChangedSlices()
+        let slices: [(String, () -> Void)] = [
+            ("podcasts", { _ = store.podcasts }),
+            ("feedSchedules", { _ = store.feedSchedules }),
+            ("episodes", { _ = store.episodes }),
+            ("downloads", { _ = store.downloads }),
+            ("session", { _ = store.session })
+        ]
+        for (name, read) in slices {
+            withObservationTracking(read) { changed.insert(name) }
+        }
+        try await work()
+        return changed.names
+    }
+
     private func followID(_ outcome: FollowOutcome) -> FeedID? {
         switch outcome {
         case .followed(let feedID), .alreadyFollowing(let feedID): feedID
@@ -369,4 +487,10 @@ final class BoundedSaveGate: Sendable {
     }
     func waitUntilEntered() -> Bool { entered.wait(timeout: .now() + .seconds(5)) == .success }
     func release() { unblocked.signal() }
+}
+
+private final class ChangedSlices: Sendable {
+    private let storage = Mutex<Set<String>>([])
+    var names: Set<String> { storage.withLock { $0 } }
+    func insert(_ name: String) { storage.withLock { _ = $0.insert(name) } }
 }

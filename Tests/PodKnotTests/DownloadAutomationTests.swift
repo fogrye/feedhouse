@@ -162,7 +162,7 @@ final class DownloadAutomationTests: XCTestCase {
         )
         let episode = try XCTUnwrap(store.episode(id: episodeID))
         try await service.applyFixture(.downloaded(Data("audio".utf8)), to: episode)
-        XCTAssertNotNil(store.snapshot.downloads[episodeID])
+        XCTAssertNotNil(store.downloads[episodeID])
 
         // A short toast: undo cancels the first removal's wait, the second runs out.
         let viewModel = DownloadsViewModel(sleep: { _ in try await Task.sleep(for: .milliseconds(200)) })
@@ -173,13 +173,13 @@ final class DownloadAutomationTests: XCTestCase {
         viewModel.undoRemoval()
         XCTAssertNil(viewModel.removalMessage)
         XCTAssertEqual(viewModel.items(in: service, libraryStore: store).map(\.episodeID), [episodeID])
-        XCTAssertNotNil(store.snapshot.downloads[episodeID])
+        XCTAssertNotNil(store.downloads[episodeID])
 
         viewModel.remove([episodeID], downloads: service)
-        for _ in 0..<150 where store.snapshot.downloads[episodeID] != nil {
+        for _ in 0..<150 where store.downloads[episodeID] != nil {
             try await Task.sleep(for: .milliseconds(20))
         }
-        XCTAssertNil(store.snapshot.downloads[episodeID])
+        XCTAssertNil(store.downloads[episodeID])
         XCTAssertNil(viewModel.removalMessage)
     }
 

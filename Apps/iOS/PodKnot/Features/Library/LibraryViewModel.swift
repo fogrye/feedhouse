@@ -21,7 +21,7 @@ final class LibraryViewModel {
         for podcast: StoredPodcast, directory: StudioDirectory, libraryStore: LibraryStore
     ) -> String? {
         guard let author = podcast.author, !author.isEmpty else { return nil }
-        return directory.podcasts(for: author, library: libraryStore.snapshot.podcasts).count > 1
+        return directory.podcasts(for: author, library: libraryStore.podcasts).count > 1
             ? author : nil
     }
 

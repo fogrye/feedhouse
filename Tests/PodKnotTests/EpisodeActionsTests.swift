@@ -13,7 +13,7 @@ final class EpisodeActionsTests: XCTestCase {
 
         XCTAssertTrue(try XCTUnwrap(fixture.store.episode(id: fixture.episodeID)).isPlayed)
         XCTAssertTrue(fixture.player.queue.isEmpty)
-        XCTAssertTrue(fixture.store.snapshot.queue.isEmpty)
+        XCTAssertTrue(fixture.store.session.queue.isEmpty)
         XCTAssertTrue(fixture.actions.pendingPlayedMutations.isEmpty)
 
         try await fixture.actions.setPlayed(fixture.episodeID, isPlayed: false)
@@ -35,14 +35,14 @@ final class EpisodeActionsTests: XCTestCase {
 
         XCTAssertFalse(try XCTUnwrap(fixture.store.episode(id: fixture.episodeID)).isPlayed)
         XCTAssertEqual(fixture.player.queue.map(\.episodeID), [fixture.episodeID])
-        XCTAssertEqual(fixture.store.snapshot.queue, [fixture.episodeID])
+        XCTAssertEqual(fixture.store.session.queue, [fixture.episodeID])
         XCTAssertTrue(fixture.actions.pendingPlayedMutations.isEmpty)
 
         fail.withLock { $0 = false }
         try await fixture.actions.setPlayed(fixture.episodeID, isPlayed: true)
         try await fixture.controller.flushPersistence()
         XCTAssertTrue(try XCTUnwrap(fixture.store.episode(id: fixture.episodeID)).isPlayed)
-        XCTAssertTrue(fixture.store.snapshot.queue.isEmpty)
+        XCTAssertTrue(fixture.store.session.queue.isEmpty)
     }
 
     @MainActor

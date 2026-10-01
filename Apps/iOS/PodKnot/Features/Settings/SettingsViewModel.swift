@@ -19,7 +19,7 @@ final class SettingsViewModel {
 
     func exportSubscriptions(from library: LibraryStore) {
         do {
-            let url = try SubscriptionOPML(podcasts: library.snapshot.podcasts).writeTemporaryFile()
+            let url = try SubscriptionOPML(podcasts: library.podcasts).writeTemporaryFile()
             exportFile = ExportedSubscriptions(url: url)
         } catch {
             exportError = error.localizedDescription

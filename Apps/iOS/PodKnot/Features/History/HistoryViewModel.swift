@@ -54,16 +54,17 @@ final class HistoryViewModel {
     /// SwiftUI evaluates the screen several times while it opens; the content is derived once per change of the
     /// library, the player's episode, the filter, the search or the day.
     func content(in libraryStore: LibraryStore, current: EpisodeID?, now: Date = .now) -> Content {
-        // Reading the snapshot keeps the view observing it, even when the cached content is reused.
-        let snapshot = libraryStore.snapshot
-        let current = current ?? snapshot.current
+        // Reading the slices keeps the view observing them, even when the cached content is reused.
+        let episodes = libraryStore.episodes
+        let podcasts = libraryStore.podcasts
+        let current = current ?? libraryStore.session.current
         let key = CacheKey(
             revision: libraryStore.snapshotRevision, current: current, filter: filter, query: searchText,
             day: Calendar.current.startOfDay(for: now)
         )
         if let cached, cached.key == key { return cached.content }
         let content = Self.content(
-            episodes: snapshot.episodes, podcasts: snapshot.podcasts, current: current,
+            episodes: episodes, podcasts: podcasts, current: current,
             filter: filter, query: searchText, now: now
         )
         cached = (key, content)

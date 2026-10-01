@@ -70,7 +70,7 @@ final class DownloadService {
     /// `allowsCellular: false` keeps the transfer waiting until Wi-Fi; automatic downloads use it for Wi-Fi only.
     func start(_ episode: StoredEpisode, allowsCellular: Bool = true) {
         guard tasks[episode.id] == nil, episodeOperations[episode.id] == nil else { return }
-        if let localURL = localURL(for: episode.id), let metadata = library.snapshot.downloads[episode.id] {
+        if let localURL = localURL(for: episode.id), let metadata = library.downloads[episode.id] {
             publish(
                 episode.id,
                 state: .downloaded(relativePath: metadata.relativePath),
@@ -137,7 +137,7 @@ final class DownloadService {
     }
 
     func downloadedAt(_ episodeID: EpisodeID) -> Date? {
-        library.snapshot.downloads[episodeID].flatMap { filesystem.creationDate(for: $0.relativePath) }
+        library.downloads[episodeID].flatMap { filesystem.creationDate(for: $0.relativePath) }
     }
 
     func remove(_ episodeID: EpisodeID) async {
@@ -147,7 +147,7 @@ final class DownloadService {
     }
 
     private func removeFileAndMetadata(_ episodeID: EpisodeID) async {
-        guard let metadata = library.snapshot.downloads[episodeID] else {
+        guard let metadata = library.downloads[episodeID] else {
             items.removeValue(forKey: episodeID)
             refreshStorageSummary()
             return
@@ -216,7 +216,7 @@ final class DownloadService {
     }
 
     func restore() {
-        let downloads = library.snapshot.downloads
+        let downloads = library.downloads
         let filesystem = filesystem
         let reconciliation = Task.detached(priority: .utility) {
             filesystem.reconcile(downloads: downloads)
@@ -236,7 +236,7 @@ final class DownloadService {
     }
 
     func localURL(for episodeID: EpisodeID) -> URL? {
-        guard let metadata = library.snapshot.downloads[episodeID],
+        guard let metadata = library.downloads[episodeID],
               let url = filesystem.fileURL(for: metadata.relativePath),
               filesystem.isRegularFile(at: url)
         else {
@@ -354,7 +354,7 @@ final class DownloadService {
             return
         }
 
-        let previousMetadata = library.snapshot.downloads[episodeID]
+        let previousMetadata = library.downloads[episodeID]
         let committed: (relativePath: String, url: URL, byteCount: Int64)
         let ext = fileExtension(for: episodeID)
         do {
@@ -489,11 +489,11 @@ final class DownloadService {
     }
 
     private func reconcileStoredDownloads() {
-        apply(filesystem.reconcile(downloads: library.snapshot.downloads))
+        apply(filesystem.reconcile(downloads: library.downloads))
     }
 
     private func apply(_ reconciliation: DownloadReconciliation) {
-        let validEpisodeIDs = Set(library.snapshot.downloads.keys)
+        let validEpisodeIDs = Set(library.downloads.keys)
         let restoredItems = reconciliation.items.filter { episodeID, _ in
             validEpisodeIDs.contains(episodeID)
         }
@@ -522,13 +522,13 @@ final class DownloadService {
 
     private func refreshStorageSummary() {
         storageSummary = StorageSummary(
-            downloadedBytes: filesystem.downloadedBytes(library.snapshot.downloads),
+            downloadedBytes: filesystem.downloadedBytes(library.downloads),
             freeBytes: freeBytesProvider()
         )
     }
 
     private func refreshUnreferencedFiles() {
-        unreferencedFiles = filesystem.unreferencedFiles(library.snapshot.downloads)
+        unreferencedFiles = filesystem.unreferencedFiles(library.downloads)
     }
 
     private func fileExtension(for episodeID: EpisodeID) -> String {

@@ -32,7 +32,7 @@ final class FeedRefreshServiceTests: XCTestCase {
         })
         let first = await service.refreshDueFeeds()
         XCTAssertEqual(first.succeeded, 1)
-        XCTAssertEqual(store.podcast(feedID: feedID)?.lastFeedCheckedAt, date)
+        XCTAssertEqual(store.feedSchedules[feedID]?.lastCheckedAt, date)
         let second = await service.refreshDueFeeds()
         XCTAssertEqual(second.attempted, 0)
         let requestCount = await recorder.count
@@ -79,7 +79,7 @@ final class FeedRefreshServiceTests: XCTestCase {
         let first = await service.refreshDueFeeds()
         XCTAssertEqual(first.failed, 1)
         XCTAssertNotNil(store.episode(id: EpisodeID(feedID: feedID, guid: "original")))
-        XCTAssertGreaterThanOrEqual(try XCTUnwrap(store.podcast(feedID: feedID)?.nextFeedAttemptAt), date.addingTimeInterval(240))
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(store.feedSchedules[feedID]?.nextAttemptAt), date.addingTimeInterval(240))
         let second = await service.refreshDueFeeds()
         XCTAssertEqual(second.attempted, 0)
     }
@@ -124,7 +124,7 @@ final class FeedRefreshServiceTests: XCTestCase {
         XCTAssertEqual(first.failed, 1)
         XCTAssertEqual(first.attempted, 1)
         XCTAssertFalse(first.cancelled)
-        XCTAssertGreaterThan(try XCTUnwrap(store.podcast(feedID: feedID)?.nextFeedAttemptAt), date)
+        XCTAssertGreaterThan(try XCTUnwrap(store.feedSchedules[feedID]?.nextAttemptAt), date)
         let second = await service.refreshDueFeeds()
         XCTAssertEqual(second.attempted, 0)
     }

@@ -731,7 +731,7 @@ struct PodcastActionMenu: View {
     }
 
     private func episodes() -> [StoredEpisode] {
-        libraryStore.snapshot.episodes.filter { $0.id.feedID == feedID }
+        libraryStore.episodes.filter { $0.id.feedID == feedID }
     }
 
     private func latestEpisode() -> EpisodeID? {
@@ -746,7 +746,7 @@ struct PodcastActionMenu: View {
             .prefix { !RecentEpisodeRules.isListened($0.element) }
         guard !recent.isEmpty else { return [] }
 
-        let current = player.playback.identity?.episodeID ?? libraryStore.snapshot.current
+        let current = player.playback.identity?.episodeID ?? libraryStore.session.current
         let queued = Set(player.queue.map(\.episodeID))
         return recent.sorted { lhs, rhs in
             (lhs.element.publicationDate ?? .distantPast, lhs.element.id.guid)

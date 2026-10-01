@@ -50,7 +50,7 @@ enum OvernightTranscription {
     /// Downloaded episodes without a saved transcript, newest first.
     static func candidates(in runtime: AppRuntime) -> [StoredEpisode] {
         let failed = failedKeys
-        return runtime.libraryStore.snapshot.downloads.keys
+        return runtime.libraryStore.downloads.keys
             .filter { !runtime.transcriptService.hasSavedTranscript($0) && !failed.contains(key($0)) }
             .compactMap { runtime.libraryStore.episode(id: $0) }
             .sorted { ($0.publicationDate ?? .distantPast) > ($1.publicationDate ?? .distantPast) }

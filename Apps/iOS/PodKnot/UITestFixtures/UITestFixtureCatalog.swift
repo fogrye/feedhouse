@@ -380,10 +380,10 @@ enum UITestFixtureCatalog {
         guard let selection = try await store.selectPlaybackEpisode(episodeID) else { return }
         guard position > 0 else { return }
         let metadata = PlaybackSessionMetadata(
-            queue: store.snapshot.queue,
-            rate: store.snapshot.rate,
-            sleepDeadline: store.snapshot.sleepDeadline,
-            sleepEndEpisode: store.snapshot.sleepEndEpisode
+            queue: store.session.queue,
+            rate: store.session.rate,
+            sleepDeadline: store.session.sleepDeadline,
+            sleepEndEpisode: store.session.sleepEndEpisode
         )
         try await store.enqueuePlaybackCheckpoint(
             PlaybackCheckpoint(
@@ -403,7 +403,7 @@ enum UITestFixtureCatalog {
         for scenario: Scenario,
         store: LibraryStore
     ) async throws {
-        guard let episode = store.snapshot.episodes.first(where: { $0.id.guid == "atlas-001" }) else {
+        guard let episode = store.episodes.first(where: { $0.id.guid == "atlas-001" }) else {
             return
         }
 

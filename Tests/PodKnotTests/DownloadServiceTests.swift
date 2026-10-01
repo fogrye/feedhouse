@@ -31,7 +31,7 @@ final class DownloadServiceTests: XCTestCase {
 
         await service.receiveFinished(episodeID: fixture.episode.id, task: task, stagedURL: staged, bytesExpected: 12)
 
-        let metadata = try XCTUnwrap(fixture.store.snapshot.downloads[fixture.episode.id])
+        let metadata = try XCTUnwrap(fixture.store.downloads[fixture.episode.id])
         let localURL = try XCTUnwrap(service.localURL(for: fixture.episode.id))
         XCTAssertTrue(metadata.relativePath.hasPrefix("files/"))
         XCTAssertEqual(try Data(contentsOf: localURL), audio)
@@ -186,13 +186,13 @@ final class DownloadServiceTests: XCTestCase {
 
         await service.remove(fixture.episode.id)
 
-        XCTAssertEqual(fixture.store.snapshot.downloads[fixture.episode.id], DownloadMetadata(relativePath: "files/remove.mp3", byteCount: 6))
+        XCTAssertEqual(fixture.store.downloads[fixture.episode.id], DownloadMetadata(relativePath: "files/remove.mp3", byteCount: 6))
         XCTAssertTrue(FileManager.default.fileExists(atPath: oldURL.path))
         XCTAssertEqual(try Data(contentsOf: oldURL), Data("remove".utf8))
 
         saveControl.setFailing(false)
         await service.remove(fixture.episode.id)
-        XCTAssertNil(fixture.store.snapshot.downloads[fixture.episode.id])
+        XCTAssertNil(fixture.store.downloads[fixture.episode.id])
         XCTAssertFalse(FileManager.default.fileExists(atPath: oldURL.path))
     }
 
@@ -308,7 +308,7 @@ final class DownloadServiceTests: XCTestCase {
         await service.receiveFinished(episodeID: fixture.episode.id, task: oldTask, stagedURL: staged, bytesExpected: 8)
 
         XCTAssertEqual(service.items[fixture.episode.id]?.state, .downloading(progress: 0))
-        XCTAssertNil(fixture.store.snapshot.downloads[fixture.episode.id])
+        XCTAssertNil(fixture.store.downloads[fixture.episode.id])
         XCTAssertFalse(FileManager.default.fileExists(atPath: staged.path))
     }
 
@@ -329,7 +329,7 @@ final class DownloadServiceTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertEqual(service.items[fixture.episode.id]?.state, .failed(.httpStatus(code: 503)))
-        XCTAssertNil(fixture.store.snapshot.downloads[fixture.episode.id])
+        XCTAssertNil(fixture.store.downloads[fixture.episode.id])
         XCTAssertNil(service.localURL(for: fixture.episode.id))
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(
             at: downloadsDirectory.appendingPathComponent("files"), includingPropertiesForKeys: nil

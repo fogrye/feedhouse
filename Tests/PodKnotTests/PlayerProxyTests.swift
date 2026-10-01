@@ -92,7 +92,7 @@ final class PlayerProxyTests: XCTestCase {
         XCTAssertEqual(proxy.queue.map(\.episodeID), [fixture.c, fixture.b])
 
         try await controller.flushPersistence()
-        XCTAssertEqual(fixture.store.snapshot.queue, [fixture.c, fixture.b])
+        XCTAssertEqual(fixture.store.session.queue, [fixture.c, fixture.b])
     }
 
     @MainActor
