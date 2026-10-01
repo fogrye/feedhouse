@@ -464,6 +464,22 @@ final class LibraryStoreIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testContinueListeningLeavesOutQueuedEpisodes() async throws {
+        let (store, feedID, _) = try await libraryBeyondThePoolLimits()
+        let home = HomeViewModel()
+        let changed = ChangedSlices()
+        withObservationTracking { _ = home.continueListening(in: store, current: nil) } onChange: {
+            changed.insert("continueListening")
+        }
+        // Already in the pool as in progress, so only the queue tells Home to redraw.
+        try await store.setQueue(store.session.queue + [EpisodeID(feedID: feedID, guid: "e22")])
+        XCTAssertEqual(changed.names, ["continueListening"])
+        XCTAssertEqual(home.continueListening(in: store, current: nil).map(\.id.guid), ["e23", "e21", "e20"])
+        XCTAssertEqual(home.continueListening(in: store, current: nil).map(\.id),
+                       referenceContinueListening(store))
+    }
+
+    @MainActor
     func testMarkingTheNewestListenedPlayedKeepsHomeInParity() async throws {
         let (store, feedID, _) = try await libraryBeyondThePoolLimits()
         try await store.setPlayed(EpisodeID(feedID: feedID, guid: "e12"), isPlayed: true)
@@ -580,9 +596,9 @@ final class LibraryStoreIntegrationTests: XCTestCase {
     @MainActor
     private func referenceContinueListening(_ store: LibraryStore) -> [EpisodeID] {
         let followed = Set(store.podcasts.map(\.feedID))
-        let current = store.session.current
+        let scheduled = store.session.scheduledEpisodeIDs
         return store.allEpisodes
-            .filter { followed.contains($0.id.feedID) && $0.isListened && !$0.isPlayed && $0.id != current }
+            .filter { followed.contains($0.id.feedID) && $0.isListened && !$0.isPlayed && !scheduled.contains($0.id) }
             .sorted {
                 ($0.lastListenedAt ?? .distantPast, $0.publicationDate ?? .distantPast, $0.id.guid)
                     > ($1.lastListenedAt ?? .distantPast, $1.publicationDate ?? .distantPast, $1.id.guid)

@@ -53,6 +53,11 @@ final class LibraryStore {
         access(keyPath: \.recentEpisodeIDs)
         return recentStorage.summaries
     }
+    /// The queue's episodes, observed with the pool so reading them doesn't observe playback progress.
+    var queuedEpisodeIDs: Set<EpisodeID> {
+        access(keyPath: \.recentEpisodeIDs)
+        return recentStorage.queuedEpisodeIDs
+    }
     var downloads: [EpisodeID: DownloadMetadata] {
         access(keyPath: \.downloads)
         return downloadsStorage

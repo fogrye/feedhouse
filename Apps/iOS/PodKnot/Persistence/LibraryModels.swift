@@ -298,8 +298,12 @@ struct RecentEpisodes: Equatable, Sendable {
     /// In library order, like `LibrarySnapshot.episodes`, so newest-first ties break the same way.
     let episodeIDs: [EpisodeID]
     let summaries: [FeedID: FeedEpisodeSummary]
+    /// Kept with the pool so screens that hide queued episodes don't observe the session, which playback
+    /// progress republishes.
+    let queuedEpisodeIDs: Set<EpisodeID>
 
     init(podcasts: [StoredPodcast], episodes: [StoredEpisode], session: PlaybackSessionState) {
+        queuedEpisodeIDs = Set(session.queue)
         let followed = Set(podcasts.map(\.feedID))
         let scheduled = session.scheduledEpisodeIDs
         var members = scheduled

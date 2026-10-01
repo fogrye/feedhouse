@@ -23,10 +23,11 @@ final class HomeViewModel {
             .compactMap { libraryStore.episode(id: $0) }
     }
 
-    /// The episode in the player is left out: the mini player already offers it.
+    /// The episode in the player and those in the queue are left out: the player already offers them.
     func continueListening(in libraryStore: LibraryStore, current: EpisodeID?) -> [StoredEpisode] {
         let current = current ?? libraryStore.session.current
-        return followedPoolEpisodes(in: libraryStore) { $0 != current }
+        let queued = libraryStore.queuedEpisodeIDs
+        return followedPoolEpisodes(in: libraryStore) { $0 != current && !queued.contains($0) }
             .filter { $0.isListened && !$0.isPlayed }
             .sorted {
                 ($0.lastListenedAt ?? .distantPast, $0.publicationDate ?? .distantPast, $0.id.guid)
