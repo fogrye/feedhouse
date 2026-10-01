@@ -103,6 +103,17 @@ final class HistoryViewModelTests: XCTestCase {
         )
     }
 
+    /// A gPodder sync can date hundreds of finished episodes to one day; grouping them must stay linear.
+    func testThousandsOfSyncedEpisodesOnOneDayGroupQuickly() {
+        let episodes = (0 ..< 3000).map { episode("synced-\($0)", furthest: 3600, updatedAt: now, played: true, completedAt: now) }
+
+        let start = Date()
+        let sections = sections(episodes)
+
+        XCTAssertLessThan(Date().timeIntervalSince(start), 0.3)
+        XCTAssertEqual(sections.map(\.entries.count), [3000])
+    }
+
     // MARK: Helpers
 
     private func title(daysAgo: Double) -> String {

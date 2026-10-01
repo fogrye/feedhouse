@@ -11,7 +11,11 @@ final class LibraryStore {
     /// The on-disk SwiftData store, or nil for an in-memory library.
     @ObservationIgnored let storeURL: URL?
     @ObservationIgnored private var submissionTail: Task<Void, Never>?
-    private(set) var snapshot: LibrarySnapshot
+    private(set) var snapshot: LibrarySnapshot {
+        didSet { snapshotRevision &+= 1 }
+    }
+    /// Bumps with every published snapshot, so screens can cache what they derive from it.
+    @ObservationIgnored private(set) var snapshotRevision = 0
     private(set) var libraryList: LibraryListProjection
     @ObservationIgnored var onSyncNeeded: (@MainActor (GPodderSyncDomain, GPodderSyncUrgency) -> Void)?
     @ObservationIgnored var onListeningStateChanged: (@MainActor (EpisodeListeningChange) -> Void)?
@@ -281,6 +285,12 @@ final class LibraryStore {
     func setDownload(episodeID: EpisodeID, metadata: DownloadMetadata?) async throws {
         try await submit { try $0.setDownload(episodeID: episodeID, metadata: metadata) }.value
     }
+
+    #if DEBUG
+    func fixtureFinishAllEpisodes(of feedID: FeedID, at date: Date) async throws {
+        try await submit { try $0.fixtureFinishAllEpisodes(of: feedID, at: date) }.value
+    }
+    #endif
 
     func setPlayed(_ episodeID: EpisodeID, isPlayed: Bool) async throws {
         try await submit { try $0.setPlayed(episodeID, isPlayed: isPlayed) }.value

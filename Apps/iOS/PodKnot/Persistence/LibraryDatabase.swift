@@ -1417,6 +1417,22 @@ actor LibraryDatabase {
         )
     }
 
+    #if DEBUG
+    /// UI-test fixtures only: finishes every episode of a feed in one save, the way a big sync leaves them.
+    func fixtureFinishAllEpisodes(of feedID: FeedID, at date: Date) throws {
+        let key = feedID.rawValue
+        let records = try context.fetch(FetchDescriptor<StoredEpisodeRecord>(predicate: #Predicate { $0.feedID == key }))
+        for record in records {
+            let duration = record.duration ?? 0
+            Self.updateListening(record, state: ListeningState(
+                passID: UUID(), position: duration, furthestPosition: duration, isPlayed: true,
+                completedAt: date, updatedAt: date
+            ))
+        }
+        try saveAndPublish(publishLibraryList: true)
+    }
+    #endif
+
     private static func updateListening(_ record: StoredEpisodeRecord, state: ListeningState) {
         record.listenPassID = state.passID.uuidString
         record.listenPassStartedAt = state.passStartedAt

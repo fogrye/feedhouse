@@ -34,24 +34,40 @@ final class HistoryViewModel {
     var filter = Filter.all
     var searchText = ""
     var showsSearch = false
+    var openedEpisode: EpisodeID?
 
-    func hasHistory(in libraryStore: LibraryStore, current: EpisodeID?) -> Bool {
-        !Self.entries(
-            episodes: libraryStore.snapshot.episodes,
-            podcasts: libraryStore.snapshot.podcasts,
-            current: current ?? libraryStore.snapshot.current
-        ).isEmpty
+    /// What the screen shows, from one pass over the library.
+    struct Content {
+        let hasHistory: Bool
+        let sections: [DaySection]
     }
 
-    func sections(in libraryStore: LibraryStore, current: EpisodeID?, now: Date = .now) -> [DaySection] {
-        Self.sections(
-            episodes: libraryStore.snapshot.episodes,
-            podcasts: libraryStore.snapshot.podcasts,
-            current: current ?? libraryStore.snapshot.current,
-            filter: filter,
-            query: searchText,
-            now: now
+    private struct CacheKey: Equatable {
+        let revision: Int
+        let current: EpisodeID?
+        let filter: Filter
+        let query: String
+        let day: Date
+    }
+    @ObservationIgnored private var cached: (key: CacheKey, content: Content)?
+
+    /// SwiftUI evaluates the screen several times while it opens; the content is derived once per change of the
+    /// library, the player's episode, the filter, the search or the day.
+    func content(in libraryStore: LibraryStore, current: EpisodeID?, now: Date = .now) -> Content {
+        // Reading the snapshot keeps the view observing it, even when the cached content is reused.
+        let snapshot = libraryStore.snapshot
+        let current = current ?? snapshot.current
+        let key = CacheKey(
+            revision: libraryStore.snapshotRevision, current: current, filter: filter, query: searchText,
+            day: Calendar.current.startOfDay(for: now)
         )
+        if let cached, cached.key == key { return cached.content }
+        let content = Self.content(
+            episodes: snapshot.episodes, podcasts: snapshot.podcasts, current: current,
+            filter: filter, query: searchText, now: now
+        )
+        cached = (key, content)
+        return content
     }
 
     func endSearch() {
@@ -81,8 +97,9 @@ final class HistoryViewModel {
         now: Date = .now
     ) -> [(entry: Entry, listenedAt: Date)] {
         let titlesByFeed = Dictionary(podcasts.map { ($0.feedID, $0.title) }, uniquingKeysWith: { first, _ in first })
-        return episodes.compactMap { episode -> (entry: Entry, listenedAt: Date)? in
-            guard let podcastTitle = titlesByFeed[episode.id.feedID] else { return nil }
+        // Sorting small keys and building each entry once avoids moving whole episodes around during the sort.
+        var keys = [(listenedAt: Date, guid: String, index: Int)]()
+        for (index, episode) in episodes.enumerated() where titlesByFeed[episode.id.feedID] != nil {
             let listenedAt: Date?
             if episode.id == current {
                 listenedAt = now
@@ -91,11 +108,12 @@ final class HistoryViewModel {
             } else {
                 listenedAt = nil
             }
-            guard let listenedAt else { return nil }
-            return (Entry(episode: episode, podcastTitle: podcastTitle), listenedAt)
+            if let listenedAt { keys.append((listenedAt, episode.id.guid, index)) }
         }
-        .sorted {
-            ($0.listenedAt, $0.entry.episode.id.guid) > ($1.listenedAt, $1.entry.episode.id.guid)
+        keys.sort { ($0.listenedAt, $0.guid) > ($1.listenedAt, $1.guid) }
+        return keys.map { key in
+            let episode = episodes[key.index]
+            return (Entry(episode: episode, podcastTitle: titlesByFeed[episode.id.feedID]!), key.listenedAt)
         }
     }
 
@@ -108,9 +126,33 @@ final class HistoryViewModel {
         now: Date = .now,
         calendar: Calendar = .current
     ) -> [DaySection] {
+        content(
+            episodes: episodes, podcasts: podcasts, current: current,
+            filter: filter, query: query, now: now, calendar: calendar
+        ).sections
+    }
+
+    /// Linear after the sort: a sync can date hundreds of episodes to the same day, so each day's rows are
+    /// collected once rather than copied for every episode added.
+    static func content(
+        episodes: [StoredEpisode],
+        podcasts: [StoredPodcast],
+        current: EpisodeID?,
+        filter: Filter,
+        query: String,
+        now: Date = .now,
+        calendar: Calendar = .current
+    ) -> Content {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let listened = entries(episodes: episodes, podcasts: podcasts, current: current, now: now)
         var sections = [DaySection]()
-        for (entry, listenedAt) in entries(episodes: episodes, podcasts: podcasts, current: current, now: now) {
+        var day: Date?
+        var rows = [Entry]()
+        func closeDay() {
+            guard let day, !rows.isEmpty else { return }
+            sections.append(DaySection(day: day, title: dayTitle(day, now: now, calendar: calendar), entries: rows))
+        }
+        for (entry, listenedAt) in listened {
             switch filter {
             case .all: break
             case .inProgress: if entry.episode.isPlayed { continue }
@@ -121,16 +163,16 @@ final class HistoryViewModel {
                !entry.podcastTitle.localizedCaseInsensitiveContains(query) {
                 continue
             }
-            let day = calendar.startOfDay(for: listenedAt)
-            if let last = sections.last, last.day == day {
-                sections[sections.count - 1] = DaySection(day: day, title: last.title, entries: last.entries + [entry])
-            } else {
-                sections.append(DaySection(
-                    day: day, title: dayTitle(day, now: now, calendar: calendar), entries: [entry]
-                ))
+            let entryDay = calendar.startOfDay(for: listenedAt)
+            if entryDay != day {
+                closeDay()
+                day = entryDay
+                rows = []
             }
+            rows.append(entry)
         }
-        return sections
+        closeDay()
+        return Content(hasHistory: !listened.isEmpty, sections: sections)
     }
 
     /// Today, Yesterday, a weekday within the past week, then the date ("September 14"), with the year

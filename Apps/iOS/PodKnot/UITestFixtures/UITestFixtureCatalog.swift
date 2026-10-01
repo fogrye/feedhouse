@@ -254,6 +254,9 @@ enum UITestFixtureCatalog {
 
     @MainActor
     static func seed(_ scenario: Scenario, into store: LibraryStore) async throws {
+        if ProcessInfo.processInfo.arguments.contains("--podknot-history-stress") {
+            try await seedHistoryStress(into: store)
+        }
         switch scenario {
         case .populated, .playerPaused, .playerChapters, .buffering, .playbackFailure, .unknownDuration,
                 .alreadyFollowing, .downloadFailure, .storageFull, .offlineDownloaded, .offlineUnavailable,
@@ -634,6 +637,27 @@ enum UITestFixtureCatalog {
                 duration: 1200
             )
         }
+    }
+
+    /// A big gPodder sync's shape: many finished episodes, all dated to the same day.
+    @MainActor
+    private static func seedHistoryStress(into store: LibraryStore) async throws {
+        let count = Int(ProcessInfo.processInfo.environment["PODKNOT_HISTORY_STRESS_COUNT"] ?? "") ?? 1500
+        let url = URL(string: "https://fixtures.podknot.example/history-stress.xml")!
+        let podcast = Podcast(
+            requestedURL: url, effectiveURL: url, title: "Synced Archive", author: "PodKnot",
+            description: "Many finished episodes from one sync.",
+            episodes: (1 ... count).map {
+                Episode(
+                    guid: String(format: "synced-%04d", $0),
+                    title: "Synced Episode \($0)",
+                    enclosureURL: URL(string: "https://fixtures.podknot.example/synced-\($0).mp3")!,
+                    duration: 1800
+                )
+            }
+        )
+        guard case .followed(let feedID) = try await store.follow(podcast) else { return }
+        try await store.fixtureFinishAllEpisodes(of: feedID, at: Date())
     }
 
     private static let localOnlyPodcast = Podcast(

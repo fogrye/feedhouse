@@ -18,8 +18,10 @@ struct HistoryView: View {
 
     var body: some View {
         let current = player.playback.identity?.episodeID
-        let hasHistory = viewModel.hasHistory(in: libraryStore, current: current)
-        let sections = viewModel.sections(in: libraryStore, current: current)
+        let content = viewModel.content(in: libraryStore, current: current)
+        let hasHistory = content.hasHistory
+        let sections = content.sections
+        let queued = Set(player.queue.map(\.episodeID))
         // A List, so rows are cells whose context menu preview stays put while the finger slides into the menu.
         List {
             if hasHistory {
@@ -37,33 +39,37 @@ struct HistoryView: View {
                     .padding(.vertical, 72)
                     .plainListRow()
                 }
+                // A Section per day keeps rows lazy: List builds only the cells on screen.
                 ForEach(sections) { section in
-                    Text(section.title)
-                        .font(.body)
-                        .foregroundStyle(Color(uiColor: .label))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 20)
-                        .padding(.top, 24)
-                        .padding(.bottom, 12)
-                        .accessibilityAddTraits(.isHeader)
-                        .plainListRow()
-                    ForEach(section.entries) { entry in
-                        HistoryRow(entry: entry, viewModel: viewModel, onPlaybackDockScroll: onPlaybackDockScroll)
-                            .overlay(alignment: .bottom) {
-                                if entry.id != section.entries.last?.id {
-                                    Divider().padding(.leading, 96)
+                    Section {
+                        Text(section.title)
+                            .font(.body)
+                            .foregroundStyle(Color(uiColor: .label))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 20)
+                            .padding(.top, 24)
+                            .padding(.bottom, 12)
+                            .accessibilityAddTraits(.isHeader)
+                            .plainListRow()
+                        ForEach(section.entries) { entry in
+                            HistoryRow(entry: entry, viewModel: viewModel)
+                                .overlay(alignment: .bottom) {
+                                    if entry.id != section.entries.last?.id {
+                                        Divider().padding(.leading, 96)
+                                    }
                                 }
-                            }
-                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                EpisodeQueueSwipeAction(
-                                    episodeID: entry.id,
-                                    isQueued: player.queue.contains { $0.episodeID == entry.id }
-                                )
-                            }
-                            .listRowInsets(EdgeInsets())
-                            .listRowBackground(Color(uiColor: .secondarySystemGroupedBackground))
-                            .listRowSeparator(.hidden)
+                                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                    EpisodeQueueSwipeAction(
+                                        episodeID: entry.id,
+                                        isQueued: queued.contains(entry.id)
+                                    )
+                                }
+                                .listRowInsets(EdgeInsets())
+                                .listRowBackground(Color(uiColor: .secondarySystemGroupedBackground))
+                                .listRowSeparator(.hidden)
+                        }
                     }
+                    .listSectionSeparator(.hidden)
                 }
             } else {
                 emptyState
@@ -89,6 +95,9 @@ struct HistoryView: View {
         }
         // Searching gives the screen to the results: the title bar steps aside and the filter tabs lead.
         .toolbarVisibility(hidesTitleBar ? .hidden : .automatic, for: .navigationBar)
+        .navigationDestination(item: $viewModel.openedEpisode) { episodeID in
+            EpisodeDetailView(episodeID: episodeID, onPlaybackDockScroll: onPlaybackDockScroll)
+        }
         .onAppear {
             if viewModel.showsSearch { setDockHidden(true) }
         }
@@ -238,9 +247,11 @@ private struct HistorySearchBar: View {
                     .font(.body.weight(.medium))
                     .foregroundStyle(Color(uiColor: .label))
                     .frame(width: 48, height: 48)
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .glassEffect(.regular.interactive(), in: Circle())
+            .frame(width: 48, height: 48)
+            .glassEffect(.regular, in: Circle())
             .accessibilityLabel("Close Search")
             .accessibilityIdentifier("history.closeSearch")
         }
@@ -253,10 +264,11 @@ private struct HistorySearchBar: View {
 
 /// One played episode. The current episode's row follows the playback clock, so it resolves its state in
 /// its own body to keep ticks from rebuilding the list, its context menus and navigation destinations.
+/// One played episode. One state reader drives the whole row, so the current episode's row follows the
+/// playback clock without the list, its menus or its destinations rebuilding on each tick.
 private struct HistoryRow: View {
     let entry: HistoryViewModel.Entry
     let viewModel: HistoryViewModel
-    let onPlaybackDockScroll: @MainActor @Sendable (PlaybackDockScrollDirection) -> Void
 
     @Environment(LibraryStore.self) private var libraryStore
     @Environment(PlayerProxy.self) private var player
@@ -264,33 +276,28 @@ private struct HistoryRow: View {
     private var episode: StoredEpisode { entry.episode }
 
     var body: some View {
-        HStack(spacing: 0) {
-            HistoryRowStateReader(episode: episode) { state, remaining in
-                EpisodeRow(
-                    title: episode.title,
-                    subtitle: HistoryViewModel.detail(
-                        podcastTitle: entry.podcastTitle, state: state, remaining: remaining
-                    ),
-                    artworkURL: episode.artworkURL ?? libraryStore.podcast(feedID: episode.id.feedID)?.artworkURL,
-                    state: state,
-                    showsAction: false
-                )
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            // A hidden link makes the whole row open the episode without List adding a disclosure chevron.
-            .background {
-                NavigationLink {
-                    EpisodeDetailView(episodeID: episode.id, onPlaybackDockScroll: onPlaybackDockScroll)
+        HistoryRowStateReader(episode: episode) { state, remaining in
+            HStack(spacing: 0) {
+                // A plain button opens the episode through the screen's one destination, so rows carry no link.
+                Button {
+                    viewModel.openedEpisode = episode.id
                 } label: {
-                    EmptyView()
+                    EpisodeRow(
+                        title: episode.title,
+                        subtitle: HistoryViewModel.detail(
+                            podcastTitle: entry.podcastTitle, state: state, remaining: remaining
+                        ),
+                        artworkURL: episode.artworkURL ?? libraryStore.podcast(feedID: episode.id.feedID)?.artworkURL,
+                        state: state,
+                        showsAction: false
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
-                .opacity(0)
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isButton)
-            .accessibilityIdentifier("history.episode.\(episode.id.feedID.rawValue):\(episode.id.guid)")
+                .buttonStyle(.plain)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("history.episode.\(episode.id.feedID.rawValue):\(episode.id.guid)")
 
-            HistoryRowStateReader(episode: episode) { state, _ in
                 Button {
                     viewModel.play(episode, player: player)
                 } label: {
@@ -307,8 +314,8 @@ private struct HistoryRow: View {
                 .buttonStyle(.borderless)
                 .accessibilityLabel("\(state.actionLabel) \(episode.title)")
                 .accessibilityIdentifier("history.play.\(episode.id.feedID.rawValue):\(episode.id.guid)")
+                .padding(.trailing, 8)
             }
-            .padding(.trailing, 8)
         }
         .contextMenu {
             Button("Add to Queue", systemImage: "text.badge.plus") {

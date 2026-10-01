@@ -48,6 +48,33 @@ final class HistoryUITests: PodKnotUITestCase {
     }
 
     @MainActor
+    func testRowOpensEpisodePlayButtonPlaysAndLongPressShowsMenu() {
+        app.launchArguments += ["--podknot-many-episodes", "--podknot-home-recent-listening"]
+        launch(scenario: "populated")
+        tab("Library").tap()
+        app.buttons["library.history"].tap()
+
+        // The play button plays in place; it doesn't open the episode.
+        let play = app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH %@ AND identifier ENDSWITH %@", "history.play.", ":atlas-004")
+        ).firstMatch
+        XCTAssertTrue(play.waitForExistence(timeout: 5))
+        play.tap()
+        XCTAssertFalse(app.buttons["episode.play"].waitForExistence(timeout: 2))
+
+        let episode = row(":atlas-004")
+        episode.press(forDuration: 1)
+        let addToQueue = app.buttons["Add to Queue"]
+        XCTAssertTrue(addToQueue.waitForExistence(timeout: 5))
+        attachScreenshot("History Menu")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).tap()
+        XCTAssertTrue(addToQueue.waitForNonExistence(timeout: 5))
+
+        episode.tap()
+        XCTAssertTrue(app.buttons["episode.play"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testEmptyHistoryLeadsBackToLibrary() {
         launch(scenario: "alreadyFollowing")
         tab("Library").tap()
