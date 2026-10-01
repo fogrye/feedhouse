@@ -329,15 +329,50 @@ struct PlayerPanelHeader: View {
     }
 }
 
+/// Resolves the active chapter on each clock tick and hands the list only the index, so the list rebuilds when
+/// the chapter changes rather than twice a second.
 struct PlayerChaptersView: View {
     let player: PlayerProxy
     let prepared: PreparedSnapshot
     let chapters: [Chapter]
     let onCollapse: () -> Void
+    @State private var collapse = ChapterCollapseAction()
 
-    private var activeIndex: Int {
-        guard player.clock.identity == prepared.identity else { return 0 }
-        return chapters.lastIndex { $0.startTime <= player.clock.position } ?? 0
+    var body: some View {
+        let isCurrent = player.clock.identity == prepared.identity
+        // The list skips rebuilds between chapter changes, so it calls the latest action through the box
+        // rather than keeping the closure it was first built with.
+        let _ = collapse.run = onCollapse
+        PlayerChaptersList(
+            player: player,
+            prepared: prepared,
+            chapters: chapters,
+            isCurrent: isCurrent,
+            activeIndex: isCurrent ? chapters.lastIndex { $0.startTime <= player.clock.position } ?? 0 : 0,
+            collapse: collapse
+        )
+        .equatable()
+    }
+}
+
+/// Holds the chapters panel's collapse action so the list always calls the current one.
+@MainActor
+private final class ChapterCollapseAction {
+    var run: () -> Void = {}
+}
+
+private struct PlayerChaptersList: View, Equatable {
+    let player: PlayerProxy
+    let prepared: PreparedSnapshot
+    let chapters: [Chapter]
+    let isCurrent: Bool
+    let activeIndex: Int
+    let collapse: ChapterCollapseAction
+
+    /// Only what the list shows is compared; the player and the action box are the same objects throughout.
+    nonisolated static func == (lhs: PlayerChaptersList, rhs: PlayerChaptersList) -> Bool {
+        lhs.prepared.identity == rhs.prepared.identity && lhs.chapters == rhs.chapters
+            && lhs.isCurrent == rhs.isCurrent && lhs.activeIndex == rhs.activeIndex
     }
 
     var body: some View {
@@ -394,14 +429,14 @@ struct PlayerChaptersView: View {
 
     private func chapterRow(_ index: Int) -> some View {
         let chapter = chapters[index]
-        let active = player.clock.identity == prepared.identity && index == activeIndex
+        let active = isCurrent && index == activeIndex
         return Button {
             guard player.playback.identity == prepared.identity else { return }
             player.seek(to: chapter.startTime)
             if player.playback.state == .paused {
                 player.resumePlayback()
             }
-            onCollapse()
+            collapse.run()
         } label: {
             ChapterRowContent(chapter: chapter, active: active, layout: .player)
         }

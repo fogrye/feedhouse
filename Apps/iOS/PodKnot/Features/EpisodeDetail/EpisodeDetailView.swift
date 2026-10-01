@@ -279,7 +279,8 @@ private struct EpisodePrimaryButton: View {
     }
 }
 
-/// Resolves the active chapter once per clock tick instead of once per row.
+/// Resolves the active chapter on each clock tick; the list below gets only the index, so it rebuilds when the
+/// chapter changes, not twice a second.
 private struct EpisodeChapterSection: View {
     @Environment(PlayerProxy.self) private var player
     let episode: StoredEpisode
@@ -287,7 +288,23 @@ private struct EpisodeChapterSection: View {
     let timestampWidth: CGFloat
 
     var body: some View {
-        let activeIndex = viewModel.activeChapterIndex(for: episode, player: player)
+        EpisodeChapterList(
+            episode: episode,
+            viewModel: viewModel,
+            timestampWidth: timestampWidth,
+            activeIndex: viewModel.activeChapterIndex(for: episode, player: player)
+        )
+    }
+}
+
+private struct EpisodeChapterList: View {
+    @Environment(PlayerProxy.self) private var player
+    let episode: StoredEpisode
+    let viewModel: EpisodeDetailViewModel
+    let timestampWidth: CGFloat
+    let activeIndex: Int?
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             EpisodeSectionLabel(title: "CHAPTERS")
 

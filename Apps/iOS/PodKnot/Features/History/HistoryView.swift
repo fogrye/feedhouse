@@ -340,7 +340,7 @@ private struct HistoryRowStateReader<Content: View>: View {
             ? player.clock.position
             : episode.progress
         let duration = episode.duration.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
-        let fraction = duration.map { min(max(position / $0, 0), 1) } ?? 0
+        let fraction = EpisodeRowPresentation.rowFraction(duration.map { min(max(position / $0, 0), 1) } ?? 0)
         let state: EpisodeRowState = if episode.isPlayed
             || (isCurrent && ProgressRules.isComplete(position: position, duration: episode.duration)) {
             .played
@@ -349,7 +349,8 @@ private struct HistoryRowStateReader<Content: View>: View {
         } else {
             .inProgress(progress: fraction)
         }
-        content(state, duration.map { $0 - position })
+        // Whole minutes, as the row shows them, so a tick that changes nothing visible rebuilds nothing.
+        content(state, duration.map { ceil(max(0, $0 - position) / 60) * 60 })
     }
 }
 

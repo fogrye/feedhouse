@@ -16,7 +16,7 @@ final class PodcastDetailViewModel {
     var showsAbout = false
 
     /// The feed's latest episodes, read by ID so the page redraws only when one of them changes.
-    func latestEpisodes(for feedID: FeedID, in library: LibraryStore) -> [StoredEpisode] {
+    static func latestEpisodes(for feedID: FeedID, in library: LibraryStore) -> [StoredEpisode] {
         (library.feedSummaries[feedID]?.latest ?? []).compactMap { library.episode(id: $0) }
     }
 

@@ -58,7 +58,6 @@ struct PodcastDetailView: View {
             } else if let podcast {
                 let episodeCount = libraryStore.feedSummaries[podcast.feedID]?.total ?? 0
                 let hasEpisodeArchive = episodeCount > RecentEpisodes.latestPerFeed
-                let displayedEpisodes = viewModel.latestEpisodes(for: podcast.feedID, in: libraryStore)
 
                 ScrollViewReader { proxy in
                 List {
@@ -79,8 +78,8 @@ struct PodcastDetailView: View {
                         .padding(.vertical, 32)
                         .plainListRow()
                     } else {
-                        PodcastEpisodeRows(
-                            episodes: displayedEpisodes,
+                        PodcastLatestEpisodeRows(
+                            feedID: podcast.feedID,
                             podcastArtworkURL: podcast.artworkURL,
                             onPlaybackDockScroll: onPlaybackDockScroll
                         )
@@ -325,6 +324,23 @@ struct PodcastDetailView: View {
                               viewModel: viewModel, onUnfollowed: { dismiss() })
             },
             extra: { EmptyView() }
+        )
+    }
+}
+
+/// The podcast's latest episodes, read in their own view so a change to one of them (progress saved while it
+/// plays) redraws these rows and not the page's header and menus.
+private struct PodcastLatestEpisodeRows: View {
+    @Environment(LibraryStore.self) private var libraryStore
+    let feedID: FeedID
+    let podcastArtworkURL: URL?
+    let onPlaybackDockScroll: @MainActor @Sendable (PlaybackDockScrollDirection) -> Void
+
+    var body: some View {
+        PodcastEpisodeRows(
+            episodes: PodcastDetailViewModel.latestEpisodes(for: feedID, in: libraryStore),
+            podcastArtworkURL: podcastArtworkURL,
+            onPlaybackDockScroll: onPlaybackDockScroll
         )
     }
 }

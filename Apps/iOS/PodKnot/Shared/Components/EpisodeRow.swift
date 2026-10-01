@@ -152,7 +152,13 @@ struct EpisodeRowPresentation {
     }
     private static func fraction(_ position: TimeInterval, duration: TimeInterval?) -> Double {
         guard let duration else { return 0 }
-        return clamped(position / duration)
+        return rowFraction(clamped(position / duration))
+    }
+
+    /// Rounded to a 500th, about half a point of a row's bar, so the playing row's content stays equal
+    /// between most clock ticks and isn't rebuilt twice a second.
+    static func rowFraction(_ fraction: Double) -> Double {
+        (fraction * 500).rounded() / 500
     }
     private static func dateAndRemaining(
         _ episode: StoredEpisode, _ duration: TimeInterval?, _ position: TimeInterval

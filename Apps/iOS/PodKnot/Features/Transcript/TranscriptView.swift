@@ -98,7 +98,8 @@ struct TranscriptView: View {
     }
 }
 
-/// Reads the playback clock on its own so clock ticks re-render only the paragraph list.
+/// Reads the playback clock on its own and hands the rows only the active index, so the rows rebuild when the
+/// spoken paragraph changes rather than on every clock tick.
 private struct TranscriptParagraphList: View {
     @Environment(PlayerProxy.self) private var player
     let episodeID: EpisodeID
@@ -109,6 +110,31 @@ private struct TranscriptParagraphList: View {
 
     var body: some View {
         let activeIndex = viewModel.activeIndex(in: paragraphs, episodeID: episodeID, player: player)
+        TranscriptParagraphRows(episodeID: episodeID, paragraphs: paragraphs, viewModel: viewModel,
+                                activeIndex: activeIndex)
+            .equatable()
+            .onAppear {
+                guard !didScrollToActive, let activeIndex, activeIndex > 0 else { return }
+                didScrollToActive = true
+                proxy.scrollTo(activeIndex, anchor: .center)
+            }
+    }
+}
+
+private struct TranscriptParagraphRows: View, Equatable {
+    @Environment(PlayerProxy.self) private var player
+    let episodeID: EpisodeID
+    let paragraphs: [TranscriptSegment]
+    let viewModel: TranscriptViewModel
+    let activeIndex: Int?
+
+    nonisolated static func == (lhs: TranscriptParagraphRows, rhs: TranscriptParagraphRows) -> Bool {
+        // Paragraphs are grouped once per episode and cached, so the count stands in for comparing every one.
+        lhs.episodeID == rhs.episodeID && lhs.activeIndex == rhs.activeIndex
+            && lhs.paragraphs.count == rhs.paragraphs.count
+    }
+
+    var body: some View {
         LazyVStack(alignment: .leading, spacing: 0) {
             ForEach(Array(paragraphs.enumerated()), id: \.offset) { index, paragraph in
                 let active = activeIndex == index
@@ -130,11 +156,6 @@ private struct TranscriptParagraphList: View {
             in: RoundedRectangle(cornerRadius: 26, style: .continuous)
         )
         .padding(.horizontal, -4)
-        .onAppear {
-            guard !didScrollToActive, let activeIndex, activeIndex > 0 else { return }
-            didScrollToActive = true
-            proxy.scrollTo(activeIndex, anchor: .center)
-        }
     }
 }
 
