@@ -39,6 +39,29 @@ Feed refresh reserves in-flight ownership before suspension and rechecks persist
 
 Maintenance owns automatic cadence separately from successful remote cursor imports. Urgent playback boundaries use a short coalescing window instead of waiting for routine cadence, while still honoring server backoff. Foreground and background opportunities share power/network/backoff eligibility; explicit manual operations retain their override. Background grants run their bounded work without also spawning an automatic timer exchange. `stop()` cancels and drains owned maintenance work before teardown. Credential restoration retries interrupted cleanup without removing the committed scoped credential.
 
+## Performance rules
+
+Libraries reach thousands of episodes, and the player ticks twice a second. These rules keep work proportional to what changed and to what a screen shows; each one fixed a measured slowdown.
+
+**Persistence**
+- Fetch through `LibraryDatabase.fetch(_:in:)`, by key or predicate. Never load the episode table to find a few rows. Whole-table scans are for open, sync and the full rebuild only, each with a `swiftlint:disable:next episode_table_scan` reason.
+- Assign a record's field only when the value differs (`Self.assign`). SwiftData treats any assignment as a change, and the save writes the row.
+- Writes patch the snapshot from the records the transaction changed (`patchedSnapshot`). Only open builds it from every record.
+- The database publishes only the slices that differ (`LibrarySnapshotChanges`). The store notifies each slice, the recent pool and each episode separately; don't publish a combined value.
+- `LibraryWorkTests` checks that each everyday write does the same fetches and saves in a small and a large library, with no rebuild. Add a case there for a new write path.
+
+**Screens**
+- Read an episode with `episode(id:)`, lists with `recentEpisodeIDs` or `feedSummaries`. `allEpisodes` is only for whole-feed and history lists and for tap-time actions (lint rule `view_all_episodes`).
+- Don't hold large collections as view properties; SwiftUI compares them on every parent update. Pass IDs or small values.
+- Only the smallest leaf view reads `player.clock`. Round what it passes down (`EpisodeRowPresentation.rowFraction`, whole minutes), and give a list the active index rather than the clock, so a tick that changes nothing visible rebuilds nothing.
+- Keep `@AppStorage` in leaf views: it re-renders its view on writes to any setting (`AppThemeReader`, `AppThemeTint`).
+- A subview that takes closures under a parent that updates often gets an `Equatable` conformance comparing only what it shows, and `.equatable()`.
+- Render counts aren't unit-tested. For a new list screen or a playback-adjacent view, check its redraws with `Self._printChanges()` while playing and while editing the library, then remove it.
+
+**Measuring**
+- Store operations and tap-to-play appear as intervals in Instruments' Points of Interest (`PerformanceSignposts`). Profile Release builds on a device; Debug and simulator timings mislead.
+- `CrashReporter` keeps MetricKit hang diagnostics with crash reports and logs a daily summary of launch, hang, scroll-hitch and memory metrics under the `performance` diagnostics category. Check it after TestFlight builds; Xcode's Debug › Simulate MetricKit Payloads exercises it on a device.
+
 ## watchOS app and iPhone companion
 
 `Apps/watchOS/PodKnotWatch/` contains the watch app. `PodKnotWatch` is a single watchOS application target embedded by `PodKnot`. Initial subscription setup comes from the iPhone app, so `WKRunsIndependentlyOfCompanionApp` is disabled. Once prepared, the watch refreshes feeds, downloads episodes, and plays its local files without a reachable phone. It has its own database and audio files, never an iPhone database path or shared media directory.
@@ -79,7 +102,7 @@ Run the shared local/CI entry point:
 python3 scripts/validate.py
 ```
 
-It runs configured SwiftLint safety rules, all core tests, all app unit tests, seven iPhone UI smoke scenarios, the watch UI journeys, and a Release simulator build. Use `--checks lint core unit ui watch release` to select checks. `python3 scripts/validate.py --checks watch` runs just the watch journeys. `PODKNOT_TEST_DESTINATION` and `PODKNOT_WATCH_TEST_DESTINATION` override their simulator destinations; otherwise the runner selects an available iOS/watchOS 26+ simulator, preferring a booted device. Required tools: Xcode 27 with both simulator runtimes, Python 3, XcodeGen 2.46+, and SwiftLint. The script creates the empty signing configuration from its example only when the local file is absent.
+It runs configured SwiftLint safety rules (including the performance rules `library_fetch`, `episode_table_scan` and `view_all_episodes`), all core tests, all app unit tests, seven iPhone UI smoke scenarios, the watch UI journeys, and a Release simulator build. Use `--checks lint core unit ui watch release` to select checks. `python3 scripts/validate.py --checks watch` runs just the watch journeys. `PODKNOT_TEST_DESTINATION` and `PODKNOT_WATCH_TEST_DESTINATION` override their simulator destinations; otherwise the runner selects an available iOS/watchOS 26+ simulator, preferring a booted device. Required tools: Xcode 27 with both simulator runtimes, Python 3, XcodeGen 2.46+, and SwiftLint. The script creates the empty signing configuration from its example only when the local file is absent.
 
 Result bundles go under `.build/Validation/<timestamp>/`; derived data is reused separately. Tests run with `-collect-test-diagnostics never` and a per-test timeout. The GitHub workflow `.github/workflows/quality.yml` runs the same command on the hosted `xcode-27` image and uploads result bundles.
 
