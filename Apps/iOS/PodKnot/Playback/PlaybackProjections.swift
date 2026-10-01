@@ -11,7 +11,6 @@ struct PreparedSnapshot {
     let identity: PlaybackIdentity
     let title: String
     let podcastTitle: String
-    let description: String?
     let author: String?
     let publicationDate: Date?
     let duration: TimeInterval?
@@ -107,7 +106,6 @@ struct PlayerPreparedInput: Hashable {
     let identity: PlaybackIdentity
     let title: String
     let podcastTitle: String
-    let description: String?
     let author: String?
     let publicationDate: Date?
     let duration: TimeInterval?

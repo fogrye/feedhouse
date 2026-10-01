@@ -49,8 +49,9 @@ struct WatchEpisodeView: View {
                         .disabled(navigation.isWorking)
                         .accessibilityIdentifier("watch.episode.played")
                 }
-                .task(id: episode.description) {
-                    description = Self.plainDescription(episode.description ?? "")
+                .task(id: episodeID) {
+                    // The library in memory leaves show notes out, so they are read on appearance.
+                    description = Self.plainDescription(await runtime.library.episodeNotes(id: episodeID) ?? "")
                 }
             } else {
                 WatchStateMessage(title: "Episode unavailable", message: "This episode is no longer in your library.", symbol: "waveform")

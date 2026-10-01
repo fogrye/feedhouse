@@ -107,7 +107,7 @@ enum PreviewSamples {
         PreparedSnapshot(
             identity: PlaybackIdentity(episodeID: episode.id, itemGeneration: 1),
             title: episode.title, podcastTitle: podcast.title,
-            description: episode.description, author: episode.author,
+            author: episode.author,
             publicationDate: episode.publicationDate, duration: episode.duration,
             artworkURL: episode.artworkURL ?? podcast.artworkURL,
             chapters: episode.chapters, artwork: nil, palette: .fallback, revision: 1

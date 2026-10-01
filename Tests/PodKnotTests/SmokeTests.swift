@@ -55,7 +55,6 @@ final class SmokeTests: XCTestCase {
                 identity: identity,
                 title: "Episode",
                 podcastTitle: "Podcast",
-                description: nil,
                 author: "Host",
                 publicationDate: nil,
                 duration: 60,

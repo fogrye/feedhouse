@@ -15,8 +15,11 @@ final class TranscriptService {
         case failed(String)
     }
 
+    /// Only the transcripts a screen is showing; the rest stay on disk.
     private(set) var documents: [EpisodeID: TranscriptDocument] = [:]
     private(set) var states: [EpisodeID: State] = [:]
+    /// How many screens show each episode's transcript.
+    @ObservationIgnored private var viewers: [EpisodeID: Int] = [:]
     @ObservationIgnored private var tasks: [EpisodeID: Task<Void, Never>] = [:]
     @ObservationIgnored private let store: TranscriptStore
     @ObservationIgnored private let transcriber: OnDeviceTranscriber
@@ -42,11 +45,31 @@ final class TranscriptService {
         tasks[episodeID] != nil
     }
 
-    /// Shows a saved transcript, or fetches the publisher's when the episode declares a timed one.
+    /// A screen starts showing the episode's transcript: keeps it in memory until `hide`, and loads it.
+    func show(_ episode: StoredEpisode) {
+        viewers[episode.id, default: 0] += 1
+        load(episode)
+    }
+
+    /// A screen stops showing the episode's transcript; the last one to leave drops it from memory.
+    func hide(_ episodeID: EpisodeID) {
+        guard let count = viewers[episodeID] else { return }
+        if count > 1 {
+            viewers[episodeID] = count - 1
+        } else {
+            viewers[episodeID] = nil
+            documents[episodeID] = nil
+        }
+    }
+
+    /// Shows a saved transcript, or fetches the publisher's when the episode declares a timed one. Without a
+    /// screen showing it, a fetched transcript is only saved.
     func load(_ episode: StoredEpisode) {
         let episodeID = episode.id
         guard documents[episodeID] == nil, tasks[episodeID] == nil else { return }
-        if let saved = store.load(episodeID) {
+        if viewers[episodeID] == nil {
+            if store.contains(episodeID) { return }
+        } else if let saved = store.load(episodeID) {
             documents[episodeID] = saved
             return
         }
@@ -139,7 +162,9 @@ final class TranscriptService {
             self.tasks[episodeID] = nil
             switch result {
             case .success(let document):
-                self.documents[episodeID] = document
+                if self.viewers[episodeID] != nil {
+                    self.documents[episodeID] = document
+                }
                 self.states[episodeID] = nil
             case .failure(let error) where error is CancellationError || Task.isCancelled:
                 self.states[episodeID] = nil

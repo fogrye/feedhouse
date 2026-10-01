@@ -15,7 +15,7 @@ final class LibraryWorkTests: XCTestCase {
             // Dates follow the guid, not the position, so prepending an episode leaves the others unchanged.
             episodes: guids.map { guid in
                 let day = Int(guid.dropFirst()).map(Double.init) ?? -1
-                return Episode(guid: guid, title: "Episode \(guid)",
+                return Episode(guid: guid, title: "Episode \(guid)", description: "Notes for \(guid)",
                                enclosureURL: URL(string: "https://example.com/\(slug)/\(guid).mp3")!,
                                publicationDate: start.addingTimeInterval(-day * 86_400), duration: 600)
             }
@@ -213,6 +213,25 @@ final class LibraryWorkTests: XCTestCase {
                 alertsAuthorized: true, notificationsEnabled: true
             )
             _ = try await store.pendingNotificationCandidates(enabledFeeds: [feedID])
+        }
+    }
+
+    /// The library in memory leaves show notes out; screens read them by key, and search one feed's.
+    @MainActor
+    func testShowNotesAreReadFromTheDatabase() async throws {
+        let (store, feedID) = try await library(episodes: 20)
+        let notes = await store.episodeNotes(id: EpisodeID(feedID: feedID, guid: "e7"))
+        XCTAssertEqual(notes, "Notes for e7")
+        let matches = await store.episodeIDs(in: feedID, notesContaining: "NOTES FOR E1")
+        XCTAssertEqual(matches, Set((["e1"] + (10..<20).map { "e\($0)" }).map { EpisodeID(feedID: feedID, guid: $0) }))
+    }
+
+    @MainActor
+    func testReadingShowNotes() async throws {
+        try await assertWorkIndependentOfLibrarySize { store, feedID in
+            await store.resetWork()
+            _ = await store.episodeNotes(id: EpisodeID(feedID: feedID, guid: "e3"))
+            _ = await store.episodeIDs(in: feedID, notesContaining: "e3")
         }
     }
 

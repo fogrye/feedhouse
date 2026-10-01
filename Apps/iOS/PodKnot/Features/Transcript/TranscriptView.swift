@@ -93,7 +93,10 @@ struct TranscriptView: View {
             .background(Color(uiColor: .systemGroupedBackground))
         }
         .task(id: episodeID) {
-            transcripts.load(episode)
+            transcripts.show(episode)
+        }
+        .onDisappear {
+            transcripts.hide(episodeID)
         }
     }
 }

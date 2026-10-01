@@ -68,13 +68,13 @@ struct ArtworkSnapshot: @unchecked Sendable {
     func artwork(for url: URL?, maxPixelSize: Int = 512) async -> ArtworkSnapshot {
         guard let url = Self.normalizedURL(for: url) else { return .fallback }
         let size = Self.normalizedPixelSize(maxPixelSize)
-        if let cached = await pipeline.cached(for: url) {
+        if let cached = await pipeline.cached(for: url, size: size) {
             if cached.expiresAt <= Date() {
-                Task { [pipeline] in _ = await pipeline.refresh(url) }
+                Task { [pipeline] in _ = await pipeline.refresh(url, size: size) }
             }
-            return cached.snapshots[size] ?? .fallback
+            return cached.snapshot ?? .fallback
         }
-        return await pipeline.refresh(url).snapshots[size] ?? .fallback
+        return await pipeline.refresh(url, size: size).snapshot ?? .fallback
     }
 
     /// Delivers stale artwork immediately, then its revalidated replacement.
@@ -89,14 +89,14 @@ struct ArtworkSnapshot: @unchecked Sendable {
                     continuation.yield(.fallback)
                     return
                 }
-                if let cached = await pipeline.cached(for: url) {
+                if let cached = await pipeline.cached(for: url, size: size) {
                     guard !Task.isCancelled else { return }
-                    continuation.yield(cached.snapshots[size] ?? .fallback)
+                    continuation.yield(cached.snapshot ?? .fallback)
                     if cached.expiresAt > Date() { return }
                 }
-                let refreshed = await pipeline.refresh(url)
+                let refreshed = await pipeline.refresh(url, size: size)
                 guard !Task.isCancelled else { return }
-                continuation.yield(refreshed.snapshots[size] ?? .fallback)
+                continuation.yield(refreshed.snapshot ?? .fallback)
             }
             continuation.onTermination = { _ in task.cancel() }
         }

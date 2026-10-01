@@ -25,6 +25,8 @@ struct NowPlayingView: View {
     @State private var highlightedSleepOption: SleepMenuOption?
     @State private var sleepMenuFrames: [SleepMenuOption: CGRect] = [:]
     @State private var normalArtworkFrame: CGRect = .zero
+    /// The prepared episode's show notes, read when it changes: the library in memory leaves them out.
+    @State private var notes: (episodeID: EpisodeID, text: String)?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     static let grabberHeight: CGFloat = 26
     private nonisolated static let contentSpace = "nowPlaying.content"
@@ -368,14 +370,16 @@ private extension NowPlayingView {
 }
 private extension NowPlayingView {
     private func episodeContext(_ prepared: PreparedSnapshot) -> some View {
-        Button {
+        let episodeID = prepared.identity.episodeID
+        let description = notes?.episodeID == episodeID ? notes?.text : nil
+        return Button {
             onOpenEpisode(prepared.identity.episodeID, true)
         } label: {
             VStack(alignment: .leading, spacing: 4) {
                 Text("ABOUT THIS EPISODE")
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(.secondary)
-                if let description = prepared.description, !description.isEmpty {
+                if let description, !description.isEmpty {
                     FadingEpisodeDescription(notes: description)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .foregroundStyle(.primary)
@@ -392,10 +396,14 @@ private extension NowPlayingView {
         .buttonStyle(.plain)
         .accessibilityIdentifier("player.description")
         .accessibilityHint(
-            prepared.description?.isEmpty == false
+            description?.isEmpty == false
                 ? "Opens the episode information with its description expanded."
                 : "Opens the episode information."
         )
+        .task(id: episodeID) {
+            let text = await libraryStore.episodeNotes(id: episodeID)
+            notes = text.map { (episodeID, $0) }
+        }
     }
     private func bottomDock(_ prepared: PreparedSnapshot) -> some View {
         HStack(spacing: 0) {

@@ -41,11 +41,12 @@ struct FeedSchedule: Equatable, Sendable {
     let nextAttemptAt: Date?
 }
 
+/// An episode as the library keeps it in memory. Show notes are left out, since every episode stays resident;
+/// read them with `LibraryStore.episodeNotes(id:)`.
 struct StoredEpisode: Equatable, Sendable {
     let id: EpisodeID
     let title: String
     let author: String?
-    let description: String?
     let enclosureURL: URL
     let publicationDate: Date?
     let duration: TimeInterval?
@@ -74,7 +75,6 @@ struct StoredEpisode: Equatable, Sendable {
         id: EpisodeID,
         title: String,
         author: String?,
-        description: String?,
         enclosureURL: URL,
         publicationDate: Date?,
         duration: TimeInterval?,
@@ -91,7 +91,6 @@ struct StoredEpisode: Equatable, Sendable {
         self.id = id
         self.title = title
         self.author = author
-        self.description = description
         self.enclosureURL = enclosureURL
         self.publicationDate = publicationDate
         self.duration = duration

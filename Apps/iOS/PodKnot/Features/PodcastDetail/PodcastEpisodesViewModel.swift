@@ -16,6 +16,9 @@ final class PodcastEpisodesViewModel {
     }
 
     var searchText = ""
+    /// Episodes whose show notes match `searchText`, searched in the database since the library in memory
+    /// leaves notes out.
+    private var notesMatches: (query: String, ids: Set<EpisodeID>)?
     var sortOrder = SortOrder.newest
     var hidesPlayed = false
 
@@ -24,10 +27,24 @@ final class PodcastEpisodesViewModel {
         library.allEpisodes.filter { $0.id.feedID == feedID }
     }
 
+    /// Searches the feed's show notes for the current text, after a pause in typing.
+    func searchNotes(in feedID: FeedID, library: LibraryStore) async {
+        let query = searchText
+        guard !query.isEmpty else {
+            notesMatches = nil
+            return
+        }
+        try? await Task.sleep(for: .milliseconds(250))
+        guard !Task.isCancelled else { return }
+        let ids = await library.episodeIDs(in: feedID, notesContaining: query)
+        guard !Task.isCancelled, query == searchText else { return }
+        notesMatches = (query, ids)
+    }
+
     func displayedEpisodes(_ episodes: [StoredEpisode]) -> [StoredEpisode] {
         let matching = episodes.filter { episode in
             searchText.isEmpty || episode.title.localizedCaseInsensitiveContains(searchText)
-                || (episode.description?.localizedCaseInsensitiveContains(searchText) ?? false)
+                || (notesMatches?.query == searchText && notesMatches?.ids.contains(episode.id) == true)
         }
         let unplayed = hidesPlayed ? matching.filter { !$0.isPlayed } : matching
         return Array(unplayed.enumerated()).sorted { lhs, rhs in

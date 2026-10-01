@@ -14,6 +14,8 @@ struct EpisodeDetailView: View {
     let onPlaybackDockScroll: @MainActor @Sendable (PlaybackDockScrollDirection) -> Void
 
     @State private var viewModel = EpisodeDetailViewModel()
+    /// Read on appearance: the library in memory leaves show notes out.
+    @State private var notes: String?
     @AppStorage(DurationDisplayStyle.storageKey)
     private var durationDisplayStyleRawValue = DurationDisplayStyle.hoursMinutesSeconds.rawValue
 
@@ -36,7 +38,7 @@ struct EpisodeDetailView: View {
                         EpisodePrimaryButton(episode: episode, viewModel: viewModel)
                             .padding(.top, 22)
 
-                        if let notes = episode.description, !notes.isEmpty {
+                        if let notes, !notes.isEmpty {
                             EpisodeAboutSection(notes: notes, initiallyShowsNotes: initiallyShowsNotes)
                                 .padding(.top, 16)
                         }
@@ -89,6 +91,9 @@ struct EpisodeDetailView: View {
                 )
                 .navigationTitle("")
             }
+        }
+        .task(id: episodeID) {
+            notes = await libraryStore.episodeNotes(id: episodeID)
         }
         .alert("Couldn’t Update Episode", isPresented: $viewModel.markingPlayedFailed) {
             Button("OK", role: .cancel) {}

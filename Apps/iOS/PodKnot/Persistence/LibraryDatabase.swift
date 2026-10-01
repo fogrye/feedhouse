@@ -508,17 +508,19 @@ actor LibraryDatabase {
         }
         // Only listening that existed here before the merge is local work to upload; state the server
         // just supplied must not be echoed back under this device.
-        // swiftlint:disable:next episode_table_scan - full sync baseline merge
-        let locallyListened = Set(try fetch(FetchDescriptor<StoredEpisodeRecord>(), in: context)
-            .filter { $0.furthestProgress > 0 || $0.playedState == true || $0.lastLocalExplicitAt != nil }
-            .map(\.stableID))
+        var listenedDescriptor = FetchDescriptor<StoredEpisodeRecord>(predicate: #Predicate {
+            $0.furthestProgress > 0 || $0.playedState == true || $0.lastLocalExplicitAt != nil
+        })
+        listenedDescriptor.propertiesToFetch = [\.stableID]
+        let locallyListened = try fetch(listenedDescriptor, in: context).map(\.stableID)
         _ = try applyRemoteActions(
             actions.actions, generation: generation, serverTime: actions.responseServerTime,
             activeEpisodeID: activeEpisodeID
         )
-        // swiftlint:disable:next episode_table_scan - full sync baseline merge
-        for episode in try fetch(FetchDescriptor<StoredEpisodeRecord>(), in: context)
-        where locallyListened.contains(episode.stableID) {
+        for episode in try fetch(
+            FetchDescriptor<StoredEpisodeRecord>(predicate: #Predicate { locallyListened.contains($0.stableID) }),
+            in: context
+        ) {
             let kind: String
             if episode.lastLocalExplicitAt != nil && episode.playedState != true
                 && episode.furthestProgress == 0 {
@@ -612,8 +614,11 @@ actor LibraryDatabase {
 
     private func remoteEpisodeActionLookup() throws -> RemoteEpisodeActionLookup {
         let podcasts = try fetch(FetchDescriptor<StoredPodcastRecord>(), in: context)
+        // Only the lookup keys; matched records load the rest when they are read.
         // swiftlint:disable:next episode_table_scan - indexes every episode once per sync pull
-        let episodes = try fetch(FetchDescriptor<StoredEpisodeRecord>(), in: context)
+        var descriptor = FetchDescriptor<StoredEpisodeRecord>()
+        descriptor.propertiesToFetch = [\.stableID, \.feedID, \.enclosureURL]
+        let episodes = try fetch(descriptor, in: context)
         let recordsByID = Dictionary(uniqueKeysWithValues: episodes.map { ($0.stableID, $0) })
         var podcastsByURL: [String: StoredPodcastRecord] = [:]
         var recordsByFeedAndEnclosure: [String: [String: StoredEpisodeRecord]] = [:]
@@ -1600,7 +1605,6 @@ actor LibraryDatabase {
             id: EpisodeID(feedID: FeedID(rawValue: record.feedID), guid: record.guid),
             title: record.title,
             author: record.author,
-            description: record.episodeDescription,
             enclosureURL: URL(string: record.enclosureURL)!,
             publicationDate: record.publicationDate,
             duration: record.observedDuration ?? record.duration,
@@ -1879,8 +1883,14 @@ actor LibraryDatabase {
             try saveAndPublish(publishSnapshot: false)
             return nil
         }
-        // swiftlint:disable:next episode_table_scan - maps a whole sync batch at once
-        let episodes = try fetch(FetchDescriptor<StoredEpisodeRecord>(), in: context)
+        let claimedEntities = claimed.map(\.entityID)
+        let episodes = Dictionary(
+            try fetch(
+                FetchDescriptor<StoredEpisodeRecord>(predicate: #Predicate { claimedEntities.contains($0.stableID) }),
+                in: context
+            ).map { ($0.stableID, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
         let deferredEntities = Set<String>(try fetch(FetchDescriptor<SchemaV6.StoredRemoteActionRecord>(), in: context)
             .filter { $0.generation == expectedGeneration.uuidString
                 && $0.waitingReason == "activePlaybackBoundary" }
@@ -1899,7 +1909,7 @@ actor LibraryDatabase {
         var retired = Set<String>()
         for row in claimed {
             guard row.domainRaw == GPodderSyncDomain.playback.rawValue,
-                  let episode = episodes.first(where: { $0.stableID == row.entityID }),
+                  let episode = episodes[row.entityID],
                   let data = row.payloadData,
                   let action = try JSONDecoder().decode(SyncOutboxEvent.self, from: data).action
             else { continue }
@@ -2245,6 +2255,27 @@ actor LibraryDatabase {
         try saveAndPublish(publishLibraryList: true)
         return result
     }
+
+    func episodeNotes(_ id: EpisodeID) throws -> String? {
+        let key = Self.episodeIDString(id)
+        var descriptor = FetchDescriptor<StoredEpisodeRecord>(predicate: #Predicate { $0.stableID == key })
+        descriptor.fetchLimit = 1
+        descriptor.propertiesToFetch = [\.episodeDescription]
+        return try fetch(descriptor, in: context).first?.episodeDescription
+    }
+
+    func episodeIDs(in feedID: FeedID, notesContaining text: String) throws -> Set<EpisodeID> {
+        let key = feedID.rawValue
+        var descriptor = FetchDescriptor<StoredEpisodeRecord>(
+            predicate: #Predicate { $0.feedID == key && $0.episodeDescription != nil }
+        )
+        descriptor.propertiesToFetch = [\.guid, \.episodeDescription]
+        return Set(try fetch(descriptor, in: context).compactMap { record in
+            record.episodeDescription?.localizedCaseInsensitiveContains(text) == true
+                ? EpisodeID(feedID: feedID, guid: record.guid) : nil
+        })
+    }
+
     func notificationIdentifiers(for feedID: FeedID) throws -> [String] {
         try fetch(FetchDescriptor<SchemaV6.StoredEpisodeNotificationRecord>(), in: context)
             .filter { $0.feedID == feedID.rawValue }

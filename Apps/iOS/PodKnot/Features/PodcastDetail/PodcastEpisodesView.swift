@@ -93,6 +93,9 @@ struct PodcastEpisodesView: View {
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle("Episodes")
         .navigationBarTitleDisplayMode(.inline)
+        .task(id: viewModel.searchText) {
+            await viewModel.searchNotes(in: feedID, library: libraryStore)
+        }
     }
 }
 
