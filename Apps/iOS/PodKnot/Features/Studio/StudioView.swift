@@ -20,27 +20,33 @@ struct StudioView: View {
         self.onPlaybackDockScroll = onPlaybackDockScroll
     }
 
-    private let columns = [GridItem(.flexible(), spacing: 16), GridItem(.flexible(), spacing: 16)]
+    // Top-aligned so a two-line title doesn't push its row neighbour's artwork down.
+    private let columns = [
+        GridItem(.flexible(), spacing: 16, alignment: .top),
+        GridItem(.flexible(), spacing: 16, alignment: .top)
+    ]
 
     var body: some View {
         let podcasts = viewModel.podcasts(for: name, directory: studioDirectory, library: libraryStore)
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 Text(name)
-                    .font(.largeTitle.weight(.semibold))
+                    .font(.largeTitle.bold())
                     .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 4)
                     // Reports only when the title enters or leaves the visible scroll area, not every frame.
                     .onScrollVisibilityChange(threshold: 0.5) { isVisible in
                         isTitleCollapsed = !isVisible
                     }
                     .accessibilityIdentifier("studio.title")
                 Text("\(podcasts.count) \(podcasts.count == 1 ? "podcast" : "podcasts")")
-                    .font(.body)
+                    .font(.subheadline)
                     .foregroundStyle(.secondary)
-                    .padding(.top, 12)
+                    .padding(.horizontal, 4)
+                    .padding(.top, 8)
                     .accessibilityIdentifier("studio.count")
 
-                LazyVGrid(columns: columns, alignment: .leading, spacing: 32) {
+                LazyVGrid(columns: columns, alignment: .leading, spacing: 20) {
                     ForEach(podcasts, id: \.feedURL) { podcast in
                         NavigationLink {
                             if let followed = libraryStore.podcast(url: podcast.feedURL) {
@@ -66,7 +72,7 @@ struct StudioView: View {
                                 }
                                 .aspectRatio(1, contentMode: .fit)
                                 Text(podcast.title)
-                                    .font(.body)
+                                    .font(.subheadline.weight(.medium))
                                     .foregroundStyle(.primary)
                                     .lineLimit(2)
                                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -77,11 +83,10 @@ struct StudioView: View {
                         .accessibilityLabel(podcast.title)
                     }
                 }
-                .padding(.top, 28)
+                .padding(.top, 20)
             }
             .frame(maxWidth: 620, alignment: .leading)
-            .padding(.horizontal, 20)
-            .padding(.top, 36)
+            .padding(.horizontal, 16)
             .padding(.bottom, 24)
             .frame(maxWidth: .infinity)
         }
