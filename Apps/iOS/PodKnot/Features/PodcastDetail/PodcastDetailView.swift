@@ -46,7 +46,6 @@ struct PodcastDetailView: View {
     }
 
     @State private var isTitleCollapsed = false
-    @State private var toolbarBottomY: CGFloat = 0
     @State private var showsFollowingMenu = false
     private var podcast: StoredPodcast? {
         guard let feedID else { return nil }
@@ -153,9 +152,6 @@ struct PodcastDetailView: View {
                                     ? "podcast.detail.collapsedTitle"
                                     : "podcast.detail.collapsedTitle.hidden"
                             )
-                            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: {
-                                toolbarBottomY = $0
-                            }
                     }
 
                     ToolbarItem(placement: .topBarTrailing) {
@@ -326,12 +322,9 @@ struct PodcastDetailView: View {
             categories: podcast.categories,
             onAuthorTap: viewModel.studioName(for: podcast, directory: studioDirectory, library: libraryStore) == nil
                 ? nil : { viewModel.showsStudio = true },
-            // The title moves every scroll frame; only crossing under the toolbar may rebuild this page.
-            onTitleMinY: { minY in
-                let collapsed = minY < toolbarBottomY
-                guard collapsed != isTitleCollapsed else { return }
+            onTitleVisibilityChange: { isVisible in
                 withAnimation(.easeInOut(duration: 0.2)) {
-                    isTitleCollapsed = collapsed
+                    isTitleCollapsed = !isVisible
                 }
             },
             status: { followingMenu(podcast) },
@@ -456,7 +449,7 @@ struct PodcastOverviewHeader<Status: View, Extra: View>: View {
     let categories: [PodcastCategory]
     let websiteURL: URL?
     let onAuthorTap: (() -> Void)?
-    let onTitleMinY: ((CGFloat) -> Void)?
+    let onTitleVisibilityChange: ((Bool) -> Void)?
     let status: Status
     let extra: Extra
 
@@ -468,7 +461,7 @@ struct PodcastOverviewHeader<Status: View, Extra: View>: View {
         categories: [PodcastCategory],
         websiteURL: URL? = nil,
         onAuthorTap: (() -> Void)? = nil,
-        onTitleMinY: ((CGFloat) -> Void)? = nil,
+        onTitleVisibilityChange: ((Bool) -> Void)? = nil,
         @ViewBuilder status: () -> Status,
         @ViewBuilder extra: () -> Extra
     ) {
@@ -479,7 +472,7 @@ struct PodcastOverviewHeader<Status: View, Extra: View>: View {
         self.categories = categories
         self.websiteURL = websiteURL
         self.onAuthorTap = onAuthorTap
-        self.onTitleMinY = onTitleMinY
+        self.onTitleVisibilityChange = onTitleVisibilityChange
         self.status = status()
         self.extra = extra()
     }
@@ -518,8 +511,9 @@ struct PodcastOverviewHeader<Status: View, Extra: View>: View {
                     .font(.title.weight(.semibold))
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("podcast.detail.title")
-                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { minY in
-                        onTitleMinY?(minY)
+                    // Reports only when the title enters or leaves the visible scroll area, not every frame.
+                    .onScrollVisibilityChange(threshold: 0.5) { isVisible in
+                        onTitleVisibilityChange?(isVisible)
                     }
 
                 HStack(alignment: .center, spacing: 12) {

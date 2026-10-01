@@ -11,7 +11,6 @@ struct StudioView: View {
     @Environment(DiscoveryClients.self) private var discoveryClients
     @State private var viewModel = StudioViewModel()
     @State private var isTitleCollapsed = false
-    @State private var toolbarBottomY: CGFloat = 0
 
     init(
         name: String,
@@ -30,10 +29,9 @@ struct StudioView: View {
                 Text(name)
                     .font(.largeTitle.weight(.semibold))
                     .fixedSize(horizontal: false, vertical: true)
-                    // The title moves every scroll frame; only crossing under the toolbar may rebuild this page.
-                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { minY in
-                        let collapsed = minY < toolbarBottomY
-                        if collapsed != isTitleCollapsed { isTitleCollapsed = collapsed }
+                    // Reports only when the title enters or leaves the visible scroll area, not every frame.
+                    .onScrollVisibilityChange(threshold: 0.5) { isVisible in
+                        isTitleCollapsed = !isVisible
                     }
                     .accessibilityIdentifier("studio.title")
                 Text("\(podcasts.count) \(podcasts.count == 1 ? "podcast" : "podcasts")")
@@ -101,9 +99,6 @@ struct StudioView: View {
                     .accessibilityIdentifier(
                         isTitleCollapsed ? "studio.collapsedTitle" : "studio.collapsedTitle.hidden"
                     )
-                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: {
-                        toolbarBottomY = $0
-                    }
             }
         }
         .task(id: name) {
