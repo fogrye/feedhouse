@@ -55,8 +55,7 @@ struct LibraryView: View {
                         }
                         .contextMenu {
                             PodcastActionMenu(
-                                episodes: libraryStore.snapshot.episodes.filter { $0.id.feedID == podcast.feedID },
-                                current: player.playback.identity?.episodeID ?? libraryStore.snapshot.current,
+                                feedID: podcast.feedID,
                                 player: player,
                                 isUnfollowing: viewModel.pendingUnfollows.contains(podcast.feedID),
                                 identifierPrefix: "library.podcast",

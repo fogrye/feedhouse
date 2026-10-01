@@ -39,17 +39,16 @@ struct EpisodeDownloadMenuItem: View {
 /// The Following menu's switch for leaving one podcast out of automatic downloads.
 struct PodcastAutoDownloadToggle: View {
     let podcastGUID: String
-    let onToggle: () -> Void
     @AppStorage(DownloadPreferences.excludedPodcastsKey) private var excludedData = Data()
 
     var body: some View {
         let included = !DownloadPreferences.decodeExcludedPodcasts(excludedData).contains(podcastGUID)
         Button {
-            onToggle()
             DownloadPreferences.setAutoDownload(!included, podcastGUID: podcastGUID)
         } label: {
-            FollowingMenuRow(title: "Auto-Download", systemImage: included ? "checkmark" : nil)
+            FollowingMenuLabel(title: "Auto-Download", isOn: included)
         }
+        .tint(.primary)
         .accessibilityValue(included ? "On" : "Off")
         .accessibilityIdentifier("podcast.autoDownload.toggle")
     }
