@@ -294,7 +294,7 @@ struct PlaybackSpeedButton: UIViewRepresentable {
         context.coordinator.parent = self
         let rate = player.playback.rate
         button.setTitle(speedControlHidden ? "" : PlaybackSpeedRates.text(rate), for: .normal)
-        button.setTitleColor(UIColor.label.withAlphaComponent(0.72), for: .normal)
+        button.setTitleColor(.label, for: .normal)
         button.accessibilityValue = PlaybackSpeedRates.text(rate)
         button.accessibilityElementsHidden = speedControlHidden
         if !menuOpen, context.coordinator.menuPresented {

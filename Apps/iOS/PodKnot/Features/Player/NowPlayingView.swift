@@ -411,7 +411,7 @@ private extension NowPlayingView {
                 .frame(width: 44, height: 28)
             Text("AirPlay")
                 .font(.caption2.weight(.medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color(uiColor: .secondaryLabel))
         }
         .frame(maxWidth: .infinity, minHeight: 56)
     }
@@ -422,11 +422,11 @@ private extension NowPlayingView {
             VStack(spacing: 4) {
                 Image(systemName: "list.bullet")
                     .font(.title3)
-                    .foregroundStyle(.tint)
+                    .foregroundStyle(.primary)
                     .frame(height: 28)
                 Text("Up Next")
                     .font(.caption2.weight(.medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color(uiColor: .secondaryLabel))
             }
             .frame(maxWidth: .infinity, minHeight: 56)
         }
@@ -441,7 +441,7 @@ private extension NowPlayingView {
             VStack(spacing: 4) {
                 Image(systemName: "ellipsis")
                     .font(.title3)
-                    .foregroundStyle(.tint)
+                    .foregroundStyle(.primary)
                     .frame(height: 28)
                 Text("More")
                     .font(.caption2.weight(.medium))
@@ -509,7 +509,7 @@ private extension NowPlayingView {
                         Image(systemName: "moon.fill")
                     }
                 }
-                .foregroundStyle(sleepIsActive ? AnyShapeStyle(.tint) : AnyShapeStyle(Color.primary.opacity(0.72)))
+                .foregroundStyle(sleepIsActive ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
                 .frame(width: 44, height: 44)
             }
         }

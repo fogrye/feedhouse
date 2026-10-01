@@ -12,9 +12,8 @@ struct AudioRoutePicker: UIViewRepresentable {
     }
 
     func updateUIView(_ picker: AVRoutePickerView, context _: Context) {
-        let tint = UIColor((AppTheme(rawValue: themeRawValue) ?? .petrol).primary)
-        picker.tintColor = tint
-        picker.activeTintColor = tint
+        picker.tintColor = .label
+        picker.activeTintColor = UIColor((AppTheme(rawValue: themeRawValue) ?? .petrol).primary)
     }
 }
 
