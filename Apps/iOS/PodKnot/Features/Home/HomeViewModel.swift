@@ -12,17 +12,22 @@ final class HomeViewModel {
 
     var markingPlayedFailed = false
 
-    /// Home reads only the recent pool, which holds every episode it can show (see `RecentEpisodes`).
-    private func followedEpisodes(in libraryStore: LibraryStore) -> [StoredEpisode] {
+    /// Home reads the recent pool by ID (see `RecentEpisodes`) and looks up only the episodes it may show, so a
+    /// change to any other episode, including progress on the one playing, doesn't redraw it.
+    private func followedPoolEpisodes(
+        in libraryStore: LibraryStore, where include: (EpisodeID) -> Bool
+    ) -> [StoredEpisode] {
         let followedFeedIDs = Set(libraryStore.podcasts.map(\.feedID))
-        return libraryStore.recentEpisodes.filter { followedFeedIDs.contains($0.id.feedID) }
+        return libraryStore.recentEpisodeIDs
+            .filter { followedFeedIDs.contains($0.feedID) && include($0) }
+            .compactMap { libraryStore.episode(id: $0) }
     }
 
     /// The episode in the player is left out: the mini player already offers it.
     func continueListening(in libraryStore: LibraryStore, current: EpisodeID?) -> [StoredEpisode] {
         let current = current ?? libraryStore.session.current
-        return followedEpisodes(in: libraryStore)
-            .filter { $0.isListened && !$0.isPlayed && $0.id != current }
+        return followedPoolEpisodes(in: libraryStore) { $0 != current }
+            .filter { $0.isListened && !$0.isPlayed }
             .sorted {
                 ($0.lastListenedAt ?? .distantPast, $0.publicationDate ?? .distantPast, $0.id.guid)
                     > ($1.lastListenedAt ?? .distantPast, $1.publicationDate ?? .distantPast, $1.id.guid)
@@ -36,10 +41,12 @@ final class HomeViewModel {
         let podcastsByFeed = Dictionary(
             uniqueKeysWithValues: libraryStore.podcasts.map { ($0.feedID, $0) }
         )
-        let counts = libraryStore.episodeCounts
-        return RecentEpisodeRules.newestFirst(followedEpisodes(in: libraryStore)).compactMap { _, episode in
-            guard let count = counts[episode.id.feedID], count.newestNew == episode.id,
-                  let podcast = podcastsByFeed[episode.id.feedID] else { return nil }
+        let counts = libraryStore.feedSummaries
+        let releases = followedPoolEpisodes(in: libraryStore) { counts[$0.feedID]?.newestNew == $0 }
+        return RecentEpisodeRules.newestFirst(releases).compactMap { _, episode in
+            guard let count = counts[episode.id.feedID], let podcast = podcastsByFeed[episode.id.feedID] else {
+                return nil
+            }
             return Release(podcast: podcast, episode: episode, count: count.new)
         }
     }

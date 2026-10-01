@@ -20,6 +20,9 @@ final class LibraryStore {
     @ObservationIgnored private var downloadsStorage: [EpisodeID: DownloadMetadata]
     @ObservationIgnored private var sessionStorage: PlaybackSessionState
     @ObservationIgnored private var recentStorage: RecentEpisodes
+    /// One observable cell per episode, so reading an episode by ID observes only that episode.
+    @ObservationIgnored private var entries: [EpisodeID: EpisodeEntry]
+    @ObservationIgnored private var membershipRevision = 0
 
     var podcasts: [StoredPodcast] {
         access(keyPath: \.podcasts)
@@ -30,25 +33,25 @@ final class LibraryStore {
         access(keyPath: \.feedSchedules)
         return feedSchedulesStorage
     }
-    /// Every episode in the library. Screens read `recentEpisodes` instead unless they list a whole feed or
-    /// the history: this slice republishes whenever any episode changes.
+    /// Every episode in the library. Screens read episodes by ID or through `recentEpisodeIDs` instead, unless
+    /// they list a whole feed or the history: this slice republishes whenever any episode changes.
     var allEpisodes: [StoredEpisode] {
         access(keyPath: \.allEpisodes)
         return episodesStorage
     }
     private var recent: RecentEpisodes {
-        access(keyPath: \.recentEpisodes)
+        access(keyPath: \.recentEpisodeIDs)
         return recentStorage
     }
-    /// The small pool most screens need (see `RecentEpisodes`).
-    var recentEpisodes: [StoredEpisode] {
-        access(keyPath: \.recentEpisodes)
-        return recentStorage.episodes
+    /// The small pool most screens need (see `RecentEpisodes`). It changes only when membership does.
+    var recentEpisodeIDs: [EpisodeID] {
+        access(keyPath: \.recentEpisodeIDs)
+        return recentStorage.episodeIDs
     }
-    /// Episode counts per feed; they change with the pool, so they are observed with it.
-    var episodeCounts: [FeedID: FeedEpisodeCounts] {
-        access(keyPath: \.recentEpisodes)
-        return recentStorage.countsByFeed
+    /// Each feed's counts and latest episodes; they change with the pool, so they are observed with it.
+    var feedSummaries: [FeedID: FeedEpisodeSummary] {
+        access(keyPath: \.recentEpisodeIDs)
+        return recentStorage.summaries
     }
     var downloads: [EpisodeID: DownloadMetadata] {
         access(keyPath: \.downloads)
@@ -86,6 +89,7 @@ final class LibraryStore {
         downloadsStorage = snapshot.downloads
         sessionStorage = snapshot.session
         recentStorage = snapshot.recent
+        entries = Dictionary(snapshot.episodes.map { ($0.id, EpisodeEntry($0)) }, uniquingKeysWith: { first, _ in first })
         self.libraryList = libraryList
     }
 
@@ -140,9 +144,10 @@ final class LibraryStore {
         }
         if let episodes = changes.episodes {
             withMutation(keyPath: \.allEpisodes) { episodesStorage = episodes }
+            applyEpisodeEntries(changed: changes.changedEpisodes, removed: changes.removedEpisodeIDs)
         }
         if let recent = changes.recent {
-            withMutation(keyPath: \.recentEpisodes) { recentStorage = recent }
+            withMutation(keyPath: \.recentEpisodeIDs) { recentStorage = recent }
         }
         if let downloads = changes.downloads {
             withMutation(keyPath: \.downloads) { downloadsStorage = downloads }
@@ -152,6 +157,25 @@ final class LibraryStore {
         }
         snapshotRevision &+= 1
         if !guidChanges.isEmpty { onPodcastGUIDsChanged?(guidChanges) }
+    }
+
+    /// Notifies only the screens showing an episode that changed, and those waiting for one that arrived.
+    private func applyEpisodeEntries(changed: [StoredEpisode], removed: Set<EpisodeID>) {
+        var membershipChanged = !removed.isEmpty
+        for episode in changed {
+            if let entry = entries[episode.id] {
+                entry.episode = episode
+            } else {
+                entries[episode.id] = EpisodeEntry(episode)
+                membershipChanged = true
+            }
+        }
+        for id in removed {
+            entries.removeValue(forKey: id)?.episode = nil
+        }
+        if membershipChanged {
+            withMutation(keyPath: \.membershipRevision) { membershipRevision &+= 1 }
+        }
     }
 
     static func podcastGUIDChanges(from old: [StoredPodcast], to new: [StoredPodcast]) -> [String: String] {
@@ -177,9 +201,12 @@ final class LibraryStore {
         return podcasts.first { $0.requestedURL == url || $0.effectiveURL == url }
     }
 
-    /// Looks in the recent pool first, so a screen showing a recent episode observes only the pool.
+    /// Observes only this episode, so a screen redraws when it changes and not when others do. A screen asking
+    /// for an episode the library doesn't have yet observes membership, to update when it arrives.
     func episode(id: EpisodeID) -> StoredEpisode? {
-        recentEpisodes.first { $0.id == id } ?? allEpisodes.first { $0.id == id }
+        if let entry = entries[id] { return entry.episode }
+        access(keyPath: \.membershipRevision)
+        return nil
     }
 
     func episode(podcastURL: URL, guid: String?, enclosureURL: URL?) -> StoredEpisode? {
@@ -442,5 +469,15 @@ final class LibraryStore {
 
     func markNotificationSubmitted(id: EpisodeID, enabledFeeds: Set<FeedID>) async throws -> Bool {
         try await submit { try $0.markNotificationSubmitted(id: id, enabledFeeds: enabledFeeds) }.value
+    }
+}
+
+/// One episode's observable cell in `LibraryStore`.
+@MainActor @Observable
+private final class EpisodeEntry {
+    var episode: StoredEpisode?
+
+    init(_ episode: StoredEpisode) {
+        self.episode = episode
     }
 }

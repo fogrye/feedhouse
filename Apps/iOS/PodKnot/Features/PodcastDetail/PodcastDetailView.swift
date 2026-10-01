@@ -56,7 +56,7 @@ struct PodcastDetailView: View {
             if let previewPodcast {
                 previewDetail(previewPodcast)
             } else if let podcast {
-                let episodeCount = libraryStore.episodeCounts[podcast.feedID]?.total ?? 0
+                let episodeCount = libraryStore.feedSummaries[podcast.feedID]?.total ?? 0
                 let hasEpisodeArchive = episodeCount > RecentEpisodes.latestPerFeed
                 let displayedEpisodes = viewModel.latestEpisodes(for: podcast.feedID, in: libraryStore)
 
@@ -695,7 +695,7 @@ struct PodcastActionMenu: View {
 
     var body: some View {
         // The counts come with the recent pool, so enabling the items doesn't read the podcast's episodes.
-        let counts = libraryStore.episodeCounts[feedID]
+        let counts = libraryStore.feedSummaries[feedID]
         Button("Play Latest", systemImage: "play.fill") {
             if let latest = latestEpisode() { player.playEpisode(latest) }
         }

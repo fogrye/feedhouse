@@ -246,6 +246,10 @@ struct LibrarySnapshotChanges: Sendable {
     var podcasts: [StoredPodcast]?
     var feedSchedules: [FeedID: FeedSchedule]?
     var episodes: [StoredEpisode]?
+    /// With `episodes`: the episodes that are new or differ, and those that are gone, so the store notifies only
+    /// screens showing them.
+    var changedEpisodes: [StoredEpisode] = []
+    var removedEpisodeIDs: Set<EpisodeID> = []
     var downloads: [EpisodeID: DownloadMetadata]?
     var session: PlaybackSessionState?
     var recent: RecentEpisodes?
@@ -258,16 +262,23 @@ struct LibrarySnapshotChanges: Sendable {
     init(from old: LibrarySnapshot, to new: LibrarySnapshot) {
         podcasts = new.podcasts == old.podcasts ? nil : new.podcasts
         feedSchedules = new.feedSchedules == old.feedSchedules ? nil : new.feedSchedules
-        episodes = new.episodes == old.episodes ? nil : new.episodes
+        if new.episodes != old.episodes {
+            episodes = new.episodes
+            let previous = Dictionary(old.episodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            changedEpisodes = new.episodes.filter { previous[$0.id] != $0 }
+            removedEpisodeIDs = Set(previous.keys).subtracting(new.episodes.map(\.id))
+        }
         downloads = new.downloads == old.downloads ? nil : new.downloads
         session = new.session == old.session ? nil : new.session
         recent = new.recent == old.recent ? nil : new.recent
     }
 }
 
-/// How many episodes a feed has, and how many arrived since its newest listened one.
-struct FeedEpisodeCounts: Equatable, Sendable {
+/// A feed's episode counts and latest episodes, so screens don't read the feed's episodes to find them.
+struct FeedEpisodeSummary: Equatable, Sendable {
     let total: Int
+    /// The newest `RecentEpisodes.latestPerFeed` episodes, newest first.
+    let latest: [EpisodeID]
     /// Unlistened, unscheduled episodes newer than the newest listened one; zero until one has been listened to.
     let new: Int
     /// What Queue to Catch Up would add: like `new`, but a feed never listened to counts all its episodes.
@@ -278,20 +289,21 @@ struct FeedEpisodeCounts: Equatable, Sendable {
 
 /// The small pool of episodes most screens show, so they don't observe the whole library: each feed's latest
 /// episodes and its newest new one, the most recently listened unfinished ones, and everything current, queued
-/// or downloaded. Built on the database actor with the rest of the snapshot.
+/// or downloaded. Built on the database actor with the rest of the snapshot. It holds IDs, so it changes only
+/// when membership or counts do; screens read each episode by ID and redraw only for the ones they show.
 struct RecentEpisodes: Equatable, Sendable {
     static let latestPerFeed = 5
     static let inProgressLimit = 10
 
     /// In library order, like `LibrarySnapshot.episodes`, so newest-first ties break the same way.
-    let episodes: [StoredEpisode]
-    let countsByFeed: [FeedID: FeedEpisodeCounts]
+    let episodeIDs: [EpisodeID]
+    let summaries: [FeedID: FeedEpisodeSummary]
 
     init(podcasts: [StoredPodcast], episodes: [StoredEpisode], session: PlaybackSessionState) {
         let followed = Set(podcasts.map(\.feedID))
         let scheduled = session.scheduledEpisodeIDs
         var members = scheduled
-        var shown: [FeedID: Int] = [:]
+        var latest: [FeedID: [EpisodeID]] = [:]
         var totals: [FeedID: Int] = [:]
         var newCounts: [FeedID: Int] = [:]
         var newestNew: [FeedID: EpisodeID] = [:]
@@ -301,8 +313,8 @@ struct RecentEpisodes: Equatable, Sendable {
             totals[feedID, default: 0] += 1
             if episode.download != nil { members.insert(episode.id) }
             guard followed.contains(feedID) else { continue }
-            if shown[feedID, default: 0] < Self.latestPerFeed {
-                shown[feedID, default: 0] += 1
+            if latest[feedID, default: []].count < Self.latestPerFeed {
+                latest[feedID, default: []].append(episode.id)
                 members.insert(episode.id)
             }
             guard !reachedListened.contains(feedID) else { continue }
@@ -324,11 +336,12 @@ struct RecentEpisodes: Equatable, Sendable {
             }
             .prefix(Self.inProgressLimit)
         members.formUnion(inProgress.map(\.id))
-        self.episodes = episodes.filter { members.contains($0.id) }
-        countsByFeed = totals.reduce(into: [:]) { counts, entry in
+        episodeIDs = episodes.lazy.map(\.id).filter { members.contains($0) }
+        summaries = totals.reduce(into: [:]) { summaries, entry in
             let isNew = reachedListened.contains(entry.key)
-            counts[entry.key] = FeedEpisodeCounts(
+            summaries[entry.key] = FeedEpisodeSummary(
                 total: entry.value,
+                latest: latest[entry.key, default: []],
                 new: isNew ? newCounts[entry.key, default: 0] : 0,
                 catchUp: newCounts[entry.key, default: 0],
                 newestNew: isNew ? newestNew[entry.key] : nil

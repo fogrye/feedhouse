@@ -15,10 +15,9 @@ final class PodcastDetailViewModel {
     var showsStudio = false
     var showsAbout = false
 
-    /// The feed's latest episodes, from the recent pool, which always holds each followed feed's latest five.
+    /// The feed's latest episodes, read by ID so the page redraws only when one of them changes.
     func latestEpisodes(for feedID: FeedID, in library: LibraryStore) -> [StoredEpisode] {
-        let episodes = library.recentEpisodes.filter { $0.id.feedID == feedID }
-        return RecentEpisodeRules.newestFirst(episodes).prefix(RecentEpisodes.latestPerFeed).map(\.element)
+        (library.feedSummaries[feedID]?.latest ?? []).compactMap { library.episode(id: $0) }
     }
 
     func previewEpisodes(_ podcast: Podcast) -> [Episode] {

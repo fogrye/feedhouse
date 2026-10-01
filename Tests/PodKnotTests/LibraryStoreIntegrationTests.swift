@@ -440,15 +440,15 @@ final class LibraryStoreIntegrationTests: XCTestCase {
         XCTAssertEqual(PodcastDetailViewModel().latestEpisodes(for: feedID, in: store).map(\.id),
                        RecentEpisodeRules.newestFirst(store.allEpisodes.filter { $0.id.feedID == feedID })
                            .prefix(5).map(\.element.id))
-        XCTAssertEqual(store.episodeCounts[feedID]?.total, 30)
-        XCTAssertEqual(store.episodeCounts[feedID]?.catchUp, 11)
-        XCTAssertLessThan(store.recentEpisodes.count, store.allEpisodes.count)
+        XCTAssertEqual(store.feedSummaries[feedID]?.total, 30)
+        XCTAssertEqual(store.feedSummaries[feedID]?.catchUp, 11)
+        XCTAssertLessThan(store.recentEpisodeIDs.count, store.allEpisodes.count)
     }
 
     @MainActor
     func testOldQueuedAndDownloadedEpisodesAreInThePool() async throws {
         let (store, feedID, _) = try await libraryBeyondThePoolLimits()
-        let pool = Set(store.recentEpisodes.map(\.id))
+        let pool = Set(store.recentEpisodeIDs)
         XCTAssertTrue(pool.contains(EpisodeID(feedID: feedID, guid: "e27")))
         XCTAssertTrue(pool.contains(EpisodeID(feedID: feedID, guid: "e28")))
         XCTAssertTrue(pool.contains(try XCTUnwrap(store.session.current)))
@@ -459,7 +459,7 @@ final class LibraryStoreIntegrationTests: XCTestCase {
         let (store, feedID, _) = try await libraryBeyondThePoolLimits()
         let old = EpisodeID(feedID: feedID, guid: "e27")
         try await store.setQueue([])
-        XCTAssertFalse(store.recentEpisodes.contains { $0.id == old })
+        XCTAssertFalse(store.recentEpisodeIDs.contains(old))
         XCTAssertEqual(store.episode(id: old)?.id, old)
     }
 
@@ -475,7 +475,7 @@ final class LibraryStoreIntegrationTests: XCTestCase {
     }
 
     @MainActor
-    func testPeriodicCheckpointPublishesTheEpisodesPoolAndSession() async throws {
+    func testPeriodicCheckpointPublishesTheEpisodesAndSessionButNotThePool() async throws {
         let (store, feedID, _) = try await libraryBeyondThePoolLimits()
         let selected = try await store.selectPlaybackEpisode(EpisodeID(feedID: feedID, guid: "e29"))
         let selection = try XCTUnwrap(selected)
@@ -487,7 +487,45 @@ final class LibraryStoreIntegrationTests: XCTestCase {
                 token: selection.token, position: 30, mediaDuration: 80, occurredAt: Date(), reason: .periodic
             ), metadata: metadata).value
         }
-        XCTAssertEqual(published, ["episodes", "recent", "session"])
+        XCTAssertEqual(published, ["episodes", "session"])
+    }
+
+    /// Progress on the playing episode notifies screens showing it, not those showing other episodes or Home.
+    @MainActor
+    func testPeriodicCheckpointNotifiesOnlyThePlayingEpisode() async throws {
+        let (store, feedID, _) = try await libraryBeyondThePoolLimits()
+        let playing = EpisodeID(feedID: feedID, guid: "e29")
+        let selected = try await store.selectPlaybackEpisode(playing)
+        let selection = try XCTUnwrap(selected)
+        let changed = ChangedSlices()
+        let home = HomeViewModel()
+        let reads: [(String, () -> Void)] = [
+            ("playing", { _ = store.episode(id: playing) }),
+            ("other", { _ = store.episode(id: EpisodeID(feedID: feedID, guid: "e05")) }),
+            ("continueListening", { _ = home.continueListening(in: store, current: playing) }),
+            ("newReleases", { _ = home.newReleases(in: store) }),
+            ("podcastPage", { _ = PodcastDetailViewModel().latestEpisodes(for: feedID, in: store) })
+        ]
+        for (name, read) in reads {
+            withObservationTracking(read) { changed.insert(name) }
+        }
+        try await store.enqueuePlaybackCheckpoint(PlaybackCheckpoint(
+            token: selection.token, position: 30, mediaDuration: 80, occurredAt: Date(), reason: .periodic
+        ), metadata: PlaybackSessionMetadata(
+            queue: store.session.queue, rate: 1, sleepDeadline: nil, sleepEndEpisode: nil
+        )).value
+        XCTAssertEqual(changed.names, ["playing"])
+        XCTAssertEqual(store.episode(id: playing)?.progress, 30)
+    }
+
+    @MainActor
+    func testLookingUpAnEpisodeThatArrivesLaterIsNotified() async throws {
+        let store = try await LibraryStore.open(inMemory: true)
+        let changed = ChangedSlices()
+        let missing = EpisodeID(feedID: FeedID(rawValue: "unknown"), guid: "one")
+        withObservationTracking({ _ = store.episode(id: missing) }, onChange: { changed.insert("lookup") })
+        _ = try await store.follow(podcast)
+        XCTAssertEqual(changed.names, ["lookup"])
     }
 
     /// Feed "big": 30 episodes, e00 newest. e12...e23 are part-listened (more than the pool keeps), so e00...e11
@@ -583,7 +621,7 @@ final class LibraryStoreIntegrationTests: XCTestCase {
             ("podcasts", { _ = store.podcasts }),
             ("feedSchedules", { _ = store.feedSchedules }),
             ("episodes", { _ = store.allEpisodes }),
-            ("recent", { _ = store.recentEpisodes }),
+            ("recent", { _ = store.recentEpisodeIDs }),
             ("downloads", { _ = store.downloads }),
             ("session", { _ = store.session })
         ]
