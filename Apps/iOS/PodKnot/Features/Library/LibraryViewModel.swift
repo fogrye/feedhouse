@@ -5,10 +5,8 @@ import PodKnotCore
 @MainActor @Observable
 final class LibraryViewModel {
     var searchText = ""
-    var presentingAddPodcast = false
     var unfollowFailed = false
     var pendingUnfollows: Set<FeedID> = []
-    var selectedStudio: StudioRoute?
 
     func podcasts(in libraryStore: LibraryStore) -> [StoredPodcast] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -25,12 +23,6 @@ final class LibraryViewModel {
         guard let author = podcast.author, !author.isEmpty else { return nil }
         return directory.podcasts(for: author, library: libraryStore.snapshot.podcasts).count > 1
             ? author : nil
-    }
-
-    func openStudio(for podcast: StoredPodcast) {
-        if let author = podcast.author {
-            selectedStudio = StudioRoute(name: author)
-        }
     }
 
     func unfollow(_ podcast: StoredPodcast, libraryStore: LibraryStore) {

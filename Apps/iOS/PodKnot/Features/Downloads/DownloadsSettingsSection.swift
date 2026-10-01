@@ -3,8 +3,6 @@ import SwiftUI
 /// Settings' Downloads section: the settings people change most, so they aren't only reachable from Download
 /// Settings. The downloaded episodes themselves live in Library.
 struct DownloadsSettingsSection: View {
-    let onPlaybackDockScroll: @MainActor @Sendable (PlaybackDockScrollDirection) -> Void
-
     @AppStorage(DownloadPreferences.autoDownloadKey) private var autoDownload = false
     @AppStorage(DownloadPreferences.wifiOnlyKey) private var wifiOnly = true
     @AppStorage(DownloadPreferences.playedCleanupKey) private var playedCleanup = PlayedDownloadCleanup.afterOneDay
@@ -32,9 +30,7 @@ struct DownloadsSettingsSection: View {
             Toggle("Transcribe downloads while charging", isOn: $overnightTranscription)
                 .accessibilityIdentifier("settings.downloads.overnightTranscription")
 
-            NavigationLink("Download Settings") {
-                DownloadSettingsView(onPlaybackDockScroll: onPlaybackDockScroll)
-            }
+            NavigationLink("Download Settings", value: SettingsRoute.downloadSettings)
             .accessibilityIdentifier("settings.downloads.settings")
         } header: {
             Text("Downloads")

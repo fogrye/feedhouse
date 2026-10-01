@@ -14,8 +14,9 @@ struct LibraryView: View {
     @Environment(StudioDirectory.self) private var studioDirectory
     @Environment(DiscoveryClients.self) private var discoveryClients
 
+    @Environment(\.pushNavigationRoute) private var push
+
     @State private var viewModel = LibraryViewModel()
-    @State private var shortcut: LibraryShortcut?
 
     var body: some View {
         let visiblePodcasts = viewModel.podcasts(in: libraryStore)
@@ -27,7 +28,7 @@ struct LibraryView: View {
                     Text("Add a podcast to start your library.")
                 } actions: {
                     Button("Add Podcast") {
-                        viewModel.presentingAddPodcast = true
+                        push(LibraryRoute.addPodcast)
                     }
                     .accessibilityIdentifier("library.addPodcast")
                 }
@@ -62,7 +63,7 @@ struct LibraryView: View {
                                 studioName: viewModel.studioName(
                                     for: podcast, directory: studioDirectory, libraryStore: libraryStore
                                 ),
-                                openStudio: { viewModel.openStudio(for: podcast) },
+                                openStudio: { if let author = podcast.author { push(LibraryRoute.studio(author)) } },
                                 unfollow: { viewModel.unfollow(podcast, libraryStore: libraryStore) }
                             )
                         }
@@ -99,7 +100,7 @@ struct LibraryView: View {
             if !libraryStore.libraryList.podcasts.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        viewModel.presentingAddPodcast = true
+                        push(LibraryRoute.addPodcast)
                     } label: {
                         Image(systemName: "plus")
                     }
@@ -107,9 +108,6 @@ struct LibraryView: View {
                     .accessibilityIdentifier("library.addPodcast")
                 }
             }
-        }
-        .navigationDestination(isPresented: $viewModel.presentingAddPodcast) {
-            AddPodcastView(clients: discoveryClients, onPlaybackDockScroll: onPlaybackDockScroll)
         }
         .alert("Couldn’t Unfollow Podcast", isPresented: $viewModel.unfollowFailed) {
             Button("OK", role: .cancel) {}
@@ -119,16 +117,17 @@ struct LibraryView: View {
         .navigationDestination(for: FeedID.self) { feedID in
             PodcastDetailView(feedID: feedID, onPlaybackDockScroll: onPlaybackDockScroll)
         }
-        .navigationDestination(item: $shortcut) { shortcut in
-            switch shortcut {
+        .navigationDestination(for: LibraryRoute.self) { route in
+            switch route {
             case .downloads:
                 DownloadsView(onPlaybackDockScroll: onPlaybackDockScroll)
             case .history:
                 HistoryView(onPlaybackDockScroll: onPlaybackDockScroll)
+            case .studio(let name):
+                StudioView(name: name, onPlaybackDockScroll: onPlaybackDockScroll)
+            case .addPodcast:
+                AddPodcastView(clients: discoveryClients, onPlaybackDockScroll: onPlaybackDockScroll)
             }
-        }
-        .navigationDestination(item: $viewModel.selectedStudio) { studio in
-            StudioView(name: studio.name, onPlaybackDockScroll: onPlaybackDockScroll)
         }
     }
 
@@ -146,9 +145,9 @@ struct LibraryView: View {
         .listRowSeparator(.hidden)
     }
 
-    private func shortcutPill(_ title: String, systemImage: String, destination: LibraryShortcut) -> some View {
+    private func shortcutPill(_ title: String, systemImage: String, destination: LibraryRoute) -> some View {
         Button {
-            shortcut = destination
+            push(destination)
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: systemImage)
@@ -169,9 +168,12 @@ struct LibraryView: View {
 
 }
 
-private enum LibraryShortcut: Hashable {
+/// Library's screens, pushed through the tab's path so reselecting Library pops them.
+private enum LibraryRoute: Hashable {
     case downloads
     case history
+    case studio(String)
+    case addPodcast
 }
 
 #if DEBUG

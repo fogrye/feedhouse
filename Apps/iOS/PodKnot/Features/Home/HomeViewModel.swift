@@ -3,13 +3,6 @@ import PodKnotCore
 
 @MainActor @Observable
 final class HomeViewModel {
-    enum ReleaseRoute: Hashable, Identifiable {
-        case episode(EpisodeID)
-        case podcast(FeedID)
-
-        var id: Self { self }
-    }
-
     struct Release: Identifiable {
         let podcast: StoredPodcast
         let episode: StoredEpisode
@@ -18,7 +11,6 @@ final class HomeViewModel {
     }
 
     var markingPlayedFailed = false
-    var selectedRelease: ReleaseRoute?
 
     private func followedEpisodes(in libraryStore: LibraryStore) -> [StoredEpisode] {
         let followedFeedIDs = Set(libraryStore.snapshot.podcasts.map(\.feedID))
@@ -57,9 +49,11 @@ final class HomeViewModel {
         return releases
     }
 
-    func select(_ release: Release) {
-        selectedRelease = release.count == 1
-            ? .episode(release.episode.id) : .podcast(release.podcast.feedID)
+    /// A single new episode opens directly; several open the podcast at its latest episodes.
+    func route(for release: Release) -> any Hashable {
+        release.count == 1
+            ? AppShellViewModel.EpisodeRoute(episodeID: release.episode.id)
+            : AppShellViewModel.PodcastRoute(feedID: release.podcast.feedID, scrollToLatestEpisodes: true)
     }
 
     func play(_ episodeID: EpisodeID, player: PlayerProxy) {

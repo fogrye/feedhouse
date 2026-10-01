@@ -12,6 +12,7 @@ struct QueueView: View {
     @Environment(LibraryStore.self) private var libraryStore
     @Environment(PlayerProxy.self) private var player
     @Environment(EpisodeActions.self) private var episodeActions
+    @Environment(\.pushNavigationRoute) private var push
 
     @State private var viewModel = QueueViewModel()
     var body: some View {
@@ -41,24 +42,31 @@ struct QueueView: View {
                         let isPlayed = viewModel.isPlayed(row.episodeID, libraryStore: libraryStore)
 
                         HStack(spacing: 0) {
-                            Button {
-                                player.playQueued(row.episodeID)
-                            } label: {
-                                EpisodeRow(
-                                    title: row.title,
-                                    subtitle: viewModel.queueSubtitle(
-                                        for: row.episodeID, libraryStore: libraryStore
-                                    ),
-                                    artworkURL: row.artworkURL,
-                                    state: .queued,
-                                    showsAction: false
-                                )
+                            EpisodeRow(
+                                title: row.title,
+                                subtitle: viewModel.queueSubtitle(
+                                    for: row.episodeID, libraryStore: libraryStore
+                                ),
+                                artworkURL: row.artworkURL,
+                                state: .queued,
+                                showsAction: false
+                            )
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            // A hidden link makes the row open the episode without List adding a disclosure chevron.
+                            .background {
+                                if !viewModel.editMode.isEditing {
+                                    NavigationLink(value: AppShellViewModel.EpisodeRoute(episodeID: row.episodeID)) {
+                                        EmptyView()
+                                    }
+                                    .opacity(0)
+                                }
                             }
-                            .buttonStyle(.plain)
+                            .accessibilityElement(children: .combine)
+                            .accessibilityAddTraits(.isButton)
                             .accessibilityIdentifier(viewModel.queueIdentifier(for: row.episodeID))
                             .accessibilityLabel("\(row.title), \(row.podcastTitle)")
                             .accessibilityValue("Position \(index + 1) of \(player.queue.count)")
-                            .accessibilityHint("Plays this episode now.")
+                            .accessibilityHint("Opens episode details.")
                             if !viewModel.editMode.isEditing {
                                 Button {
                                     player.playQueued(row.episodeID)
@@ -70,6 +78,7 @@ struct QueueView: View {
                                     }
                                     .frame(width: 52, height: 52)
                                 }
+                                .buttonStyle(.borderless)
                                 .foregroundStyle(Color.accentColor)
                                 .accessibilityLabel("Play \(row.title) now")
                                 .accessibilityIdentifier("queue.playQueued")
@@ -128,20 +137,14 @@ struct QueueView: View {
                             .accessibilityIdentifier(isPlayed ? "queue.markUnplayed" : "queue.markPlayed")
                             .disabled(episodeActions.pendingPlayedMutations.contains(row.episodeID))
                             EpisodeDownloadMenuItem(episodeID: row.episodeID)
-                            NavigationLink {
-                                EpisodeDetailView(
-                                    episodeID: row.episodeID,
-                                    onPlaybackDockScroll: onPlaybackDockScroll
-                                )
+                            Button {
+                                push(AppShellViewModel.EpisodeRoute(episodeID: row.episodeID))
                             } label: {
                                 Label("Episode Info", systemImage: "info.circle")
                             }
                             .accessibilityIdentifier("queue.episodeInfo")
-                            NavigationLink {
-                                PodcastDetailView(
-                                    feedID: row.episodeID.feedID,
-                                    onPlaybackDockScroll: onPlaybackDockScroll
-                                )
+                            Button {
+                                push(AppShellViewModel.PodcastRoute(feedID: row.episodeID.feedID))
                             } label: {
                                 Label("View Podcast", systemImage: "mic")
                             }
@@ -192,6 +195,7 @@ struct QueueView: View {
                 .playbackDockScrollBehavior(onDirection: onPlaybackDockScroll)
             }
         }
+        .episodeRouteDestinations(onPlaybackDockScroll: onPlaybackDockScroll)
         .navigationTitle(viewModel.editMode.isEditing ? "Edit Up Next" : "Up Next")
         .navigationBarTitleDisplayMode(viewModel.editMode.isEditing ? .inline : .large)
         .toolbar {

@@ -30,6 +30,7 @@ struct AppShell: View {
                     withAnimation(.easeInOut(duration: 0.25)) { isDockHidden = hidden }
                 }
                 .environment(\.selectPlaybackDockTab) { viewModel.selectDockTab($0) }
+                .environment(\.pushNavigationRoute) { viewModel.push($0) }
         }
         .overlay(alignment: .bottom) {
             PlaybackDock(
@@ -108,19 +109,6 @@ struct AppShell: View {
     private var homeTab: some View {
         NavigationStack(path: $viewModel.homePath) {
             HomeView(onPlaybackDockScroll: { updatePlaybackDock(for: $0) })
-                .navigationDestination(for: AppShellViewModel.EpisodeRoute.self) { route in
-                    EpisodeDetailView(
-                        episodeID: route.episodeID,
-                        initiallyShowsNotes: route.initiallyShowsNotes,
-                        onPlaybackDockScroll: { updatePlaybackDock(for: $0) }
-                    )
-                }
-                .navigationDestination(for: AppShellViewModel.PodcastRoute.self) { route in
-                    PodcastDetailView(
-                        feedID: route.feedID,
-                        onPlaybackDockScroll: { updatePlaybackDock(for: $0) }
-                    )
-                }
         }
     }
 
@@ -134,14 +122,12 @@ struct AppShell: View {
         NavigationStack(path: $viewModel.upNextPath) {
             QueueView(onPlaybackDockScroll: { updatePlaybackDock(for: $0) })
         }
-        .id(viewModel.upNextStackReset)
     }
 
     private var settingsTab: some View {
         NavigationStack(path: $viewModel.settingsPath) {
             SettingsView(onPlaybackDockScroll: { updatePlaybackDock(for: $0) })
         }
-        .id(viewModel.settingsStackReset)
     }
 
     private func updatePlaybackDock(for direction: PlaybackDockScrollDirection) {

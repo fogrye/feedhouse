@@ -29,9 +29,7 @@ struct SettingsView: View {
             }
 
             Section("Appearance") {
-                NavigationLink {
-                    ThemeView(onPlaybackDockScroll: onPlaybackDockScroll)
-                } label: {
+                NavigationLink(value: SettingsRoute.theme) {
                     HStack {
                         Text("Theme")
                         Spacer()
@@ -49,9 +47,7 @@ struct SettingsView: View {
             }
 
             Section("SYNC & STORAGE") {
-                NavigationLink {
-                    LibraryStorageView()
-                } label: {
+                NavigationLink(value: SettingsRoute.libraryStorage) {
                     HStack {
                         VStack(alignment: .leading) {
                             Text("On this iPhone")
@@ -64,9 +60,7 @@ struct SettingsView: View {
                 }
                 .accessibilityIdentifier("settings.sync.local")
 
-                NavigationLink {
-                    GPodderSettingsView()
-                } label: {
+                NavigationLink(value: SettingsRoute.gPodder) {
                     HStack {
                         VStack(alignment: .leading) {
                             Text("gPodder Sync Server")
@@ -89,7 +83,7 @@ struct SettingsView: View {
                 .accessibilityIdentifier("settings.subscriptions.export")
             }
 
-            DownloadsSettingsSection(onPlaybackDockScroll: onPlaybackDockScroll)
+            DownloadsSettingsSection()
 
             Section {
                 LabeledContent(
@@ -125,9 +119,7 @@ struct SettingsView: View {
 
             if Diagnostics.isEnabled {
                 Section {
-                    NavigationLink {
-                        DiagnosticsView()
-                    } label: {
+                    NavigationLink(value: SettingsRoute.diagnostics) {
                         Label("Diagnostics", systemImage: "stethoscope")
                     }
                     .accessibilityIdentifier("settings.diagnostics")
@@ -156,6 +148,15 @@ struct SettingsView: View {
         } message: {
             Text(viewModel.exportError ?? "")
         }
+        .navigationDestination(for: SettingsRoute.self) { route in
+            switch route {
+            case .theme: ThemeView(onPlaybackDockScroll: onPlaybackDockScroll)
+            case .libraryStorage: LibraryStorageView()
+            case .gPodder: GPodderSettingsView()
+            case .downloadSettings: DownloadSettingsView(onPlaybackDockScroll: onPlaybackDockScroll)
+            case .diagnostics: DiagnosticsView()
+            }
+        }
         .navigationTitle("Settings")
     }
 
@@ -180,6 +181,15 @@ struct SettingsView: View {
     }
 }
 
+
+/// Settings' screens, pushed by value so reselecting the Settings tab pops them.
+enum SettingsRoute: Hashable {
+    case theme
+    case libraryStorage
+    case gPodder
+    case downloadSettings
+    case diagnostics
+}
 
 private struct SubscriptionShareSheet: UIViewControllerRepresentable {
     let url: URL

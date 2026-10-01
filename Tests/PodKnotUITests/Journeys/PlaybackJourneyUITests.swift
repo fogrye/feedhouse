@@ -11,7 +11,8 @@ final class PlaybackJourneyUITests: PodKnotUITestCase, @unchecked Sendable {
         }
 
         step("Select C from Up Next and keep interrupted A ahead of B") {
-            let third = queueRow("atlas-003", on: .upNext)
+            // Only the row's Next control plays; the rest of the row opens episode details.
+            let third = app.buttons["Play Third Horizon now"]
             XCTAssertTrue(third.waitForExistence(timeout: 5))
             XCTAssertTrue(third.isHittable)
             third.tap()

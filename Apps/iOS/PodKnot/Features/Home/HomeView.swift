@@ -12,6 +12,7 @@ struct HomeView: View {
     @Environment(LibraryStore.self) private var libraryStore
     @Environment(PlayerProxy.self) private var player
     @Environment(EpisodeActions.self) private var episodeActions
+    @Environment(\.pushNavigationRoute) private var push
     @State private var viewModel = HomeViewModel()
 
     var body: some View {
@@ -100,18 +101,7 @@ struct HomeView: View {
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle("Home")
         .navigationBarTitleDisplayMode(.large)
-        .navigationDestination(item: $viewModel.selectedRelease) { route in
-            switch route {
-            case .episode(let id):
-                EpisodeDetailView(episodeID: id, onPlaybackDockScroll: onPlaybackDockScroll)
-            case .podcast(let id):
-                PodcastDetailView(
-                    feedID: id,
-                    scrollToLatestEpisodes: true,
-                    onPlaybackDockScroll: onPlaybackDockScroll
-                )
-            }
-        }
+        .episodeRouteDestinations(onPlaybackDockScroll: onPlaybackDockScroll)
         .alert("Couldn’t Mark Episode as Played", isPresented: $viewModel.markingPlayedFailed) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -124,7 +114,7 @@ struct HomeView: View {
         let episode = release.episode
         let count = release.count
         return Button {
-            viewModel.select(release)
+            push(viewModel.route(for: release))
         } label: {
             releaseCardContent(podcast: podcast, episode: episode, count: count)
                 .accessibilityElement(children: .combine)
@@ -219,9 +209,7 @@ struct HomeView: View {
             }
             // A hidden link makes the whole row open the episode without List adding a disclosure chevron.
             .background {
-                NavigationLink {
-                    EpisodeDetailView(episodeID: episode.id, onPlaybackDockScroll: onPlaybackDockScroll)
-                } label: {
+                NavigationLink(value: AppShellViewModel.EpisodeRoute(episodeID: episode.id)) {
                     EmptyView()
                 }
                 .opacity(0)

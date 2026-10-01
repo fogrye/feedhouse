@@ -2,11 +2,6 @@ import PodKnotCore
 import SwiftUI
 import UIKit
 
-struct StudioRoute: Hashable, Identifiable {
-    let name: String
-    var id: String { name }
-}
-
 struct StudioView: View {
     let name: String
     let onPlaybackDockScroll: @MainActor @Sendable (PlaybackDockScrollDirection) -> Void
