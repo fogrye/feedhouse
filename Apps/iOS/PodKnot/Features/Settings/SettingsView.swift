@@ -15,17 +15,28 @@ struct SettingsView: View {
     @AppStorage(DurationDisplayStyle.storageKey)
     private var durationDisplayStyleRawValue = DurationDisplayStyle.hoursMinutesSeconds.rawValue
     @AppStorage(PlaybackPreferences.defaultRateKey) private var defaultRate = 1.0
+    @AppStorage(PlaybackPreferences.keepInterruptedEpisodeKey) private var keepsInterruptedEpisode = false
     @State private var viewModel = SettingsViewModel()
 
     var body: some View {
         Form {
-            Section("Playback") {
+            Section {
                 Picker("Default Playback Speed", selection: $defaultRate) {
                     ForEach(defaultRateOptions, id: \.self) { rate in
                         Text(rateLabel(rate)).tag(rate)
                     }
                 }
                 .accessibilityIdentifier("settings.rate")
+
+                Toggle("Queue Interrupted Episode", isOn: $keepsInterruptedEpisode)
+                    .accessibilityIdentifier("settings.keepInterruptedEpisode")
+            } header: {
+                Text("Playback")
+            } footer: {
+                Text(keepsInterruptedEpisode
+                    ? "Playing an episode from outside Up Next moves the current one to the top of the queue."
+                    : "Playing an episode from outside Up Next replaces the current one. "
+                        + "Episodes played from Up Next always keep the current one queued.")
             }
 
             Section("Appearance") {

@@ -7,10 +7,16 @@ enum PlaybackPreferences {
     /// A speed the listener dialled in that replaces the nearest preset in the speed dial.
     static let customRateKey = "playback.customRate"
     static let showTotalDurationKey = "playback.showTotalDuration"
+    /// Playing another episode moves the interrupted one to the front of the queue instead of dropping it.
+    static let keepInterruptedEpisodeKey = "playback.keepInterruptedEpisode"
 
     static func defaultRate(in defaults: UserDefaults = .standard) -> Double {
         let rate = defaults.double(forKey: defaultRateKey)
         return rate.isFinite && rate > 0 ? rate : 1
+    }
+
+    static func keepsInterruptedEpisode(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: keepInterruptedEpisodeKey)
     }
 }
 
@@ -26,6 +32,7 @@ enum SyncedSettings {
         PlaybackPreferences.defaultRateKey,
         PlaybackPreferences.customRateKey,
         PlaybackPreferences.showTotalDurationKey,
+        PlaybackPreferences.keepInterruptedEpisodeKey,
         NotificationPreferences.enabledPodcastsKey,
     ]).union(DownloadPreferences.syncedKeys)
 

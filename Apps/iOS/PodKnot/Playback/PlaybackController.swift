@@ -11,6 +11,7 @@ final class PlaybackController {
     private let engine: any PlaybackEngine
     let listeningStatistics: ListeningStatistics
     private let defaultRate: () -> Double
+    private let keepsInterruptedEpisode: () -> Bool
     private let now: () -> Date
     private weak var proxy: PlayerProxy?
     private weak var systemAudioBridge: SystemAudioBridge?
@@ -62,10 +63,12 @@ final class PlaybackController {
         engine: any PlaybackEngine,
         statistics: ListeningStatistics = ListeningStatistics(),
         defaultRate: @escaping () -> Double = { 1 },
+        keepsInterruptedEpisode: @escaping () -> Bool = { false },
         now: @escaping () -> Date = Date.init
     ) {
         self.library = library
         self.defaultRate = defaultRate
+        self.keepsInterruptedEpisode = keepsInterruptedEpisode
         self.downloads = downloads
         self.engine = engine
         self.listeningStatistics = statistics
@@ -147,7 +150,9 @@ final class PlaybackController {
         let replay = source.isPlayed || (didReachEnd && current?.episodeID == episodeID)
         let startingPosition = startingAt.map { ProgressRules.clampedPosition($0, duration: source.duration) }
             ?? (replay ? 0 : source.restoredPosition)
-        if queue.upcoming.contains(episodeID) {
+        // Playing a queued episode always keeps the interrupted one first in the queue; any other episode
+        // does too when the listener chose to, and otherwise replaces it.
+        if queue.upcoming.contains(episodeID) || keepsInterruptedEpisode() {
             start(source, position: startingPosition, shouldPlay: true,
                   selectingQueuedEpisode: true, forceReplay: replay, explicitStart: startingAt != nil)
         } else {
