@@ -95,7 +95,7 @@ final class AppShellViewModel {
         playerPresentation.dismiss()
         selection = .home
         if let episodeID = route.episodeID,
-           libraryStore.episodes.contains(where: { $0.id == episodeID }) {
+           libraryStore.episode(id: episodeID) != nil {
             homePath.append(EpisodeRoute(episodeID: episodeID, initiallyShowsNotes: false))
         } else {
             homePath.append(PodcastRoute(feedID: route.feedID))

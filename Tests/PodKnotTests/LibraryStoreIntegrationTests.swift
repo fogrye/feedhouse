@@ -132,7 +132,7 @@ final class LibraryStoreIntegrationTests: XCTestCase {
             let path = directory.appendingPathComponent("v\(version).store")
             try seedLegacyStore(version: version, url: path)
             let library = try await LibraryStore.open(storeURL: path)
-            let episode = try XCTUnwrap(library.episodes.first)
+            let episode = try XCTUnwrap(library.allEpisodes.first)
             XCTAssertEqual(episode.progress, 19)
             XCTAssertEqual(episode.listening.position, 19)
             XCTAssertGreaterThan(episode.listening.furthestPosition, 0)
@@ -188,7 +188,7 @@ final class LibraryStoreIntegrationTests: XCTestCase {
         )
         try FileManager.default.copyItem(at: fixture, to: storeURL)
         let library = try await LibraryStore.open(storeURL: storeURL)
-        let episode = try XCTUnwrap(library.episodes.first)
+        let episode = try XCTUnwrap(library.allEpisodes.first)
         XCTAssertEqual(episode.title, "Historical episode")
         XCTAssertEqual(episode.progress, 19)
         XCTAssertEqual(library.session.current, episode.id)
@@ -243,7 +243,7 @@ final class LibraryStoreIntegrationTests: XCTestCase {
         } catch IntegrationSaveFailure.requested { }
         let reopened = try await LibraryStore.open(storeURL: storeURL)
         XCTAssertTrue(reopened.podcasts.isEmpty)
-        XCTAssertTrue(reopened.episodes.isEmpty)
+        XCTAssertTrue(reopened.allEpisodes.isEmpty)
     }
 
     private func seedLegacyStore(version: Int, url: URL) throws {
@@ -370,14 +370,15 @@ final class LibraryStoreIntegrationTests: XCTestCase {
     }
 
     @MainActor
-    func testQueueEditPublishesOnlyTheSession() async throws {
+    func testQueueEditPublishesTheSessionAndThePool() async throws {
         let store = try await LibraryStore.open(inMemory: true)
         let outcome = try await store.follow(podcast)
         let feedID = try XCTUnwrap(followID(outcome))
         let published = try await publishedSlices(of: store) {
             try await store.setQueue([EpisodeID(feedID: feedID, guid: "two")])
         }
-        XCTAssertEqual(published, ["session"])
+        // Queued episodes leave the catch-up counts, which travel with the pool.
+        XCTAssertEqual(published, ["recent", "session"])
         XCTAssertEqual(store.session.queue, [EpisodeID(feedID: feedID, guid: "two")])
     }
 
@@ -418,7 +419,158 @@ final class LibraryStoreIntegrationTests: XCTestCase {
         }
         XCTAssertTrue(published.isSuperset(of: ["podcasts", "episodes", "feedSchedules"]))
         XCTAssertEqual(store.podcasts.count, 1)
-        XCTAssertEqual(store.episodes.count, 2)
+        XCTAssertEqual(store.allEpisodes.count, 2)
+    }
+
+    // MARK: Recent pool
+
+    /// Screens reading the recent pool show exactly what they showed reading every episode.
+    @MainActor
+    func testRecentPoolMatchesTheFullLibraryForHomeAndThePodcastPage() async throws {
+        let (store, feedID, _) = try await libraryBeyondThePoolLimits()
+        let home = HomeViewModel()
+
+        XCTAssertEqual(home.continueListening(in: store, current: nil).map(\.id),
+                       referenceContinueListening(store))
+        XCTAssertEqual(home.newReleases(in: store).map { [$0.episode.id.guid: $0.count] },
+                       referenceNewReleases(store).map { [$0.0.guid: $0.1] })
+        XCTAssertEqual(home.continueListening(in: store, current: nil).map(\.id.guid), ["e23", "e22", "e21"])
+        XCTAssertEqual(home.newReleases(in: store).map { "\($0.podcast.title)/\($0.episode.id.guid)×\($0.count)" },
+                       ["quiet/e00×1", "big/e01×11"])
+        XCTAssertEqual(PodcastDetailViewModel().latestEpisodes(for: feedID, in: store).map(\.id),
+                       RecentEpisodeRules.newestFirst(store.allEpisodes.filter { $0.id.feedID == feedID })
+                           .prefix(5).map(\.element.id))
+        XCTAssertEqual(store.episodeCounts[feedID]?.total, 30)
+        XCTAssertEqual(store.episodeCounts[feedID]?.catchUp, 11)
+        XCTAssertLessThan(store.recentEpisodes.count, store.allEpisodes.count)
+    }
+
+    @MainActor
+    func testOldQueuedAndDownloadedEpisodesAreInThePool() async throws {
+        let (store, feedID, _) = try await libraryBeyondThePoolLimits()
+        let pool = Set(store.recentEpisodes.map(\.id))
+        XCTAssertTrue(pool.contains(EpisodeID(feedID: feedID, guid: "e27")))
+        XCTAssertTrue(pool.contains(EpisodeID(feedID: feedID, guid: "e28")))
+        XCTAssertTrue(pool.contains(try XCTUnwrap(store.session.current)))
+    }
+
+    @MainActor
+    func testAnEpisodeLeavesThePoolWhenUnqueuedAndIsStillFound() async throws {
+        let (store, feedID, _) = try await libraryBeyondThePoolLimits()
+        let old = EpisodeID(feedID: feedID, guid: "e27")
+        try await store.setQueue([])
+        XCTAssertFalse(store.recentEpisodes.contains { $0.id == old })
+        XCTAssertEqual(store.episode(id: old)?.id, old)
+    }
+
+    @MainActor
+    func testMarkingTheNewestListenedPlayedKeepsHomeInParity() async throws {
+        let (store, feedID, _) = try await libraryBeyondThePoolLimits()
+        try await store.setPlayed(EpisodeID(feedID: feedID, guid: "e12"), isPlayed: true)
+        let home = HomeViewModel()
+        XCTAssertEqual(home.continueListening(in: store, current: nil).map(\.id),
+                       referenceContinueListening(store))
+        XCTAssertEqual(home.newReleases(in: store).map { [$0.episode.id.guid: $0.count] },
+                       referenceNewReleases(store).map { [$0.0.guid: $0.1] })
+    }
+
+    @MainActor
+    func testPeriodicCheckpointPublishesTheEpisodesPoolAndSession() async throws {
+        let (store, feedID, _) = try await libraryBeyondThePoolLimits()
+        let selected = try await store.selectPlaybackEpisode(EpisodeID(feedID: feedID, guid: "e29"))
+        let selection = try XCTUnwrap(selected)
+        let metadata = PlaybackSessionMetadata(
+            queue: store.session.queue, rate: 1, sleepDeadline: nil, sleepEndEpisode: nil
+        )
+        let published = try await publishedSlices(of: store) {
+            try await store.enqueuePlaybackCheckpoint(PlaybackCheckpoint(
+                token: selection.token, position: 30, mediaDuration: 80, occurredAt: Date(), reason: .periodic
+            ), metadata: metadata).value
+        }
+        XCTAssertEqual(published, ["episodes", "recent", "session"])
+    }
+
+    /// Feed "big": 30 episodes, e00 newest. e12...e23 are part-listened (more than the pool keeps), so e00...e11
+    /// are new; e00 is queued, so e01 is the release. e27 is queued and e28 downloaded, both long past the latest
+    /// five. e29 is current. Feed "quiet" has e01 part-listened, so e00 is its release.
+    @MainActor
+    private func libraryBeyondThePoolLimits() async throws -> (LibraryStore, FeedID, FeedID) {
+        let store = try await LibraryStore.open(inMemory: true)
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let bigOutcome = try await store.follow(episodicPodcast(slug: "big", count: 30, start: start))
+        let quietOutcome = try await store.follow(episodicPodcast(slug: "quiet", count: 3, start: start))
+        let big = try XCTUnwrap(followID(bigOutcome))
+        let quiet = try XCTUnwrap(followID(quietOutcome))
+        let metadata = PlaybackSessionMetadata(queue: [], rate: 1, sleepDeadline: nil, sleepEndEpisode: nil)
+        let quietSelected = try await store.selectPlaybackEpisode(EpisodeID(feedID: quiet, guid: "e01"))
+        try await store.enqueuePlaybackCheckpoint(PlaybackCheckpoint(
+            token: try XCTUnwrap(quietSelected).token, position: 10, mediaDuration: 80,
+            occurredAt: start.addingTimeInterval(-3_600), reason: .pause
+        ), metadata: metadata).value
+        for (offset, index) in (12...23).enumerated() {
+            let selected = try await store.selectPlaybackEpisode(EpisodeID(feedID: big, guid: String(format: "e%02d", index)))
+            let selection = try XCTUnwrap(selected)
+            try await store.enqueuePlaybackCheckpoint(PlaybackCheckpoint(
+                token: selection.token, position: 10, mediaDuration: 80,
+                occurredAt: start.addingTimeInterval(Double(offset) * 60), reason: .pause
+            ), metadata: metadata).value
+        }
+        _ = try await store.selectPlaybackEpisode(EpisodeID(feedID: big, guid: "e29"))
+        try await store.setQueue([EpisodeID(feedID: big, guid: "e00"), EpisodeID(feedID: big, guid: "e27")])
+        try await store.recordDownload(
+            episodeID: EpisodeID(feedID: big, guid: "e28"), relativePath: "downloads/e28.mp3", byteCount: 1
+        )
+        return (store, big, quiet)
+    }
+
+    private func episodicPodcast(slug: String, count: Int, start: Date) -> Podcast {
+        Podcast(
+            requestedURL: URL(string: "https://example.com/\(slug).xml")!,
+            effectiveURL: URL(string: "https://example.com/\(slug).xml")!,
+            title: slug,
+            episodes: (0..<count).map { index in
+                Episode(
+                    guid: String(format: "e%02d", index), title: "Episode \(index)",
+                    enclosureURL: URL(string: "https://example.com/\(slug)/\(index).mp3")!,
+                    publicationDate: start.addingTimeInterval(-Double(index) * 86_400), duration: 80
+                )
+            }
+        )
+    }
+
+    /// Home's Continue Listening computed from every episode, as before the pool.
+    @MainActor
+    private func referenceContinueListening(_ store: LibraryStore) -> [EpisodeID] {
+        let followed = Set(store.podcasts.map(\.feedID))
+        let current = store.session.current
+        return store.allEpisodes
+            .filter { followed.contains($0.id.feedID) && $0.isListened && !$0.isPlayed && $0.id != current }
+            .sorted {
+                ($0.lastListenedAt ?? .distantPast, $0.publicationDate ?? .distantPast, $0.id.guid)
+                    > ($1.lastListenedAt ?? .distantPast, $1.publicationDate ?? .distantPast, $1.id.guid)
+            }
+            .prefix(3)
+            .map(\.id)
+    }
+
+    /// Home's New Releases computed from every episode, as before the pool.
+    @MainActor
+    private func referenceNewReleases(_ store: LibraryStore) -> [(EpisodeID, Int)] {
+        let followed = Set(store.podcasts.map(\.feedID))
+        var releases: [(EpisodeID, Int)] = []
+        var indices: [FeedID: Int] = [:]
+        for episode in RecentEpisodeRules.newEpisodes(
+            store.allEpisodes.filter { followed.contains($0.id.feedID) },
+            excluding: store.session.scheduledEpisodeIDs
+        ) {
+            if let index = indices[episode.id.feedID] {
+                releases[index].1 += 1
+            } else {
+                indices[episode.id.feedID] = releases.count
+                releases.append((episode.id, 1))
+            }
+        }
+        return releases
     }
 
     /// Which slices notified their observers while `work` ran.
@@ -430,7 +582,8 @@ final class LibraryStoreIntegrationTests: XCTestCase {
         let slices: [(String, () -> Void)] = [
             ("podcasts", { _ = store.podcasts }),
             ("feedSchedules", { _ = store.feedSchedules }),
-            ("episodes", { _ = store.episodes }),
+            ("episodes", { _ = store.allEpisodes }),
+            ("recent", { _ = store.recentEpisodes }),
             ("downloads", { _ = store.downloads }),
             ("session", { _ = store.session })
         ]

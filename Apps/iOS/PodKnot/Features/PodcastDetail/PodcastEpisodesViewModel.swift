@@ -20,7 +20,7 @@ final class PodcastEpisodesViewModel {
     var hidesPlayed = false
 
     func episodes(for feedID: FeedID, library: LibraryStore) -> [StoredEpisode] {
-        library.episodes.filter { $0.id.feedID == feedID }
+        library.allEpisodes.filter { $0.id.feedID == feedID }
     }
 
     func displayedEpisodes(_ episodes: [StoredEpisode]) -> [StoredEpisode] {

@@ -19,6 +19,7 @@ final class LibraryStore {
     @ObservationIgnored private var episodesStorage: [StoredEpisode]
     @ObservationIgnored private var downloadsStorage: [EpisodeID: DownloadMetadata]
     @ObservationIgnored private var sessionStorage: PlaybackSessionState
+    @ObservationIgnored private var recentStorage: RecentEpisodes
 
     var podcasts: [StoredPodcast] {
         access(keyPath: \.podcasts)
@@ -29,9 +30,25 @@ final class LibraryStore {
         access(keyPath: \.feedSchedules)
         return feedSchedulesStorage
     }
-    var episodes: [StoredEpisode] {
-        access(keyPath: \.episodes)
+    /// Every episode in the library. Screens read `recentEpisodes` instead unless they list a whole feed or
+    /// the history: this slice republishes whenever any episode changes.
+    var allEpisodes: [StoredEpisode] {
+        access(keyPath: \.allEpisodes)
         return episodesStorage
+    }
+    private var recent: RecentEpisodes {
+        access(keyPath: \.recentEpisodes)
+        return recentStorage
+    }
+    /// The small pool most screens need (see `RecentEpisodes`).
+    var recentEpisodes: [StoredEpisode] {
+        access(keyPath: \.recentEpisodes)
+        return recentStorage.episodes
+    }
+    /// Episode counts per feed; they change with the pool, so they are observed with it.
+    var episodeCounts: [FeedID: FeedEpisodeCounts] {
+        access(keyPath: \.recentEpisodes)
+        return recentStorage.countsByFeed
     }
     var downloads: [EpisodeID: DownloadMetadata] {
         access(keyPath: \.downloads)
@@ -44,8 +61,8 @@ final class LibraryStore {
     /// The whole library. Reading it observes every slice, so screens should read the slices they need.
     var snapshot: LibrarySnapshot {
         LibrarySnapshot(
-            podcasts: podcasts, feedSchedules: feedSchedules, episodes: episodes,
-            downloads: downloads, session: session
+            podcasts: podcasts, feedSchedules: feedSchedules, episodes: allEpisodes,
+            downloads: downloads, session: session, recent: recent
         )
     }
     /// Bumps with every published change, so screens can cache what they derive from the library.
@@ -68,6 +85,7 @@ final class LibraryStore {
         episodesStorage = snapshot.episodes
         downloadsStorage = snapshot.downloads
         sessionStorage = snapshot.session
+        recentStorage = snapshot.recent
         self.libraryList = libraryList
     }
 
@@ -121,7 +139,10 @@ final class LibraryStore {
             withMutation(keyPath: \.feedSchedules) { feedSchedulesStorage = feedSchedules }
         }
         if let episodes = changes.episodes {
-            withMutation(keyPath: \.episodes) { episodesStorage = episodes }
+            withMutation(keyPath: \.allEpisodes) { episodesStorage = episodes }
+        }
+        if let recent = changes.recent {
+            withMutation(keyPath: \.recentEpisodes) { recentStorage = recent }
         }
         if let downloads = changes.downloads {
             withMutation(keyPath: \.downloads) { downloadsStorage = downloads }
@@ -156,13 +177,14 @@ final class LibraryStore {
         return podcasts.first { $0.requestedURL == url || $0.effectiveURL == url }
     }
 
+    /// Looks in the recent pool first, so a screen showing a recent episode observes only the pool.
     func episode(id: EpisodeID) -> StoredEpisode? {
-        episodes.first { $0.id == id }
+        recentEpisodes.first { $0.id == id } ?? allEpisodes.first { $0.id == id }
     }
 
     func episode(podcastURL: URL, guid: String?, enclosureURL: URL?) -> StoredEpisode? {
         guard let feedID = podcast(url: podcastURL)?.feedID else { return nil }
-        let episodes = self.episodes.filter { $0.id.feedID == feedID }
+        let episodes = allEpisodes.filter { $0.id.feedID == feedID }
         if let guid, !guid.isEmpty,
            let episode = episodes.first(where: { $0.id.guid == guid }) {
             return episode

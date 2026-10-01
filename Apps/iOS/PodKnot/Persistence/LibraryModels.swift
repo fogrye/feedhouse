@@ -199,6 +199,32 @@ struct LibrarySnapshot: Equatable, Sendable {
     let episodes: [StoredEpisode]
     let downloads: [EpisodeID: DownloadMetadata]
     let session: PlaybackSessionState
+    /// Derived from the slices above whenever they change.
+    let recent: RecentEpisodes
+
+    /// Derives the recent pool; build snapshots with this on the database actor.
+    init(
+        podcasts: [StoredPodcast], feedSchedules: [FeedID: FeedSchedule], episodes: [StoredEpisode],
+        downloads: [EpisodeID: DownloadMetadata], session: PlaybackSessionState
+    ) {
+        self.init(
+            podcasts: podcasts, feedSchedules: feedSchedules, episodes: episodes, downloads: downloads,
+            session: session, recent: RecentEpisodes(podcasts: podcasts, episodes: episodes, session: session)
+        )
+    }
+
+    /// Reassembles a snapshot from published slices without deriving the pool again.
+    init(
+        podcasts: [StoredPodcast], feedSchedules: [FeedID: FeedSchedule], episodes: [StoredEpisode],
+        downloads: [EpisodeID: DownloadMetadata], session: PlaybackSessionState, recent: RecentEpisodes
+    ) {
+        self.podcasts = podcasts
+        self.feedSchedules = feedSchedules
+        self.episodes = episodes
+        self.downloads = downloads
+        self.session = session
+        self.recent = recent
+    }
 
     static let empty = LibrarySnapshot(
         podcasts: [], feedSchedules: [:], episodes: [], downloads: [:], session: .empty
@@ -222,9 +248,11 @@ struct LibrarySnapshotChanges: Sendable {
     var episodes: [StoredEpisode]?
     var downloads: [EpisodeID: DownloadMetadata]?
     var session: PlaybackSessionState?
+    var recent: RecentEpisodes?
 
     var isEmpty: Bool {
         podcasts == nil && feedSchedules == nil && episodes == nil && downloads == nil && session == nil
+            && recent == nil
     }
 
     init(from old: LibrarySnapshot, to new: LibrarySnapshot) {
@@ -233,6 +261,79 @@ struct LibrarySnapshotChanges: Sendable {
         episodes = new.episodes == old.episodes ? nil : new.episodes
         downloads = new.downloads == old.downloads ? nil : new.downloads
         session = new.session == old.session ? nil : new.session
+        recent = new.recent == old.recent ? nil : new.recent
+    }
+}
+
+/// How many episodes a feed has, and how many arrived since its newest listened one.
+struct FeedEpisodeCounts: Equatable, Sendable {
+    let total: Int
+    /// Unlistened, unscheduled episodes newer than the newest listened one; zero until one has been listened to.
+    let new: Int
+    /// What Queue to Catch Up would add: like `new`, but a feed never listened to counts all its episodes.
+    let catchUp: Int
+    /// The newest of those, which Home offers as the feed's release.
+    let newestNew: EpisodeID?
+}
+
+/// The small pool of episodes most screens show, so they don't observe the whole library: each feed's latest
+/// episodes and its newest new one, the most recently listened unfinished ones, and everything current, queued
+/// or downloaded. Built on the database actor with the rest of the snapshot.
+struct RecentEpisodes: Equatable, Sendable {
+    static let latestPerFeed = 5
+    static let inProgressLimit = 10
+
+    /// In library order, like `LibrarySnapshot.episodes`, so newest-first ties break the same way.
+    let episodes: [StoredEpisode]
+    let countsByFeed: [FeedID: FeedEpisodeCounts]
+
+    init(podcasts: [StoredPodcast], episodes: [StoredEpisode], session: PlaybackSessionState) {
+        let followed = Set(podcasts.map(\.feedID))
+        let scheduled = session.scheduledEpisodeIDs
+        var members = scheduled
+        var shown: [FeedID: Int] = [:]
+        var totals: [FeedID: Int] = [:]
+        var newCounts: [FeedID: Int] = [:]
+        var newestNew: [FeedID: EpisodeID] = [:]
+        var reachedListened: Set<FeedID> = []
+        for (_, episode) in RecentEpisodeRules.newestFirst(episodes) {
+            let feedID = episode.id.feedID
+            totals[feedID, default: 0] += 1
+            if episode.download != nil { members.insert(episode.id) }
+            guard followed.contains(feedID) else { continue }
+            if shown[feedID, default: 0] < Self.latestPerFeed {
+                shown[feedID, default: 0] += 1
+                members.insert(episode.id)
+            }
+            guard !reachedListened.contains(feedID) else { continue }
+            if RecentEpisodeRules.isListened(episode) {
+                reachedListened.insert(feedID)
+            } else if !scheduled.contains(episode.id) {
+                newCounts[feedID, default: 0] += 1
+                if newestNew[feedID] == nil {
+                    newestNew[feedID] = episode.id
+                    members.insert(episode.id)
+                }
+            }
+        }
+        let inProgress = episodes
+            .filter { followed.contains($0.id.feedID) && $0.isListened && !$0.isPlayed && $0.id != session.current }
+            .sorted {
+                ($0.lastListenedAt ?? .distantPast, $0.publicationDate ?? .distantPast, $0.id.guid)
+                    > ($1.lastListenedAt ?? .distantPast, $1.publicationDate ?? .distantPast, $1.id.guid)
+            }
+            .prefix(Self.inProgressLimit)
+        members.formUnion(inProgress.map(\.id))
+        self.episodes = episodes.filter { members.contains($0.id) }
+        countsByFeed = totals.reduce(into: [:]) { counts, entry in
+            let isNew = reachedListened.contains(entry.key)
+            counts[entry.key] = FeedEpisodeCounts(
+                total: entry.value,
+                new: isNew ? newCounts[entry.key, default: 0] : 0,
+                catchUp: newCounts[entry.key, default: 0],
+                newestNew: isNew ? newestNew[entry.key] : nil
+            )
+        }
     }
 }
 

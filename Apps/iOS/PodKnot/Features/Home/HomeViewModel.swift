@@ -12,9 +12,10 @@ final class HomeViewModel {
 
     var markingPlayedFailed = false
 
+    /// Home reads only the recent pool, which holds every episode it can show (see `RecentEpisodes`).
     private func followedEpisodes(in libraryStore: LibraryStore) -> [StoredEpisode] {
         let followedFeedIDs = Set(libraryStore.podcasts.map(\.feedID))
-        return libraryStore.episodes.filter { followedFeedIDs.contains($0.id.feedID) }
+        return libraryStore.recentEpisodes.filter { followedFeedIDs.contains($0.id.feedID) }
     }
 
     /// The episode in the player is left out: the mini player already offers it.
@@ -30,23 +31,17 @@ final class HomeViewModel {
             .map { $0 }
     }
 
+    /// Each feed's newest new episode, newest first, with how many arrived since its newest listened one.
     func newReleases(in libraryStore: LibraryStore) -> [Release] {
         let podcastsByFeed = Dictionary(
             uniqueKeysWithValues: libraryStore.podcasts.map { ($0.feedID, $0) }
         )
-        var indicesByFeed = [FeedID: Int]()
-        var releases = [Release]()
-        for episode in RecentEpisodeRules.newEpisodes(
-            followedEpisodes(in: libraryStore), excluding: libraryStore.session.scheduledEpisodeIDs
-        ) {
-            if let index = indicesByFeed[episode.id.feedID] {
-                releases[index].count += 1
-            } else if let podcast = podcastsByFeed[episode.id.feedID] {
-                indicesByFeed[episode.id.feedID] = releases.count
-                releases.append(Release(podcast: podcast, episode: episode, count: 1))
-            }
+        let counts = libraryStore.episodeCounts
+        return RecentEpisodeRules.newestFirst(followedEpisodes(in: libraryStore)).compactMap { _, episode in
+            guard let count = counts[episode.id.feedID], count.newestNew == episode.id,
+                  let podcast = podcastsByFeed[episode.id.feedID] else { return nil }
+            return Release(podcast: podcast, episode: episode, count: count.new)
         }
-        return releases
     }
 
     /// A single new episode opens directly; several open the podcast at its latest episodes.

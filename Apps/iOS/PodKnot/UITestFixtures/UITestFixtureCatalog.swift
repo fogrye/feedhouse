@@ -403,7 +403,7 @@ enum UITestFixtureCatalog {
         for scenario: Scenario,
         store: LibraryStore
     ) async throws {
-        guard let episode = store.episodes.first(where: { $0.id.guid == "atlas-001" }) else {
+        guard let episode = store.allEpisodes.first(where: { $0.id.guid == "atlas-001" }) else {
             return
         }
 

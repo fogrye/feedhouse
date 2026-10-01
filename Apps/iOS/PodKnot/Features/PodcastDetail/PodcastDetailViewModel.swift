@@ -15,12 +15,10 @@ final class PodcastDetailViewModel {
     var showsStudio = false
     var showsAbout = false
 
-    func episodes(for feedID: FeedID, in library: LibraryStore) -> [StoredEpisode] {
-        library.episodes.filter { $0.id.feedID == feedID }
-    }
-
-    func recentEpisodes(_ episodes: [StoredEpisode]) -> [StoredEpisode] {
-        RecentEpisodeRules.newestFirst(episodes).prefix(5).map(\.element)
+    /// The feed's latest episodes, from the recent pool, which always holds each followed feed's latest five.
+    func latestEpisodes(for feedID: FeedID, in library: LibraryStore) -> [StoredEpisode] {
+        let episodes = library.recentEpisodes.filter { $0.id.feedID == feedID }
+        return RecentEpisodeRules.newestFirst(episodes).prefix(RecentEpisodes.latestPerFeed).map(\.element)
     }
 
     func previewEpisodes(_ podcast: Podcast) -> [Episode] {

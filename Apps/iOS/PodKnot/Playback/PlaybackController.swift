@@ -309,7 +309,7 @@ final class PlaybackController {
     func addToQueue(_ episodeIDs: [EpisodeID]) {
         guard !episodeIDs.isEmpty else { return }
         acceptAction()
-        let known = Set(library.episodes.map(\.id))
+        let known = Set(library.allEpisodes.map(\.id))
         if let unknown = episodeIDs.first(where: { !known.contains($0) }) {
             reject(.unknownEpisode(unknown))
             return
@@ -1177,10 +1177,12 @@ final class PlaybackController {
         guard queue.upcoming.count > 32 else {
             return queue.upcoming.compactMap { queueRow(for: $0) }
         }
-        let episodes = Dictionary(uniqueKeysWithValues: library.episodes.map { ($0.id, $0) })
+        // Stored queued episodes are always in the recent pool, so the queue doesn't observe the whole library.
+        let episodes = Dictionary(uniqueKeysWithValues: library.recentEpisodes.map { ($0.id, $0) })
         let podcasts = Dictionary(uniqueKeysWithValues: library.podcasts.map { ($0.feedID, $0) })
         return queue.upcoming.compactMap { episodeID in
-            guard let episode = episodes[episodeID] else { return nil }
+            // The controller's queue can run ahead of the stored one, so a just-queued episode may not be pooled yet.
+            guard let episode = episodes[episodeID] ?? library.episode(id: episodeID) else { return nil }
             let podcast = podcasts[episodeID.feedID]
             return QueueRowProjection(
                 episodeID: episodeID,

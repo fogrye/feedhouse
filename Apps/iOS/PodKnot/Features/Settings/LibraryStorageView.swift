@@ -14,7 +14,7 @@ struct LibraryStorageView: View {
 
             Section("Library") {
                 Text("\(library.podcasts.count) subscriptions")
-                Text("\(library.episodes.count) episodes saved")
+                Text("\(library.episodeCounts.values.reduce(0) { $0 + $1.total }) episodes saved")
             }
 
             Section {

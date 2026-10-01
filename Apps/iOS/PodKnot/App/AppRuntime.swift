@@ -212,7 +212,7 @@ final class AppRuntime {
             return (try await LibraryStore.open(), false)
         }
         // Downloads aren't in a backup: keep this iPhone's own files where the restored library has the episode.
-        let known = Set(libraryStore.episodes.map(\.id))
+        let known = Set(libraryStore.allEpisodes.map(\.id))
         for (episodeID, download) in staging.replacedDownloads() where known.contains(episodeID) {
             try? await libraryStore.recordDownload(
                 episodeID: episodeID, relativePath: download.relativePath, byteCount: download.byteCount

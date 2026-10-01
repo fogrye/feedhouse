@@ -55,7 +55,7 @@ final class HistoryViewModel {
     /// library, the player's episode, the filter, the search or the day.
     func content(in libraryStore: LibraryStore, current: EpisodeID?, now: Date = .now) -> Content {
         // Reading the slices keeps the view observing them, even when the cached content is reused.
-        let episodes = libraryStore.episodes
+        let episodes = libraryStore.allEpisodes
         let podcasts = libraryStore.podcasts
         let current = current ?? libraryStore.session.current
         let key = CacheKey(

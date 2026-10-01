@@ -56,20 +56,20 @@ struct PodcastDetailView: View {
             if let previewPodcast {
                 previewDetail(previewPodcast)
             } else if let podcast {
-                let podcastEpisodes = viewModel.episodes(for: podcast.feedID, in: libraryStore)
-                let hasEpisodeArchive = podcastEpisodes.count > 5
-                let displayedEpisodes = viewModel.recentEpisodes(podcastEpisodes)
+                let episodeCount = libraryStore.episodeCounts[podcast.feedID]?.total ?? 0
+                let hasEpisodeArchive = episodeCount > RecentEpisodes.latestPerFeed
+                let displayedEpisodes = viewModel.latestEpisodes(for: podcast.feedID, in: libraryStore)
 
                 ScrollViewReader { proxy in
                 List {
-                    podcastHeader(podcast, episodes: podcastEpisodes)
+                    podcastHeader(podcast, episodeCount: episodeCount)
                         .plainListRow()
 
                     episodeSectionTitle("Latest episodes")
                         .id("podcast.detail.latestEpisodes")
                         .accessibilityIdentifier("podcast.detail.latestEpisodes")
                         .plainListRow()
-                    if podcastEpisodes.isEmpty {
+                    if episodeCount == 0 {
                         ContentUnavailableView(
                             "No Episodes",
                             systemImage: "rectangle.stack",
@@ -88,7 +88,7 @@ struct PodcastDetailView: View {
 
                     if hasEpisodeArchive {
                         HStack {
-                            Text("See all \(podcastEpisodes.count) episodes")
+                            Text("See all \(episodeCount) episodes")
                             Spacer(minLength: 0)
                             Image(systemName: "chevron.right")
                                 .font(.body.weight(.semibold))
@@ -125,7 +125,7 @@ struct PodcastDetailView: View {
                 .environment(\.defaultMinListRowHeight, 0)
                 .playbackDockScrollBehavior(onDirection: onPlaybackDockScroll)
                 .task {
-                    guard scrollToLatestEpisodes, !podcastEpisodes.isEmpty else { return }
+                    guard scrollToLatestEpisodes, episodeCount > 0 else { return }
                     await Task.yield()
                     proxy.scrollTo("podcast.detail.latestEpisodes", anchor: .top)
                 }
@@ -306,12 +306,12 @@ struct PodcastDetailView: View {
             .padding(.bottom, 8)
     }
 
-    private func podcastHeader(_ podcast: StoredPodcast, episodes: [StoredEpisode]) -> some View {
+    private func podcastHeader(_ podcast: StoredPodcast, episodeCount: Int) -> some View {
         PodcastOverviewHeader(
             title: podcast.title,
             author: podcast.author,
             artworkURL: podcast.artworkURL,
-            episodeSummary: episodeSummary(for: episodes),
+            episodeSummary: "\(episodeCount) \(episodeCount == 1 ? "episode" : "episodes")",
             categories: podcast.categories,
             onAuthorTap: viewModel.studioName(for: podcast, directory: studioDirectory, library: libraryStore) == nil
                 ? nil : { viewModel.showsStudio = true },
@@ -327,12 +327,6 @@ struct PodcastDetailView: View {
             extra: { EmptyView() }
         )
     }
-
-
-    private func episodeSummary(for episodes: [StoredEpisode]) -> String {
-        "\(episodes.count) \(episodes.count == 1 ? "episode" : "episodes")"
-    }
-
 }
 
 /// The Following pill. A native menu, so it grows out of the pill and covers it with the system's glass morph.
@@ -700,21 +694,26 @@ struct PodcastActionMenu: View {
     var unfollow: (() -> Void)?
 
     var body: some View {
+        // The counts come with the recent pool, so enabling the items doesn't read the podcast's episodes.
+        let counts = libraryStore.episodeCounts[feedID]
         Button("Play Latest", systemImage: "play.fill") {
             if let latest = latestEpisode() { player.playEpisode(latest) }
         }
         .accessibilityIdentifier("\(identifierPrefix).playLatest")
+        .disabled((counts?.total ?? 0) == 0)
 
         Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
             if let latest = latestEpisode() { player.playNext(latest) }
         }
         .accessibilityIdentifier("\(identifierPrefix).playNext")
+        .disabled((counts?.total ?? 0) == 0)
 
         Button("Queue to Catch Up", systemImage: "text.badge.plus") {
             let catchUp = catchUpEpisodeIDs()
             if !catchUp.isEmpty { player.addToQueue(catchUp) }
         }
         .accessibilityIdentifier("\(identifierPrefix).queueCatchUp")
+        .disabled((counts?.catchUp ?? 0) == 0)
         if studioName != nil {
             Button("View Studio", systemImage: "building.2", action: openStudio)
                 .accessibilityIdentifier("\(identifierPrefix).viewStudio")
@@ -731,7 +730,7 @@ struct PodcastActionMenu: View {
     }
 
     private func episodes() -> [StoredEpisode] {
-        libraryStore.episodes.filter { $0.id.feedID == feedID }
+        libraryStore.allEpisodes.filter { $0.id.feedID == feedID }
     }
 
     private func latestEpisode() -> EpisodeID? {
