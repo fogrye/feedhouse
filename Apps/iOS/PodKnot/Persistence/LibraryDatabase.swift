@@ -57,9 +57,7 @@ actor LibraryDatabase {
     private var unpublishedPodcasts = false
 
     nonisolated static func defaultStoreURL() throws -> URL {
-        try FileManager.default
-            .url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
-            .appendingPathComponent("Library.store")
+        URL.applicationSupportDirectory.appendingPathComponent("Library.store")
     }
 
     func open(
@@ -2277,8 +2275,11 @@ actor LibraryDatabase {
     func notificationIdentifiers(for feedID: FeedID) throws -> [String] {
         try fetch(FetchDescriptor<SchemaV6.StoredEpisodeNotificationRecord>(), in: context)
             .filter { $0.feedID == feedID.rawValue }
-            .map { "episode." + SHA256.hash(data: Data($0[keyPath: \.key].utf8))
-                .map { String(format: "%02x", $0) }.joined() }
+            .map { Self.notificationIdentifier(key: $0[keyPath: \.key]) }
+    }
+
+    private static func notificationIdentifier(key: String) -> String {
+        "episode." + SHA256.hash(data: Data(key.utf8)).hex
     }
 
     func pendingNotificationCandidates(enabledFeeds: Set<FeedID>) throws -> [EpisodeNotificationCandidate] {
@@ -2304,8 +2305,7 @@ actor LibraryDatabase {
             return EpisodeNotificationCandidate(
                 episodeID: Self.episodeID(episode), feedID: FeedID(rawValue: row.feedID),
                 title: episode.title, podcastTitle: podcast.title,
-                requestIdentifier: "episode." + SHA256.hash(data: Data(row[keyPath: \.key].utf8))
-                    .map { String(format: "%02x", $0) }.joined()
+                requestIdentifier: Self.notificationIdentifier(key: row[keyPath: \.key])
             )
         }
     }
@@ -2324,5 +2324,10 @@ actor LibraryDatabase {
         try saveAndPublish(publishSnapshot: false)
         return true
     }
+}
+
+extension Sequence where Element == UInt8 {
+    /// Lowercase hex, two digits per byte.
+    var hex: String { map { String(format: "%02x", $0) }.joined() }
 }
 // swiftlint:enable file_length

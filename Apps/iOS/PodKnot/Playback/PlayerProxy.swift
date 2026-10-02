@@ -37,6 +37,16 @@ final class PlayerProxy {
         controller.resumePlayback()
     }
 
+    /// Pauses or resumes the current episode; any other episode, or a stalled current one, starts playing.
+    func playOrToggle(_ episodeID: EpisodeID) {
+        guard playback.identity?.episodeID == episodeID else { return playEpisode(episodeID) }
+        switch playback.state {
+        case .playing, .buffering: togglePlayPause()
+        case .paused: resumePlayback()
+        case .idle, .loading, .failed: playEpisode(episodeID)
+        }
+    }
+
     func retryPlayback() {
         controller.retryPlayback()
     }
@@ -112,14 +122,7 @@ final class PlayerProxy {
             if let input = projection.prepared {
                 preparedRevision &+= 1
                 prepared = PreparedSnapshot(
-                    identity: input.identity,
-                    title: input.title,
-                    podcastTitle: input.podcastTitle,
-                    author: input.author,
-                    publicationDate: input.publicationDate,
-                    duration: input.duration,
-                    artworkURL: input.artworkURL,
-                    chapters: input.chapters,
+                    input: input,
                     artwork: ArtworkSnapshot.fallback.image,
                     palette: ArtworkSnapshot.fallback.palette,
                     revision: preparedRevision
@@ -166,14 +169,7 @@ final class PlayerProxy {
                 guard !artwork.isFallback else { continue }
                 self.preparedRevision &+= 1
                 self.prepared = PreparedSnapshot(
-                    identity: input.identity,
-                    title: input.title,
-                    podcastTitle: input.podcastTitle,
-                    author: input.author,
-                    publicationDate: input.publicationDate,
-                    duration: input.duration,
-                    artworkURL: input.artworkURL,
-                    chapters: input.chapters,
+                    input: input,
                     artwork: artwork.image,
                     palette: artwork.palette,
                     revision: self.preparedRevision

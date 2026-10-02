@@ -26,22 +26,74 @@ enum CompanionListeningRules {
             // no pass boundary. A checkpoint in that initial pass is not a reset.
             guard local.passStartedAt == nil else { return nil }
         }
-        let samePass = incoming.passID == local.passID
-        let passID = samePass ? incoming.passID : local.passID
         return ListeningState(
-            passID: passID, passStartedAt: local.passStartedAt ?? incoming.passStartedAt,
+            passID: local.passID, passStartedAt: local.passStartedAt ?? incoming.passStartedAt,
             position: incoming.position, furthestPosition: max(local.furthestPosition, incoming.furthestPosition),
             isPlayed: incoming.isPlayed, completedAt: incoming.completedAt,
             updatedAt: receivedAt,
-            lastLocalSeekAt: maxDate(local.lastLocalSeekAt, incoming.lastLocalSeekAt),
-            lastLocalExplicitAt: maxDate(local.lastLocalExplicitAt, incoming.lastLocalExplicitAt)
+            lastLocalSeekAt: [local.lastLocalSeekAt, incoming.lastLocalSeekAt].compactMap { $0 }.max(),
+            lastLocalExplicitAt: [local.lastLocalExplicitAt, incoming.lastLocalExplicitAt].compactMap { $0 }.max()
         )
     }
+}
 
-    private static func maxDate(_ lhs: Date?, _ rhs: Date?) -> Date? {
-        switch (lhs, rhs) {
-        case (nil, let date), (let date, nil): date
-        case (let lhs?, let rhs?): max(lhs, rhs)
+/// Listening updates from the paired device, kept in user defaults until the library accepts them.
+@MainActor
+final class CompanionListeningInbox {
+    private let library: LibraryStore
+    private let defaultsKey: String
+    private let activeEpisode: @MainActor () -> EpisodeID?
+    private var pending: [CompanionListeningUpdate]
+    private var isApplying = false
+
+    init(
+        library: LibraryStore, defaultsKey: String, restoring: Bool,
+        activeEpisode: @escaping @MainActor () -> EpisodeID?
+    ) {
+        self.library = library
+        self.defaultsKey = defaultsKey
+        self.activeEpisode = activeEpisode
+        pending = restoring
+            ? (UserDefaults.standard.data(forKey: defaultsKey))
+                .flatMap { try? JSONDecoder().decode([CompanionListeningUpdate].self, from: $0) } ?? []
+            : []
+    }
+
+    func enqueue(_ updates: [CompanionListeningUpdate]) {
+        // Keep both pass boundaries and later seeks in their delivery order.
+        for update in updates where !pending.contains(update) { pending.append(update) }
+        persist()
+    }
+
+    func apply() async {
+        guard !isApplying, !pending.isEmpty else { return }
+        isApplying = true
+        defer { isApplying = false }
+        let count = pending.count
+        var retained: [CompanionListeningUpdate] = []
+        for update in pending.prefix(count) {
+            do {
+                let applied = try await library.applyCompanionListening(update, activeEpisode: activeEpisode)
+                if !applied { retained.append(update) }
+            } catch { retained.append(update) }
         }
+        pending = retained + Array(pending.dropFirst(count))
+        persist()
+    }
+
+    /// Sends every episode's listening state to the paired device, 30 at a time.
+    func export(to session: CompanionSession) {
+        let states = library.snapshot.episodes.compactMap { episode -> CompanionListeningUpdate? in
+            guard episode.listening.updatedAt != nil else { return nil }
+            return .init(episodeID: episode.id, state: episode.listening)
+        }
+        for start in stride(from: 0, to: states.count, by: 30) {
+            session.transferListening(Array(states[start..<min(start + 30, states.count)]))
+        }
+    }
+
+    private func persist() {
+        if pending.isEmpty { UserDefaults.standard.removeObject(forKey: defaultsKey) }
+        else { UserDefaults.standard.set(try? JSONEncoder().encode(pending), forKey: defaultsKey) }
     }
 }

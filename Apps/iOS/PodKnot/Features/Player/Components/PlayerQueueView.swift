@@ -9,7 +9,7 @@ struct PlayerQueueView: View {
     let onOpenEpisode: (EpisodeID, Bool) -> Void
     let onOpenPodcast: (FeedID) -> Void
 
-    @State private var viewModel = PlayerQueueViewModel()
+    @State private var viewModel = QueueViewModel()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -36,7 +36,7 @@ struct PlayerQueueView: View {
                             .listRowSeparator(index == player.queue.count - 1 ? .hidden : .visible, edges: .bottom)
                     }
                     .onMove { source, destination in
-                        viewModel.moveQueue(from: source, to: destination, on: player)
+                        viewModel.moveQueue(from: source, to: destination, player: player)
                     }
                 }
                 .listStyle(.plain)
@@ -53,7 +53,7 @@ struct PlayerQueueView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .alert("Clear Up Next?", isPresented: $viewModel.confirmingClear) {
             Button("Clear", role: .destructive) {
-                viewModel.clearQueue(on: player)
+                player.clearQueue()
             }
             .accessibilityIdentifier("queue.clear.confirm")
             Button("Cancel", role: .cancel) {}
@@ -93,160 +93,36 @@ private extension PlayerQueueView {
     }
 
     private func queueRow(_ row: QueueRowProjection, at index: Int) -> some View {
-        let isPlayed = viewModel.isPlayed(row.episodeID, in: libraryStore)
-
-        return queueRowContent(row, at: index)
+        queueRowContent(row, at: index)
             .accessibilityIdentifier(viewModel.queueIdentifier(for: row.episodeID))
             .accessibilityLabel("\(row.title), \(row.podcastTitle)")
             .accessibilityValue("Position \(index + 1) of \(player.queue.count)")
             .accessibilityHint("Plays this episode.")
-            .accessibilityActions {
-                queueAccessibilityActions(for: row, at: index, isPlayed: isPlayed)
-            }
-            .contextMenu {
-                queueContextMenu(for: row, at: index, isPlayed: isPlayed)
-            }
-            .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                queuePlayedSwipeAction(for: row, isPlayed: isPlayed)
-            }
-            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                queueRemovalSwipeAction(for: row)
-            }
+            .queueRowActions(
+                row,
+                at: index,
+                isPlayed: viewModel.isPlayed(row.episodeID, libraryStore: libraryStore),
+                player: player,
+                episodeActions: episodeActions,
+                viewModel: viewModel,
+                showsDownload: false,
+                accessibilityIncludesInfo: true,
+                openEpisode: { onOpenEpisode(row.episodeID, false) },
+                openPodcast: { onOpenPodcast(row.episodeID.feedID) }
+            )
             .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
             .listRowInsets(EdgeInsets())
             .listRowBackground(Color.clear)
     }
 
-    @ViewBuilder
-    private func queueAccessibilityActions(
-        for row: QueueRowProjection,
-        at index: Int,
-        isPlayed: Bool
-    ) -> some View {
-        Button("Play Now") {
-            viewModel.playQueued(row.episodeID, on: player)
-        }
-        if index > 0 {
-            Button("Move to Top") {
-                viewModel.moveQueue(from: index, to: 0, on: player)
-            }
-            .accessibilityIdentifier("queue.moveToTop")
-            Button("Move Up") {
-                viewModel.moveQueue(from: index, to: index - 1, on: player)
-            }
-        }
-        if index < player.queue.count - 1 {
-            Button("Move Down") {
-                viewModel.moveQueue(from: index, to: index + 1, on: player)
-            }
-        }
-        Button(isPlayed ? "Mark as Unplayed" : "Mark as Played") {
-            viewModel.setPlayed(row.episodeID, isPlayed: !isPlayed, actions: episodeActions)
-        }
-        .accessibilityIdentifier(isPlayed ? "queue.markUnplayed" : "queue.markPlayed")
-        .disabled(episodeActions.pendingPlayedMutations.contains(row.episodeID))
-        Button("Episode Info") {
-            onOpenEpisode(row.episodeID, false)
-        }
-        .accessibilityIdentifier("queue.episodeInfo")
-        Button("View Podcast") {
-            onOpenPodcast(row.episodeID.feedID)
-        }
-        .accessibilityIdentifier("queue.viewPodcast")
-        Button("Remove from Queue") {
-            viewModel.removeQueue(row.episodeID, on: player)
-        }
-        .accessibilityIdentifier("queue.remove")
-    }
-
-    @ViewBuilder
-    private func queueContextMenu(
-        for row: QueueRowProjection,
-        at index: Int,
-        isPlayed: Bool
-    ) -> some View {
-        Button {
-            viewModel.playQueued(row.episodeID, on: player)
-        } label: {
-            Label("Play Now", systemImage: "play.fill")
-        }
-        if index > 0 {
-            Button {
-                viewModel.moveQueue(from: index, to: 0, on: player)
-            } label: {
-                Label("Move to Top", systemImage: "arrow.up.to.line")
-            }
-            .accessibilityIdentifier("queue.moveToTop")
-        }
-        queueEpisodeActions(for: row, isPlayed: isPlayed)
-        Divider()
-        Button(role: .destructive) {
-            viewModel.removeQueue(row.episodeID, on: player)
-        } label: {
-            Label("Remove from Queue", systemImage: "text.badge.minus")
-        }
-        .tint(.red)
-        .accessibilityIdentifier("queue.remove")
-    }
-
-    @ViewBuilder
-    private func queueEpisodeActions(for row: QueueRowProjection, isPlayed: Bool) -> some View {
-        Button {
-            viewModel.setPlayed(row.episodeID, isPlayed: !isPlayed, actions: episodeActions)
-        } label: {
-            Label(
-                isPlayed ? "Mark as Unplayed" : "Mark as Played",
-                systemImage: isPlayed ? "arrow.counterclockwise" : "checkmark.circle"
-            )
-        }
-        .accessibilityIdentifier(isPlayed ? "queue.markUnplayed" : "queue.markPlayed")
-        .disabled(episodeActions.pendingPlayedMutations.contains(row.episodeID))
-        Button {
-            onOpenEpisode(row.episodeID, false)
-        } label: {
-            Label("Episode Info", systemImage: "info.circle")
-        }
-        .accessibilityIdentifier("queue.episodeInfo")
-        Button {
-            onOpenPodcast(row.episodeID.feedID)
-        } label: {
-            Label("View Podcast", systemImage: "mic")
-        }
-        .accessibilityIdentifier("queue.viewPodcast")
-    }
-
-    private func queuePlayedSwipeAction(for row: QueueRowProjection, isPlayed: Bool) -> some View {
-        Button {
-            viewModel.setPlayed(row.episodeID, isPlayed: !isPlayed, actions: episodeActions)
-        } label: {
-            Label(isPlayed ? "Unplayed" : "Played",
-                  systemImage: isPlayed ? "arrow.counterclockwise" : "checkmark.circle")
-        }
-        .accessibilityLabel(isPlayed ? "Mark as Unplayed" : "Mark as Played")
-        .accessibilityIdentifier(isPlayed ? "queue.markUnplayed" : "queue.markPlayed")
-        .disabled(episodeActions.pendingPlayedMutations.contains(row.episodeID))
-        .tint(isPlayed ? .orange : .green)
-    }
-
-    private func queueRemovalSwipeAction(for row: QueueRowProjection) -> some View {
-        Button(role: .destructive) {
-            viewModel.removeQueue(row.episodeID, on: player)
-        } label: {
-            Label("Remove", systemImage: "text.badge.minus")
-        }
-        .accessibilityLabel("Remove from Queue")
-        .accessibilityIdentifier("queue.remove")
-        .tint(.red)
-    }
-
     private func queueRowContent(_ row: QueueRowProjection, at index: Int) -> some View {
         HStack(spacing: 0) {
             Button {
-                viewModel.playQueued(row.episodeID, on: player)
+                player.playQueued(row.episodeID)
             } label: {
                 EpisodeRow(
                     title: row.title,
-                    subtitle: viewModel.subtitle(for: row.episodeID, in: libraryStore),
+                    subtitle: viewModel.queueSubtitle(for: row.episodeID, libraryStore: libraryStore),
                     artworkURL: row.artworkURL,
                     state: .queued,
                     showsAction: false

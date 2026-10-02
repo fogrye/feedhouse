@@ -4,14 +4,11 @@ import PodKnotCore
 
 enum FeedRefreshReason: Sendable, Equatable {
     case scheduled
-    case startup
-    case foreground
     case detail
-    case follow
     case notificationBaseline
     case manual
 
-    var forcesRevalidation: Bool { self == .manual || self == .follow || self == .notificationBaseline }
+    var forcesRevalidation: Bool { self == .manual || self == .notificationBaseline }
 }
 
 struct FeedRefreshSummary: Sendable {

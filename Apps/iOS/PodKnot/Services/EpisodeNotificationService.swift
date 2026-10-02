@@ -236,7 +236,7 @@ enum NotificationPreferences {
     }
 
     static func setEnabledPodcasts(_ podcasts: Set<String>, in defaults: UserDefaults = .standard) {
-        defaults.set(try? JSONEncoder().encode(podcasts.sorted()), forKey: enabledPodcastsKey)
+        defaults.setSortedJSON(podcasts, forKey: enabledPodcastsKey)
     }
 
     static func setEnabled(_ enabled: Bool, podcastGUID: String, in defaults: UserDefaults = .standard) {

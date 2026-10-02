@@ -284,7 +284,7 @@ private actor MaintenanceTransport: GPodderTransport {
     private(set) var actionUploads = 0
     private let cursorless: Bool
     init(cursorless: Bool = false) { self.cursorless = cursorless }
-    func testConnection() async throws -> GPodderServerCapabilities { .init(kind: .standard) }
+    func testConnection() async throws -> GPodderServerKind { .standard }
     func pullCurrentSubscriptions() async throws -> GPodderSubscriptionPullResult {
         .init(add: [], remove: [], timestamp: 1)
     }

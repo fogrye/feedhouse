@@ -22,13 +22,6 @@ enum WatchStyle {
         max(0, 1 + (WKInterfaceDevice.current().screenBounds.height - 223) / 10)
     }
 
-    static func time(_ seconds: TimeInterval) -> String {
-        let value = seconds.isFinite ? Int(max(0, seconds)) : 0
-        return value >= 3_600
-            ? String(format: "%d:%02d:%02d", value / 3_600, value / 60 % 60, value % 60)
-            : String(format: "%d:%02d", value / 60, value % 60)
-    }
-
     static func remaining(_ episode: StoredEpisode) -> String {
         if episode.isPlayed { return "Played" }
         guard let duration = episode.duration, duration > 0 else { return "Not played" }

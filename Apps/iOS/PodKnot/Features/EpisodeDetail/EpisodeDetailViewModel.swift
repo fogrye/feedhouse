@@ -35,8 +35,7 @@ final class EpisodeDetailViewModel {
         }
         let position = isCurrent(episode, player: player) && player.clock.identity?.episodeID == episode.id
             ? player.clock.position : episode.progress
-        let remaining = max(0, duration - (position.isFinite ? position : 0))
-        return "\(Int(ceil(remaining / 60))) min left"
+        return EpisodeRowPresentation.minutesLeft(duration - (position.isFinite ? position : 0))
     }
     func primaryLabel(for episode: StoredEpisode, player: PlayerProxy) -> String {
         if isPlaying(episode, player: player) { return "Pause Episode" }
@@ -47,26 +46,14 @@ final class EpisodeDetailViewModel {
     func primaryAction(for episode: StoredEpisode, player: PlayerProxy) {
         if isPlaying(episode, player: player) {
             player.togglePlayPause()
-            return
-        }
-        if episode.isPlayed || !isCurrent(episode, player: player) {
+        } else if episode.isPlayed {
             player.playEpisode(episode.id)
-            return
-        }
-        switch player.playback.state {
-        case .playing, .buffering: player.togglePlayPause()
-        case .paused: player.resumePlayback()
-        case .idle, .loading, .failed: player.playEpisode(episode.id)
+        } else {
+            player.playOrToggle(episode.id)
         }
     }
     func setPlayed(_ episodeID: EpisodeID, isPlayed: Bool, actions: EpisodeActions) {
-        Task {
-            do {
-                try await actions.setPlayed(episodeID, isPlayed: isPlayed)
-            } catch {
-                markingPlayedFailed = true
-            }
-        }
+        actions.setPlayed(episodeID, isPlayed: isPlayed) { self.markingPlayedFailed = true }
     }
     func play(_ episode: StoredEpisode, from chapter: Chapter, player: PlayerProxy) {
         if player.prepared?.identity.episodeID == episode.id {

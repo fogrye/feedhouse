@@ -81,8 +81,7 @@ final class DiagnosticsLog {
     }
 
     nonisolated static var defaultFileURL: URL? {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("Diagnostics/maintenance-log.json")
+        URL.applicationSupportDirectory.appendingPathComponent("Diagnostics/maintenance-log.json")
     }
 }
 

@@ -113,12 +113,15 @@ enum PreviewSamples {
 
     static func prepared(podcast: StoredPodcast, episode: StoredEpisode) -> PreparedSnapshot {
         PreparedSnapshot(
-            identity: PlaybackIdentity(episodeID: episode.id, itemGeneration: 1),
-            title: episode.title, podcastTitle: podcast.title,
-            author: episode.author,
-            publicationDate: episode.publicationDate, duration: episode.duration,
-            artworkURL: episode.artworkURL ?? podcast.artworkURL,
-            chapters: episode.chapters, artwork: nil, palette: .fallback, revision: 1
+            input: PlayerPreparedInput(
+                identity: PlaybackIdentity(episodeID: episode.id, itemGeneration: 1),
+                title: episode.title, podcastTitle: podcast.title,
+                author: episode.author,
+                publicationDate: episode.publicationDate, duration: episode.duration,
+                artworkURL: episode.artworkURL ?? podcast.artworkURL,
+                chapters: episode.chapters
+            ),
+            artwork: nil, palette: .fallback, revision: 1
         )
     }
 }

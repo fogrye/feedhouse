@@ -84,7 +84,7 @@ final class GPodderClientTests: XCTestCase {
         let client = makeClient()
 
         let capabilities = try await client.testConnection()
-        XCTAssertEqual(capabilities.kind, .nextcloud)
+        XCTAssertEqual(capabilities, .nextcloud)
         let subscriptions = try await client.pullCurrentSubscriptions()
         XCTAssertEqual(subscriptions.add, ["http://example.com/feed.xml"])
         let actions = try await client.pullEpisodeActions(query: .full)
@@ -235,7 +235,7 @@ final class GPodderClientTests: XCTestCase {
 
     func testPersistedServerKindSkipsProbeAndPreservesActionCursor() async throws {
         GPodderURLProtocol.configure(.gpodder)
-        let capabilities = GPodderServerCapabilities(kind: .standard)
+        let capabilities: GPodderServerKind = .standard
         let client = makeClient(persistedCapabilities: capabilities)
         let result = try await client.pullEpisodeActions(query: .incremental(since: 9))
         XCTAssertEqual(result.serverTimestamp, 17)
@@ -312,7 +312,7 @@ final class GPodderClientTests: XCTestCase {
     }
 
     func testMalformedSuccessfulResponsesCannotAcknowledgeOrAdvanceCursor() async throws {
-        let capabilities = GPodderServerCapabilities(kind: .nextcloud)
+        let capabilities: GPodderServerKind = .nextcloud
         let malformed = [
             #"{"error":"temporarily unavailable","timestamp":42,"add":[]}"#,
             #"{"add":"invalid","timestamp":42}"#,
@@ -339,7 +339,7 @@ final class GPodderClientTests: XCTestCase {
     }
     func testRetryAfterSecondsPreservesServerDeadline() async throws {
         GPodderURLProtocol.configure(.retryAfterSeconds)
-        let client = makeClient(persistedCapabilities: GPodderServerCapabilities(kind: .nextcloud))
+        let client = makeClient(persistedCapabilities: .nextcloud)
         let before = Date()
         do {
             _ = try await client.pullSubscriptions(since: 1)
@@ -354,7 +354,7 @@ final class GPodderClientTests: XCTestCase {
 
     func testBareActionHistoryCannotBecomeIncrementalCursor() async throws {
         GPodderURLProtocol.configure(.customResponse(#"[{"podcast":"https://example.com/feed.xml","episode":"https://example.com/e.mp3","action":"play","position":30}]"#))
-        let client = makeClient(persistedCapabilities: GPodderServerCapabilities(kind: .nextcloud))
+        let client = makeClient(persistedCapabilities: .nextcloud)
         let full = try await client.pullEpisodeActions(query: .full)
         XCTAssertNil(full.serverTimestamp)
         XCTAssertNil(full.actions[0].timestamp)
@@ -365,7 +365,7 @@ final class GPodderClientTests: XCTestCase {
     }
 
     func testLegacyMinusOnePlaybackIsAbsentAndInvalidNegativeIsRejected() async throws {
-        let capabilities = GPodderServerCapabilities(kind: .nextcloud)
+        let capabilities: GPodderServerKind = .nextcloud
         GPodderURLProtocol.configure(.customResponse(#"{"actions":[{"podcast":"https://example.com/feed.xml","episode":"https://example.com/e.mp3","action":"play","position":-1,"started":-1,"total":-1}],"timestamp":45}"#))
         let valid = try await makeClient(persistedCapabilities: capabilities).pullEpisodeActions(query: .full)
         XCTAssertNil(valid.actions[0].position)
@@ -400,7 +400,7 @@ final class GPodderClientTests: XCTestCase {
     }
     private func makeClient(
         serverURL: URL = URL(string: "https://sync.example.test")!,
-        persistedCapabilities: GPodderServerCapabilities? = nil
+        persistedCapabilities: GPodderServerKind? = nil
     ) -> GPodderClient {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [GPodderURLProtocol.self]

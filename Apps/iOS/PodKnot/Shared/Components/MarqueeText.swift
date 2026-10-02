@@ -141,8 +141,6 @@ enum MarqueeMetrics {
         /// Preserve the caller's resting title origin even when this style's
         /// fade viewport reaches farther left for a later disappearance edge.
         var restingTextInset: CGFloat { leadingOverflow }
-        var restingTextOrigin: CGFloat { restingTextInset - leadingOverflow }
-        var globalRenderRightEdge: CGFloat { renderWidth - leadingOverflow }
     }
 
     static func shouldScroll(textWidth: CGFloat, availableWidth: CGFloat) -> Bool {
@@ -151,7 +149,7 @@ enum MarqueeMetrics {
 
     static func layout(
         availableWidth: CGFloat,
-        style: MarqueeViewportStyle = .miniPlayer
+        style: MarqueeViewportStyle
     ) -> Layout {
         let fade = min(maximumFadeWidth(for: style), max(0, availableWidth) * 0.08)
         let anchor = min(fade, 8)
@@ -164,11 +162,6 @@ enum MarqueeMetrics {
             runwayWidth: runway,
             leadingPull: leadingPull
         )
-    }
-
-    static func travelDistance(textWidth: CGFloat, availableWidth: CGFloat) -> CGFloat {
-        let fade = layout(availableWidth: availableWidth, style: .miniPlayer).fadeWidth
-        return max(0, textWidth - availableWidth + fade)
     }
 
     static func maskStops(layout: Layout) -> [Gradient.Stop] {

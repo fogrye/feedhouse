@@ -148,7 +148,7 @@ enum LibraryBackup {
     }
 
     static func sha256(_ data: Data) -> String {
-        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        SHA256.hash(data: data).hex
     }
 
     private static let encoder: JSONEncoder = {

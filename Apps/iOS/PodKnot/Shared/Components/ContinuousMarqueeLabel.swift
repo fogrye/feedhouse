@@ -222,20 +222,6 @@ enum ContinuousMarqueeMetrics {
         return phase >= duration - 0.000_001 ? 0 : phase
     }
 
-    static func phaseOffset(
-        elapsed: TimeInterval,
-        textWidth: CGFloat,
-        initialDelay: TimeInterval = ContinuousMarqueeMetrics.initialDelay
-    ) -> CGFloat {
-        let distance = cycleDistance(textWidth: textWidth)
-        let duration = cycleDuration(textWidth: textWidth)
-        guard distance > 0,
-              let phase = cyclePhase(elapsed: elapsed, duration: duration, initialDelay: initialDelay) else {
-            return 0
-        }
-        return -CGFloat(phase) * pointsPerSecond
-    }
-
     static func progressKey(itemIdentity: String, title: String, resetToken: Int) -> String {
         "\(itemIdentity)|\(title)|\(resetToken)"
     }

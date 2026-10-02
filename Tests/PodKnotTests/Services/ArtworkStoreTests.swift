@@ -88,21 +88,6 @@ final class ArtworkStoreTests: XCTestCase {
     }
 
     @MainActor
-    func testClearingArtworkRemovesDiskAndRequiresRefetch() async throws {
-        ArtworkURLProtocol.configure(data: Self.pngData)
-        let store = try makeStore()
-        let url = URL(string: "https://artwork.test/eviction.png")!
-
-        _ = await store.artwork(for: url)
-        try await store.clearCache()
-        let bytes = try await store.diskUsage()
-        XCTAssertEqual(bytes, 0)
-        _ = await store.artwork(for: url)
-
-        XCTAssertEqual(ArtworkURLProtocol.requestCount, 2)
-    }
-
-    @MainActor
     func testRestartUsesDiskWithoutNetwork() async throws {
         ArtworkURLProtocol.configure(data: Self.pngData)
         let directory = try makeTemporaryDirectory()
@@ -194,24 +179,6 @@ final class ArtworkStoreTests: XCTestCase {
         for await _ in store.updates(for: url) {}
         for await _ in store.updates(for: url) {}
         XCTAssertEqual(ArtworkURLProtocol.requestCount, 2)
-    }
-
-    @MainActor
-    func testClearDuringDownloadCannotRepopulateCache() async throws {
-        ArtworkURLProtocol.configure(data: Self.pngData, waitForRelease: true)
-        let store = try makeStore()
-        let url = URL(string: "https://artwork.test/clear-race.png")!
-        let loading = Task { await store.artwork(for: url) }
-        await ArtworkURLProtocol.waitForRequest()
-        try await store.clearCache()
-        ArtworkURLProtocol.releaseResponse()
-        _ = await loading.value
-        let bytes = try await store.diskUsage()
-        XCTAssertEqual(bytes, 0)
-        ArtworkURLProtocol.configure(data: Self.pngData)
-        let next = await store.artwork(for: url)
-        XCTAssertFalse(next.isFallback)
-        XCTAssertEqual(ArtworkURLProtocol.requestCount, 1)
     }
 
     @MainActor

@@ -9,11 +9,9 @@ final class WatchCompanion {
     private let library: LibraryStore
     private let player: WatchPlayer
     private let rss: RSSClient
-    private var pending: [CompanionListeningUpdate]
+    private let inbox: CompanionListeningInbox
     private var pendingFeeds: Set<URL>
-    private var isApplying = false
     private var importing = Set<URL>()
-    private let pendingKey = "PodKnot.watch.companion.pendingListening"
     private let pendingFeedsKey = "PodKnot.watch.companion.pendingFeeds"
     #if DEBUG
     private let isUITesting: Bool
@@ -23,6 +21,8 @@ final class WatchCompanion {
         self.library = library
         self.player = player
         self.rss = rss
+        let pendingKey = "PodKnot.watch.companion.pendingListening"
+        let activeEpisode: @MainActor () -> EpisodeID? = { [weak player] in player?.activeEpisodeID }
         #if DEBUG
         let arguments = ProcessInfo.processInfo.arguments
         isUITesting = arguments.contains("--watch-ui-testing")
@@ -45,14 +45,17 @@ final class WatchCompanion {
                 )
             } else { fixture = nil }
             session = CompanionSession(testFixture: fixture)
-            pending = []
+            inbox = CompanionListeningInbox(
+                library: library, defaultsKey: pendingKey, restoring: false, activeEpisode: activeEpisode
+            )
             pendingFeeds = []
             return
         }
         #endif
         session = CompanionSession()
-        pending = (UserDefaults.standard.data(forKey: pendingKey))
-            .flatMap { try? JSONDecoder().decode([CompanionListeningUpdate].self, from: $0) } ?? []
+        inbox = CompanionListeningInbox(
+            library: library, defaultsKey: pendingKey, restoring: true, activeEpisode: activeEpisode
+        )
         pendingFeeds = Set(
             (UserDefaults.standard.data(forKey: pendingFeedsKey))
                 .flatMap { try? JSONDecoder().decode([URL].self, from: $0) } ?? []
@@ -62,7 +65,10 @@ final class WatchCompanion {
     func start() {
         session.onListening = { [weak self] updates in self?.enqueue(updates) }
         session.onFeeds = { [weak self] feeds in self?.enqueueFeeds(feeds) }
-        session.onActivated = { [weak self] in self?.exportListening() }
+        session.onActivated = { [weak self] in
+            guard let self else { return }
+            self.inbox.export(to: self.session)
+        }
         library.onCompanionListeningChanged = { [weak self] change in
             guard change.origin != .companion else { return }
             self?.session.transferListening([.init(episodeID: change.episodeID, state: change.newState)])
@@ -108,50 +114,16 @@ final class WatchCompanion {
         }
     }
 
-    private func exportListening() {
-        let states = library.snapshot.episodes.compactMap { episode -> CompanionListeningUpdate? in
-            guard episode.listening.updatedAt != nil else { return nil }
-            return .init(episodeID: episode.id, state: episode.listening)
-        }
-        for start in stride(from: 0, to: states.count, by: 30) {
-            session.transferListening(Array(states[start..<min(start + 30, states.count)]))
-        }
-    }
-
     private func enqueue(_ changes: [CompanionListeningUpdate]) {
-        for change in changes {
-            // Keep both pass boundaries and later seeks in their delivery order.
-            guard !pending.contains(change) else { continue }
-            pending.append(change)
-        }
-        persistPending()
+        inbox.enqueue(changes)
         Task { await applyPending() }
-    }
-
-    private func persistPending() {
-        if pending.isEmpty { UserDefaults.standard.removeObject(forKey: pendingKey) }
-        else { UserDefaults.standard.set(try? JSONEncoder().encode(pending), forKey: pendingKey) }
     }
 
     private func applyPending() async {
         #if DEBUG
         if isUITesting { return }
         #endif
-        guard !isApplying, !pending.isEmpty else { return }
-        isApplying = true
-        defer { isApplying = false }
-        let count = pending.count
-        var retained: [CompanionListeningUpdate] = []
-        for update in pending.prefix(count) {
-            do {
-                let applied = try await library.applyCompanionListening(update) { [weak player] in
-                    player?.activeEpisodeID
-                }
-                if !applied { retained.append(update) }
-            } catch { retained.append(update) }
-        }
-        pending = retained + Array(pending.dropFirst(count))
-        persistPending()
+        await inbox.apply()
     }
 
     private func enqueueFeeds(_ feeds: [URL]) {

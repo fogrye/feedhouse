@@ -9,7 +9,6 @@ struct SettingsView: View {
     }
 
     @Environment(LibraryStore.self) private var library
-    @Environment(ArtworkStore.self) private var artworkStore
 
     @AppStorage(DurationDisplayStyle.storageKey)
     private var durationDisplayStyleRawValue = DurationDisplayStyle.hoursMinutesSeconds.rawValue
@@ -22,7 +21,7 @@ struct SettingsView: View {
             Section {
                 Picker("Default Playback Speed", selection: $defaultRate) {
                     ForEach(defaultRateOptions, id: \.self) { rate in
-                        Text(rateLabel(rate)).tag(rate)
+                        Text(PlaybackSpeedRates.text(rate)).tag(rate)
                     }
                 }
                 .accessibilityIdentifier("settings.rate")
@@ -76,9 +75,7 @@ struct SettingsView: View {
             }
 
             Section("Subscriptions") {
-                Button {
-                    viewModel.exportSubscriptions(from: library)
-                } label: {
+                ShareLink(item: SubscriptionExport(library: library), preview: SharePreview("PodKnot Subscriptions")) {
                     Label("Export Subscriptions (OPML)", systemImage: "square.and.arrow.up")
                 }
                 .accessibilityIdentifier("settings.subscriptions.export")
@@ -86,69 +83,12 @@ struct SettingsView: View {
 
             DownloadsSettingsSection()
 
-            Section {
-                LabeledContent(
-                    "Storage used",
-                    value: viewModel.artworkCacheUsageDescription
-                )
-                .accessibilityIdentifier("settings.artworkCache.usage")
-
-                Button("Clear Artwork Cache", role: .destructive) {
-                    Task { await viewModel.clearArtworkCache(in: artworkStore) }
-                }
-                .disabled(viewModel.artworkCacheBusy)
-                .accessibilityIdentifier("settings.artworkCache.clear")
-
-                if let artworkCacheMessage = viewModel.artworkCacheMessage {
-                    Text(artworkCacheMessage)
-                        .font(.subheadline)
-                        .foregroundStyle(viewModel.artworkCacheMessageIsError ? Color.red : Color.secondary)
-                        .accessibilityIdentifier("settings.artworkCache.status")
-                }
-
-            } header: {
-                Text("Artwork Cache")
-            } footer: {
-                Text("Up to 150 MB, cleaned automatically. Downloads aren't affected.")
-            }
-
-            Section("Privacy") {
-                Text(backup.isEnabled
-                    ? "Your library and settings are backed up to your iCloud. Downloads stay on this device."
-                    : "Your library and downloads stay on this device.")
-            }
-
-            if Diagnostics.isEnabled {
-                Section {
-                    NavigationLink(value: SettingsRoute.diagnostics) {
-                        Label("Diagnostics", systemImage: "stethoscope")
-                    }
-                    .accessibilityIdentifier("settings.diagnostics")
-                } footer: {
-                    Text("Prototype build")
-                }
-            }
-
             Section("About") {
                 LabeledContent("PodKnot", value: "Podcast player")
             }
         }
         .playbackDockScrollBehavior(onDirection: onPlaybackDockScroll)
         .accessibilityIdentifier("settings.root")
-        .task {
-            await viewModel.loadArtworkCacheUsage(from: artworkStore)
-        }
-        .sheet(item: $viewModel.exportFile) { file in
-            SubscriptionShareSheet(url: file.url)
-        }
-        .alert("Couldn't Export Subscriptions", isPresented: Binding(
-            get: { viewModel.exportError != nil },
-            set: { if !$0 { viewModel.exportError = nil } }
-        )) {
-            Button("OK", role: .cancel) { viewModel.exportError = nil }
-        } message: {
-            Text(viewModel.exportError ?? "")
-        }
         .navigationDestination(for: SettingsRoute.self) { route in
             switch route {
             case .libraryStorage: LibraryStorageView()
@@ -170,11 +110,6 @@ struct SettingsView: View {
             ? PlaybackSpeedRates.presets
             : (PlaybackSpeedRates.presets + [defaultRate]).sorted()
     }
-
-
-    private func rateLabel(_ value: Double) -> String {
-        PlaybackSpeedRates.text(value)
-    }
 }
 
 
@@ -184,16 +119,6 @@ enum SettingsRoute: Hashable {
     case gPodder
     case downloadSettings
     case diagnostics
-}
-
-private struct SubscriptionShareSheet: UIViewControllerRepresentable {
-    let url: URL
-
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: [url], applicationActivities: nil)
-    }
-
-    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
 #if DEBUG

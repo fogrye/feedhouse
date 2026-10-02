@@ -32,17 +32,10 @@ actor ArtworkPipeline {
         init(_ value: Cached) { self.value = value }
     }
 
-    private struct Request {
-        let id: UUID
-        let task: Task<Prepared, Never>
-    }
-
     private let session: URLSession
     private let disk: ArtworkDiskCache
     private let memory = NSCache<NSString, Box>()
-    private var requests: [URL: Request] = [:]
-    private var generation: UInt64 = 0
-    private var clearing: Task<Void, Error>?
+    private var requests: [URL: Task<Prepared, Never>] = [:]
 
     init(session: URLSession?, disk: ArtworkDiskCache) {
         if let session {
@@ -62,13 +55,11 @@ actor ArtworkPipeline {
     }
 
     func cached(for url: URL, size: Int) async -> Cached? {
-        if let clearing { _ = try? await clearing.value }
-        let version = generation
         if let cached = memory.object(forKey: Self.key(url, size))?.value {
             await disk.touch(for: url)
-            return version == generation ? cached : nil
+            return cached
         }
-        guard let entry = await disk.entry(for: url), version == generation else { return nil }
+        guard let entry = await disk.entry(for: url) else { return nil }
         guard entry.variants.count == Self.sizes.count,
               let data = entry.variants[size], let snapshot = Self.decode(data, size: size)
         else {
@@ -83,11 +74,9 @@ actor ArtworkPipeline {
     /// Fetches or revalidates the artwork, sharing the work between sizes and simultaneous callers, and
     /// remembers the requested size.
     func refresh(_ url: URL, size: Int) async -> Cached {
-        if let clearing { _ = try? await clearing.value }
-        let version = generation
         let prepared = await refresh(url)
         let cached = Cached(snapshot: prepared.snapshot(size: size), expiresAt: prepared.expiresAt)
-        guard prepared.canStore, version == generation else { return cached }
+        guard prepared.canStore else { return cached }
         if prepared.entry == nil, prepared.snapshots.isEmpty {
             // A failure is remembered for every size, so another size doesn't retry it.
             for size in Self.sizes { remember(cached, for: url, size: size) }
@@ -98,29 +87,26 @@ actor ArtworkPipeline {
     }
 
     private func refresh(_ url: URL) async -> Prepared {
-        if let clearing { _ = try? await clearing.value }
         // Register before the first suspension, including disk lookup: different
         // size requests and simultaneous cold starts share the entire operation.
-        if let existing = requests[url] { return await existing.task.value }
-        let version = generation
-        let id = UUID()
-        let task = Task { [self] in await load(url, version: version) }
-        requests[url] = Request(id: id, task: task)
+        if let existing = requests[url] { return await existing.value }
+        let task = Task { [self] in await load(url) }
+        requests[url] = task
         let value = await task.value
-        if requests[url]?.id == id { requests[url] = nil }
+        requests[url] = nil
         return value
     }
 
-    private func load(_ url: URL, version: UInt64) async -> Prepared {
+    private func load(_ url: URL) async -> Prepared {
         // The encoded variants come from disk, so revalidation keeps them without re-encoding.
         let old = await disk.entry(for: url).flatMap { entry in
             entry.variants.count == Self.sizes.count
                 ? Prepared(snapshots: [:], expiresAt: entry.expiresAt, entry: entry) : nil
         }
-        guard version == generation, !Task.isCancelled else { return Self.failure() }
+        guard !Task.isCancelled else { return Self.failure() }
         if let old, old.expiresAt > Date() { return old }
         let result = await Self.fetch(url, previous: old, session: session)
-        guard version == generation, !Task.isCancelled else { return Self.failure() }
+        guard !Task.isCancelled else { return Self.failure() }
         if result.canStore {
             if result.writeToDisk, let entry = result.entry {
                 // Disk-cache failures cannot prevent artwork from displaying.
@@ -130,7 +116,7 @@ actor ArtworkPipeline {
             for size in Self.sizes { memory.removeObject(forKey: Self.key(url, size)) }
             try? await disk.remove(for: url)
         }
-        return version == generation ? result : Self.failure()
+        return result
     }
 
     private func remember(_ value: Cached, for url: URL, size: Int) {
@@ -140,20 +126,6 @@ actor ArtworkPipeline {
 
     private static func key(_ url: URL, _ size: Int) -> NSString {
         "\(size) \(url.absoluteString)" as NSString
-    }
-
-    func removeMemory() { memory.removeAllObjects() }
-
-    func clear() async throws {
-        if let clearing { return try await clearing.value }
-        generation &+= 1
-        for request in requests.values { request.task.cancel() }
-        requests.removeAll()
-        memory.removeAllObjects()
-        let task = Task { [disk] in try await disk.removeAll() }
-        clearing = task
-        defer { clearing = nil }
-        try await task.value
     }
 
     func diskUsage() async throws -> Int { try await disk.usage() }
@@ -273,12 +245,7 @@ actor ArtworkPipeline {
         }
 
         private static func httpDate(_ value: String?) -> Date? {
-            guard let value else { return nil }
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: "en_US_POSIX")
-            formatter.timeZone = TimeZone(secondsFromGMT: 0)
-            formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
-            return formatter.date(from: value)
+            value.flatMap { try? Date($0, strategy: .http) }
         }
     }
 }

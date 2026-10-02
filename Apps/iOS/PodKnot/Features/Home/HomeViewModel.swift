@@ -60,24 +60,10 @@ final class HomeViewModel {
     }
 
     func play(_ episodeID: EpisodeID, player: PlayerProxy) {
-        if player.playback.identity?.episodeID == episodeID {
-            switch player.playback.state {
-            case .playing, .buffering: player.togglePlayPause()
-            case .paused: player.resumePlayback()
-            default: player.playEpisode(episodeID)
-            }
-        } else {
-            player.playEpisode(episodeID)
-        }
+        player.playOrToggle(episodeID)
     }
 
     func markPlayed(_ episodeID: EpisodeID, actions: EpisodeActions) {
-        Task {
-            do {
-                try await actions.setPlayed(episodeID, isPlayed: true)
-            } catch {
-                markingPlayedFailed = true
-            }
-        }
+        actions.setPlayed(episodeID, isPlayed: true) { self.markingPlayedFailed = true }
     }
 }

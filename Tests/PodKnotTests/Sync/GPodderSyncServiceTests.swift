@@ -304,7 +304,7 @@ private enum TransportEvent: Equatable {
 private actor RecordingTransport: GPodderTransport {
     private(set) var events: [TransportEvent] = []
     private(set) var subscriptionBodies: [Data] = []
-    private let capabilities: GPodderServerCapabilities
+    private let capabilities: GPodderServerKind
     private let current: GPodderSubscriptionPullResult
     private let delta: GPodderSubscriptionPullResult?
     private let fullActions: GPodderEpisodeActionPullResult
@@ -319,7 +319,7 @@ private actor RecordingTransport: GPodderTransport {
         self.current = current
         self.delta = delta
         self.fullActions = fullActions
-        capabilities = .init(kind: kind)
+        capabilities = kind
     }
 
     func clearEvents() { events.removeAll() }
@@ -327,7 +327,7 @@ private actor RecordingTransport: GPodderTransport {
     func failNextSubscriptionPull() { subscriptionPullFails = true }
     func failNextSubscriptionPush() { subscriptionPushFails = true }
 
-    func testConnection() async throws -> GPodderServerCapabilities {
+    func testConnection() async throws -> GPodderServerKind {
         events.append(.probe)
         return capabilities
     }
@@ -376,9 +376,9 @@ private final class TransportFactoryBox: @unchecked Sendable {
         self.byUsername = byUsername
     }
     func make(configuration: GPodderConfiguration, secret: String,
-              persisted: GPodderServerCapabilities?) -> any GPodderTransport {
+              persisted: GPodderServerKind?) -> any GPodderTransport {
         lock.lock()
-        storedPersistedKind = persisted?.kind
+        storedPersistedKind = persisted
         lock.unlock()
         return byUsername[configuration.username] ?? fallback
     }

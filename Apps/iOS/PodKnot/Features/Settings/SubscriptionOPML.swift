@@ -1,4 +1,18 @@
+import CoreTransferable
 import Foundation
+import UniformTypeIdentifiers
+
+/// Shares the library's subscriptions as an OPML file, written only when the share sheet asks for it.
+struct SubscriptionExport: Transferable {
+    let library: LibraryStore
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: .xml) { export in
+            SentTransferredFile(try SubscriptionOPML(podcasts: await export.library.podcasts).writeTemporaryFile())
+        }
+        .suggestedFileName("subscriptions.opml")
+    }
+}
 
 struct SubscriptionOPML {
     let podcasts: [StoredPodcast]

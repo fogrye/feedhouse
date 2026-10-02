@@ -20,7 +20,6 @@ struct PlayerTitleBlock: View {
                 ),
                 isActive: morph.chromeVisible
                     && !morph.isMorphing,
-                initialDelay: 2,
                 viewportStyle: .expandedPlayer,
                 progressIdentity: progressIdentity("expanded-player", episodeID: episodeID),
                 resetToken: Int(truncatingIfNeeded: prepared.revision)
@@ -37,7 +36,6 @@ struct PlayerTitleBlock: View {
                 textColor: .secondaryLabel,
                 isActive: morph.chromeVisible
                     && !morph.isMorphing,
-                initialDelay: 2,
                 viewportStyle: .expandedPlayer,
                 progressIdentity: progressIdentity("expanded-player-podcast", episodeID: episodeID),
                 resetToken: Int(truncatingIfNeeded: prepared.revision)

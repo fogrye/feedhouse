@@ -55,9 +55,7 @@ enum WatchFixtures {
     static let firstGUID = "forest-remembers"
 
     static func directory() throws -> URL {
-        let root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                               appropriateFor: nil, create: true)
-            .appendingPathComponent("WatchUITestFixtures", isDirectory: true)
+        let root = URL.applicationSupportDirectory.appendingPathComponent("WatchUITestFixtures", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         return root
     }

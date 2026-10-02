@@ -200,6 +200,20 @@ final class AppMaintenanceCoordinator {
         }
     }
 
+    /// Builds the request when the task starts, so a deadline read there reflects grants at that moment.
+    private func startExchange(_ request: @escaping @MainActor (AppMaintenanceCoordinator) -> SyncExchangeRequest) {
+        exchangeTask = Task { @MainActor [weak self] in
+            guard let self else { throw CancellationError() }
+            return await self.sync.exchange(request: request(self))
+        }
+        spawn { [weak self] in
+            guard let self else { return }
+            _ = try? await self.exchangeTask?.value
+            self.exchangeTask = nil
+            self.opportunity()
+        }
+    }
+
     private func finishWork() {
         runningWork -= 1
         guard runningWork == 0 else { return }
@@ -295,36 +309,22 @@ final class AppMaintenanceCoordinator {
             pendingDomains.subtract(domains)
             if pendingDomains.isEmpty { pendingUrgent = nil }
             nextAutomaticExchange = date.addingTimeInterval(environment.snapshot.exchangeInterval)
-            exchangeTask = Task { @MainActor [weak self] in
-                guard let self else { throw CancellationError() }
-                return await self.sync.exchange(request: SyncExchangeRequest(
+            startExchange { _ in
+                SyncExchangeRequest(
                     generation: account?.generation, kind: .incremental,
                     dueDomains: domains, deadline: deadline, requestTimeout: requestTimeout
-                ))
-            }
-            spawn { [weak self] in
-                guard let self else { return }
-                _ = try? await self.exchangeTask?.value
-                self.exchangeTask = nil
-                self.opportunity()
+                )
             }
         }
         if repair.map({ $0 <= date }) == true && environment.snapshot.mayRepairAutomatically && exchangeTask == nil {
             nextRepairAttemptAt = date.addingTimeInterval(60)
             Diagnostics.log(.schedule, "full repair started")
-            exchangeTask = Task { @MainActor [weak self] in
-                guard let self else { throw CancellationError() }
-                return await self.sync.exchange(request: SyncExchangeRequest(
+            startExchange { coordinator in
+                SyncExchangeRequest(
                     generation: account?.generation, kind: .full,
                     dueDomains: Set([.subscriptions, .playback]),
-                    deadline: self.activeDeadline() ?? date.addingTimeInterval(60), requestTimeout: 60
-                ))
-            }
-            spawn { [weak self] in
-                guard let self else { return }
-                _ = try? await self.exchangeTask?.value
-                self.exchangeTask = nil
-                self.opportunity()
+                    deadline: coordinator.activeDeadline() ?? date.addingTimeInterval(60), requestTimeout: 60
+                )
             }
         }
         let next = minDate(

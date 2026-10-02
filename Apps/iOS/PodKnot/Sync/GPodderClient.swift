@@ -1,10 +1,7 @@
 import Foundation
 // swiftlint:disable file_length
 actor GPodderClient {
-    private enum API: Equatable {
-        case nextcloud
-        case standard
-    }
+    private typealias API = GPodderServerKind
     private let configuration: GPodderConfiguration
     private let password: String
     private let session: URLSession
@@ -12,27 +9,24 @@ actor GPodderClient {
     private let basicAuthorization: String
     private var detectedAPI: API?
     private var sessionCookie: String?
-    private var isAuthenticated = false
     private var isDeviceRegistered = false
     init(
         configuration: GPodderConfiguration,
         password: String,
         session: URLSession? = nil,
-        persistedCapabilities: GPodderServerCapabilities? = nil
+        persistedCapabilities: GPodderServerKind? = nil
     ) {
         self.configuration = configuration
         self.password = password
         self.session = session ?? Self.makeSession()
         baseURL = Self.normalizedBaseURL(configuration.serverURL)
         basicAuthorization = "Basic \(Data("\(configuration.username):\(password)".utf8).base64EncodedString())"
-        if let persistedCapabilities {
-            detectedAPI = persistedCapabilities.kind == .nextcloud ? .nextcloud : .standard
-        }
+        detectedAPI = persistedCapabilities
     }
-    func testConnection() async throws -> GPodderServerCapabilities {
+    func testConnection() async throws -> GPodderServerKind {
         let api = try await detectAPI()
         try await ensureAuthenticated(for: api)
-        return capabilities(for: api)
+        return api
     }
     func pullCurrentSubscriptions() async throws -> GPodderSubscriptionPullResult {
         let api = try await detectAPI()
@@ -90,9 +84,6 @@ actor GPodderClient {
             serverTimestamp: response.timestamp?.value
         )
     }
-    private func capabilities(for api: API) -> GPodderServerCapabilities {
-        GPodderServerCapabilities(kind: api == .nextcloud ? .nextcloud : .standard)
-    }
     private func detectAPI() async throws -> API {
         if let detectedAPI { return detectedAPI }
         do {
@@ -107,7 +98,7 @@ actor GPodderClient {
     }
     private func ensureAuthenticated(for api: API) async throws {
         guard api == .standard else { return }
-        if !isAuthenticated {
+        if sessionCookie == nil {
             let body = try JSONEncoder().encode(Login(username: configuration.username, password: password))
             let result = try await request(loginURL(), method: "POST", body: body)
             guard let cookie = result.response.value(forHTTPHeaderField: "Set-Cookie")?
@@ -115,7 +106,6 @@ actor GPodderClient {
                 throw GPodderError.malformedResponse
             }
             sessionCookie = String(cookie)
-            isAuthenticated = true
         }
         guard !isDeviceRegistered else { return }
         _ = try await post(deviceURL(), body: JSONEncoder().encode(Device(caption: "PodKnot", type: "mobile")))
@@ -177,7 +167,7 @@ actor GPodderClient {
         url.pathComponents.last?.lowercased() == "login"
     }
 
-    nonisolated private static func allowsTransport(scheme: String, host: String) -> Bool {
+    nonisolated static func allowsTransport(scheme: String, host: String) -> Bool {
         guard scheme == "http" else { return scheme == "https" }
 #if DEBUG
         if host == "localhost" || host == "::1" {
@@ -313,16 +303,11 @@ private extension GPodderClient {
         method: String,
         body: Data? = nil
     ) async throws -> (data: Data, response: HTTPURLResponse) {
-        var request = URLRequest(url: url)
-        request.httpMethod = method
-        request.setValue("PodKnot/1.0", forHTTPHeaderField: "User-Agent")
         let usedCookie = sessionCookie != nil
-        let credentialHeader = usedCookie ? "Cookie" : "Authorization"
-        request.setValue(sessionCookie ?? basicAuthorization, forHTTPHeaderField: credentialHeader)
-        if let body {
-            request.httpBody = body
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        }
+        let request = makeRequest(
+            url, method: method, body: body,
+            credential: sessionCookie ?? basicAuthorization, header: usedCookie ? "Cookie" : "Authorization"
+        )
 
         do {
             let (data, response) = try await session.data(for: request)
@@ -337,7 +322,6 @@ private extension GPodderClient {
                          }.map(Self.isLoginURL) == true)
                 else { throw GPodderError.authentication }
                 sessionCookie = nil
-                isAuthenticated = false
                 isDeviceRegistered = false
                 try await ensureAuthenticated(for: .standard)
                 return try await requestOnce(url, method: method, body: body)
@@ -355,14 +339,23 @@ private extension GPodderClient {
     }
 
     func requestOnce(_ url: URL, method: String, body: Data?) async throws -> (data: Data, response: HTTPURLResponse) {
-        var replay = URLRequest(url: url)
-        replay.httpMethod = method
-        replay.setValue("PodKnot/1.0", forHTTPHeaderField: "User-Agent")
-        replay.setValue(sessionCookie, forHTTPHeaderField: "Cookie")
-        replay.httpBody = body
-        if body != nil { replay.setValue("application/json", forHTTPHeaderField: "Content-Type") }
+        let replay = makeRequest(url, method: method, body: body, credential: sessionCookie, header: "Cookie")
         let (data, response) = try await session.data(for: replay)
         return try validatedResponse(response, data: data)
+    }
+
+    private func makeRequest(
+        _ url: URL, method: String, body: Data?, credential: String?, header: String
+    ) -> URLRequest {
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.setValue("PodKnot/1.0", forHTTPHeaderField: "User-Agent")
+        request.setValue(credential, forHTTPHeaderField: header)
+        if let body {
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        return request
     }
 
     func validatedResponse(
@@ -456,11 +449,7 @@ private extension GPodderClient {
     }
 
     static func httpDate(_ text: String) -> Date? {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
-        return formatter.date(from: text)
+        try? Date(text, strategy: .http)
     }
 
     static func retryDate(from response: HTTPURLResponse, now: Date = Date()) -> Date? {
@@ -563,10 +552,6 @@ private struct SubscriptionResponse: Decodable {
 
 private struct Subscription: Decodable {
     let url: String
-}
-
-private struct EpisodeActionTimestamp: Decodable {
-    let timestamp: GPodderTimestamp
 }
 
 private struct EpisodeActionResponse: Decodable {

@@ -31,10 +31,7 @@ struct TranscriptStore: Sendable {
     }
 
     static func applicationSupport(_ name: String) -> URL {
-        let base = (try? FileManager.default.url(
-            for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
-        )) ?? FileManager.default.temporaryDirectory
-        return base.appendingPathComponent(name, isDirectory: true)
+        URL.applicationSupportDirectory.appendingPathComponent(name, isDirectory: true)
     }
 
     func load(_ episodeID: EpisodeID) -> TranscriptDocument? {
@@ -58,7 +55,7 @@ struct TranscriptStore: Sendable {
 
     private func fileURL(for episodeID: EpisodeID) -> URL {
         let key = Data("\(episodeID.feedID.rawValue)\n\(episodeID.guid)".utf8)
-        let name = SHA256.hash(data: key).map { String(format: "%02x", $0) }.joined()
+        let name = SHA256.hash(data: key).hex
         return directory.appendingPathComponent(name).appendingPathExtension("json")
     }
 }

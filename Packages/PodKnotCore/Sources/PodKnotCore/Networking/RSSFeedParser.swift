@@ -340,6 +340,11 @@ public enum RSSFeedText {
             .replacingOccurrences(of: "&lt;", with: "<")
             .replacingOccurrences(of: "&gt;", with: ">")
     }
+
+    /// Replaces every `<…>` tag; an empty `<>` is not a tag.
+    public static func strippingTags(_ value: String, replacement: String = "") -> String {
+        value.replacingOccurrences(of: #"<[^>]+>"#, with: replacement, options: .regularExpression)
+    }
 }
 
 private extension String {

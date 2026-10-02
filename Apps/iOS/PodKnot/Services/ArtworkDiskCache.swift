@@ -104,16 +104,6 @@ actor ArtworkDiskCache {
         try discard(filename(for: url))
     }
 
-    func removeAll() throws {
-        if files.fileExists(atPath: directory.path) {
-            try files.removeItem(at: directory)
-        }
-        index.removeAll()
-        totalBytes = 0
-        indexed = false
-        lastMaintenance = nil
-    }
-
     func usage() throws -> Int {
         let now = Date()
         try prepare(now: now)
@@ -136,7 +126,7 @@ actor ArtworkDiskCache {
     private func filename(for url: URL) -> String {
         let normalized = ArtworkStore.normalizedURL(for: url) ?? url
         let digest = SHA256.hash(data: Data(normalized.absoluteString.utf8))
-        return digest.map { String(format: "%02x", $0) }.joined() + ".artwork"
+        return digest.hex + ".artwork"
     }
 
     private func valid(_ entry: Entry) -> Bool {

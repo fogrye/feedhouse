@@ -1,7 +1,4 @@
 import Foundation
-#if canImport(FoundationNetworking)
-@preconcurrency import FoundationNetworking
-#endif
 
 public struct RSSClient: Sendable {
     private let session: URLSession

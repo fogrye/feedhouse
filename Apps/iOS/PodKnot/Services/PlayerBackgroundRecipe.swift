@@ -119,8 +119,8 @@ enum ArtworkAmbientColors {
         return min(difference, 360 - difference)
     }
 
-    private static func sample(_ image: CGImage) -> [ArtworkColor]? {
-        let side = sampleSide
+    /// Un-premultiplied colours of the image drawn at `side`×`side`; fully transparent pixels are skipped.
+    static func sample(_ image: CGImage, side: Int = sampleSide) -> [ArtworkColor]? {
         var bytes = [UInt8](repeating: 0, count: side * side * 4)
         let rendered = bytes.withUnsafeMutableBytes { buffer in
             guard let context = CGContext(

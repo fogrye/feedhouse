@@ -3,7 +3,7 @@ import Observation
 import PodKnotCore
 
 protocol GPodderTransport: Sendable {
-    func testConnection() async throws -> GPodderServerCapabilities
+    func testConnection() async throws -> GPodderServerKind
     func pullCurrentSubscriptions() async throws -> GPodderSubscriptionPullResult
     func pullSubscriptions(since: Int) async throws -> GPodderSubscriptionPullResult
     func pushSubscriptions(body: Data) async throws -> GPodderSubscriptionPushResult
@@ -13,7 +13,7 @@ protocol GPodderTransport: Sendable {
 extension GPodderClient: GPodderTransport {}
 
 typealias GPodderTransportFactory = @Sendable (
-    GPodderConfiguration, String, GPodderServerCapabilities?
+    GPodderConfiguration, String, GPodderServerKind?
 ) -> any GPodderTransport
 typealias GPodderClock = @Sendable () -> Date
 
@@ -25,7 +25,7 @@ final class GPodderSyncService {
     @ObservationIgnored private let transportFactory: GPodderTransportFactory
     @ObservationIgnored private let now: GPodderClock
     @ObservationIgnored private var transport: (any GPodderTransport)?
-    @ObservationIgnored private var capabilities: GPodderServerCapabilities?
+    @ObservationIgnored private var capabilities: GPodderServerKind?
     @ObservationIgnored private var accountGeneration: UUID?
     @ObservationIgnored private var accountOperation: Task<Void, Never>?
     @ObservationIgnored private var pump: Task<SyncExchangeOutcome, Never>?
@@ -102,7 +102,6 @@ final class GPodderSyncService {
                 if let credential {
                     try? await service.stateStore.finishCredentialMigration(for: account)
                     let known = account.serverKindRaw.flatMap(GPodderServerKind.init(rawValue:))
-                        .map { GPodderServerCapabilities(kind: $0) }
                     service.capabilities = known
                     service.transport = service.transportFactory(config, credential, known)
                     service.errorMessage = known == nil ? "Run Full Repair to finish setup" : nil
@@ -144,7 +143,7 @@ final class GPodderSyncService {
                 let capability = try await candidateTransport.testConnection()
                 let current = try await candidateTransport.pullCurrentSubscriptions()
                 let subscriptions: GPodderSubscriptionPullResult
-                if capability.kind == .standard {
+                if capability == .standard {
                     let delta = try await candidateTransport.pullSubscriptions(since: 0)
                     subscriptions = Self.merge(current, delta: delta)
                 } else {
@@ -159,7 +158,7 @@ final class GPodderSyncService {
                 let formerKey = try await service.libraryStore.syncAccount()?.credentialKey
                 let account = try await service.libraryStore.commitSyncBaseline(
                     configuration: candidate, generation: generation,
-                    credentialKey: stagedCredential!, serverKindRaw: capability.kind.rawValue,
+                    credentialKey: stagedCredential!, serverKindRaw: capability.rawValue,
                     actionCursorSupported: actions.serverTimestamp != nil,
                     subscriptions: subscriptions, actions: actions,
                     activeEpisodeID: service.playbackController.activeEpisodeID, at: service.now()
@@ -368,7 +367,7 @@ final class GPodderSyncService {
                 try await transport.testConnection()
             }
             try await libraryStore.updateSyncAccountCapabilities(
-                serverKindRaw: detected.kind.rawValue,
+                serverKindRaw: detected.rawValue,
                 actionCursorSupported: nil,
                 expectedGeneration: account.generation
             )
@@ -388,7 +387,7 @@ final class GPodderSyncService {
                 let snapshot = try await limited(
                     deadline: request.deadline, timeout: request.requestTimeout
                 ) { try await transport.pullCurrentSubscriptions() }
-                if capabilities.kind == .standard {
+                if capabilities == .standard {
                     let delta = try await limited(
                         deadline: request.deadline, timeout: request.requestTimeout
                     ) { try await transport.pullSubscriptions(since: 0) }
@@ -455,7 +454,7 @@ final class GPodderSyncService {
         if domain == .playback { try await playbackController.flushPersistence() }
         let batches = try await libraryStore.syncBatches(expectedGeneration: generation)
         let uncertain = batches.filter { $0.domain == domain && $0.state == .uncertain }
-        if !uncertain.isEmpty && (capabilities.kind == .nextcloud || account.actionCursorSupported == false)
+        if !uncertain.isEmpty && (capabilities == .nextcloud || account.actionCursorSupported == false)
             && !full {
             throw SyncFailure.fullRepairRequired
         }

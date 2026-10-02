@@ -110,7 +110,7 @@ struct EpisodeDetailView: View {
 
 private extension EpisodeDetailView {
     var chapterTimestampWidth: CGFloat {
-        durationDisplayStyleRawValue == DurationDisplayStyle.minutes.rawValue ? 58 : 70
+        EpisodeChapterCard.timestampWidth(styleRawValue: durationDisplayStyleRawValue)
     }
     var podcast: StoredPodcast? {
         libraryStore.podcast(feedID: episodeID.feedID)
@@ -310,26 +310,61 @@ private struct EpisodeChapterList: View {
     let activeIndex: Int?
 
     var body: some View {
+        EpisodeChapterCard(
+            chapters: episode.chapters,
+            timestampWidth: timestampWidth,
+            activeIndex: activeIndex,
+            onSelect: { viewModel.play(episode, from: $0, player: player) }
+        )
+        .equatable()
+    }
+}
+
+/// The chapters card on episode details and on the podcast preview's episode page. Rows are buttons only when
+/// `onSelect` is set. Equatable because it sits under the clock-reading chapter section; the action only
+/// uses the episode's ID, so a skipped rebuild never leaves it stale.
+struct EpisodeChapterCard: View, Equatable {
+    static func timestampWidth(styleRawValue: String) -> CGFloat {
+        styleRawValue == DurationDisplayStyle.minutes.rawValue ? 58 : 70
+    }
+
+    let chapters: [Chapter]
+    let timestampWidth: CGFloat
+    var activeIndex: Int?
+    var onSelect: ((Chapter) -> Void)?
+
+    /// Whether rows are selectable is fixed per call site, so only what the card shows is compared.
+    nonisolated static func == (lhs: EpisodeChapterCard, rhs: EpisodeChapterCard) -> Bool {
+        lhs.chapters == rhs.chapters && lhs.timestampWidth == rhs.timestampWidth
+            && lhs.activeIndex == rhs.activeIndex
+    }
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             EpisodeSectionLabel(title: "CHAPTERS")
 
             VStack(spacing: 0) {
-                ForEach(Array(episode.chapters.enumerated()), id: \.offset) { index, chapter in
+                ForEach(Array(chapters.enumerated()), id: \.offset) { index, chapter in
                     let active = activeIndex == index
-                    Button {
-                        viewModel.play(episode, from: chapter, player: player)
-                    } label: {
-                        ChapterRowContent(
-                            chapter: chapter,
-                            active: active,
-                            layout: .episodeDetail(timestampWidth: timestampWidth)
-                        )
+                    let row = ChapterRowContent(
+                        chapter: chapter,
+                        active: active,
+                        layout: .episodeDetail(timestampWidth: timestampWidth)
+                    )
+                    if let onSelect {
+                        Button {
+                            onSelect(chapter)
+                        } label: {
+                            row
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("episode.chapter.\(index)")
+                        .accessibilityValue(active ? "Playing" : "")
+                    } else {
+                        row
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("episode.chapter.\(index)")
-                    .accessibilityValue(active ? "Playing" : "")
 
-                    if index < episode.chapters.endIndex - 1 {
+                    if index < chapters.endIndex - 1 {
                         Divider()
                             .padding(.horizontal, 16)
                     }

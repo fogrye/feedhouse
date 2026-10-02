@@ -80,7 +80,10 @@ final class PreviewContext {
                 secrets: PreviewSecrets(),
                 directory: resources.directory.appendingPathComponent("GPodder")
             ),
-            transportFactory: { _, _, _ in PreviewOfflineSyncTransport() }
+            transportFactory: { configuration, password, capabilities in
+                GPodderClient(configuration: configuration, password: password, session: session,
+                              persistedCapabilities: capabilities)
+            }
         )
         self.library = library
         self.player = player

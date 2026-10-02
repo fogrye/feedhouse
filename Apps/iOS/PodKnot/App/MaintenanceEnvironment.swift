@@ -43,7 +43,7 @@ final class MaintenanceEnvironment {
             forName: UIDevice.batteryStateDidChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in Task { @MainActor [weak self] in self?.updatePower() } })
         observers.append(notifications.addObserver(
-            forName: Notification.Name("NSProcessInfoPowerStateDidChange"), object: nil, queue: .main
+            forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main
         ) { [weak self] _ in Task { @MainActor [weak self] in self?.updatePower() } })
         updatePower()
         monitor.pathUpdateHandler = { [weak self] path in

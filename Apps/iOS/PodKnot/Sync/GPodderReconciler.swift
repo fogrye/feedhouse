@@ -35,8 +35,7 @@ enum GPodderReconciler {
             wire.started.map(String.init) ?? "<absent>",
             wire.total.map(String.init) ?? "<absent>"
         ].joined(separator: "\u{1F}")
-        return SHA256.hash(data: Data(fields.utf8))
-            .map { String(format: "%02x", $0) }.joined()
+        return SHA256.hash(data: Data(fields.utf8)).hex
     }
 
 }

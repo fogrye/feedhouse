@@ -90,102 +90,18 @@ struct QueueView: View {
                         .background(
                             viewModel.editMode.isEditing ? Color.clear : Color(uiColor: .secondarySystemGroupedBackground)
                         )
-                        .accessibilityActions {
-                            Button("Play Now") {
-                                player.playQueued(row.episodeID)
-                            }
-                            if index > 0 {
-                                Button("Move to Top") {
-                                    player.moveQueue(from: index, to: 0)
-                                }
-                                .accessibilityIdentifier("queue.moveToTop")
-                                Button("Move Up") {
-                                    player.moveQueue(from: index, to: index - 1)
-                                }
-                            }
-                            if index < player.queue.count - 1 {
-                                Button("Move Down") {
-                                    player.moveQueue(from: index, to: index + 1)
-                                }
-                            }
-                            Button(isPlayed ? "Mark as Unplayed" : "Mark as Played") {
-                                viewModel.setPlayed(row.episodeID, isPlayed: !isPlayed, actions: episodeActions)
-                            }
-                            .accessibilityIdentifier(isPlayed ? "queue.markUnplayed" : "queue.markPlayed")
-                            .disabled(episodeActions.pendingPlayedMutations.contains(row.episodeID))
-                            Button("Remove from Queue") {
-                                player.removeQueue(row.episodeID)
-                            }
-                            .accessibilityIdentifier("queue.remove")
-                        }
-                        .contextMenu {
-                            Button {
-                                player.playQueued(row.episodeID)
-                            } label: {
-                                Label("Play Now", systemImage: "play.fill")
-                            }
-                            if index > 0 {
-                                Button {
-                                    player.moveQueue(from: index, to: 0)
-                                } label: {
-                                    Label("Move to Top", systemImage: "arrow.up.to.line")
-                                }
-                                .accessibilityIdentifier("queue.moveToTop")
-                            }
-                            Button {
-                                viewModel.setPlayed(row.episodeID, isPlayed: !isPlayed, actions: episodeActions)
-                            } label: {
-                                Label(
-                                    isPlayed ? "Mark as Unplayed" : "Mark as Played",
-                                    systemImage: isPlayed ? "arrow.counterclockwise" : "checkmark.circle"
-                                )
-                            }
-                            .accessibilityIdentifier(isPlayed ? "queue.markUnplayed" : "queue.markPlayed")
-                            .disabled(episodeActions.pendingPlayedMutations.contains(row.episodeID))
-                            EpisodeDownloadMenuItem(episodeID: row.episodeID)
-                            Button {
-                                push(AppShellViewModel.EpisodeRoute(episodeID: row.episodeID))
-                            } label: {
-                                Label("Episode Info", systemImage: "info.circle")
-                            }
-                            .accessibilityIdentifier("queue.episodeInfo")
-                            Button {
-                                push(AppShellViewModel.PodcastRoute(feedID: row.episodeID.feedID))
-                            } label: {
-                                Label("View Podcast", systemImage: "mic")
-                            }
-                            .accessibilityIdentifier("queue.viewPodcast")
-                            Divider()
-                            Button(role: .destructive) {
-                                player.removeQueue(row.episodeID)
-                            } label: {
-                                Label("Remove from Queue", systemImage: "text.badge.minus")
-                            }
-                            .tint(.red)
-                            .accessibilityIdentifier("queue.remove")
-                        }
-                        .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                            Button {
-                                viewModel.setPlayed(row.episodeID, isPlayed: !isPlayed, actions: episodeActions)
-                            } label: {
-                                Label(isPlayed ? "Unplayed" : "Played",
-                                      systemImage: isPlayed ? "arrow.counterclockwise" : "checkmark.circle")
-                            }
-                            .accessibilityLabel(isPlayed ? "Mark as Unplayed" : "Mark as Played")
-                            .accessibilityIdentifier(isPlayed ? "queue.markUnplayed" : "queue.markPlayed")
-                            .disabled(episodeActions.pendingPlayedMutations.contains(row.episodeID))
-                            .tint(isPlayed ? .orange : .green)
-                        }
-                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                            Button(role: .destructive) {
-                                player.removeQueue(row.episodeID)
-                            } label: {
-                                Label("Remove", systemImage: "text.badge.minus")
-                            }
-                            .accessibilityLabel("Remove from Queue")
-                            .accessibilityIdentifier("queue.remove")
-                            .tint(.red)
-                        }
+                        .queueRowActions(
+                            row,
+                            at: index,
+                            isPlayed: isPlayed,
+                            player: player,
+                            episodeActions: episodeActions,
+                            viewModel: viewModel,
+                            showsDownload: true,
+                            accessibilityIncludesInfo: false,
+                            openEpisode: { push(AppShellViewModel.EpisodeRoute(episodeID: row.episodeID)) },
+                            openPodcast: { push(AppShellViewModel.PodcastRoute(feedID: row.episodeID.feedID)) }
+                        )
                         .listRowInsets(EdgeInsets())
                     }
                     .onMove { source, destination in
@@ -257,6 +173,119 @@ struct QueueView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text("Try again.")
+        }
+    }
+}
+
+extension View {
+    /// The accessibility actions, context menu and swipe actions shared by Up Next and the player's queue.
+    /// Applied inline rather than as a modifier type, so no closure-holding view sits under the player.
+    func queueRowActions(
+        _ row: QueueRowProjection,
+        at index: Int,
+        isPlayed: Bool,
+        player: PlayerProxy,
+        episodeActions: EpisodeActions,
+        viewModel: QueueViewModel,
+        showsDownload: Bool,
+        accessibilityIncludesInfo: Bool,
+        openEpisode: @escaping () -> Void,
+        openPodcast: @escaping () -> Void
+    ) -> some View {
+        let isPending = episodeActions.pendingPlayedMutations.contains(row.episodeID)
+        let togglePlayed = { viewModel.setPlayed(row.episodeID, isPlayed: !isPlayed, actions: episodeActions) }
+        let playedIdentifier = isPlayed ? "queue.markUnplayed" : "queue.markPlayed"
+        let playedTitle: LocalizedStringKey = isPlayed ? "Mark as Unplayed" : "Mark as Played"
+        let playedImage = isPlayed ? "arrow.counterclockwise" : "checkmark.circle"
+        return accessibilityActions {
+            Button("Play Now") {
+                player.playQueued(row.episodeID)
+            }
+            if index > 0 {
+                Button("Move to Top") {
+                    player.moveQueue(from: index, to: 0)
+                }
+                .accessibilityIdentifier("queue.moveToTop")
+                Button("Move Up") {
+                    player.moveQueue(from: index, to: index - 1)
+                }
+            }
+            if index < player.queue.count - 1 {
+                Button("Move Down") {
+                    player.moveQueue(from: index, to: index + 1)
+                }
+            }
+            Button(playedTitle, action: togglePlayed)
+                .accessibilityIdentifier(playedIdentifier)
+                .disabled(isPending)
+            if accessibilityIncludesInfo {
+                Button("Episode Info", action: openEpisode)
+                    .accessibilityIdentifier("queue.episodeInfo")
+                Button("View Podcast", action: openPodcast)
+                    .accessibilityIdentifier("queue.viewPodcast")
+            }
+            Button("Remove from Queue") {
+                player.removeQueue(row.episodeID)
+            }
+            .accessibilityIdentifier("queue.remove")
+        }
+        .contextMenu {
+            Button {
+                player.playQueued(row.episodeID)
+            } label: {
+                Label("Play Now", systemImage: "play.fill")
+            }
+            if index > 0 {
+                Button {
+                    player.moveQueue(from: index, to: 0)
+                } label: {
+                    Label("Move to Top", systemImage: "arrow.up.to.line")
+                }
+                .accessibilityIdentifier("queue.moveToTop")
+            }
+            Button(action: togglePlayed) {
+                Label(playedTitle, systemImage: playedImage)
+            }
+            .accessibilityIdentifier(playedIdentifier)
+            .disabled(isPending)
+            if showsDownload {
+                EpisodeDownloadMenuItem(episodeID: row.episodeID)
+            }
+            Button(action: openEpisode) {
+                Label("Episode Info", systemImage: "info.circle")
+            }
+            .accessibilityIdentifier("queue.episodeInfo")
+            Button(action: openPodcast) {
+                Label("View Podcast", systemImage: "mic")
+            }
+            .accessibilityIdentifier("queue.viewPodcast")
+            Divider()
+            Button(role: .destructive) {
+                player.removeQueue(row.episodeID)
+            } label: {
+                Label("Remove from Queue", systemImage: "text.badge.minus")
+            }
+            .tint(.red)
+            .accessibilityIdentifier("queue.remove")
+        }
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            Button(action: togglePlayed) {
+                Label(isPlayed ? "Unplayed" : "Played", systemImage: playedImage)
+            }
+            .accessibilityLabel(playedTitle)
+            .accessibilityIdentifier(playedIdentifier)
+            .disabled(isPending)
+            .tint(isPlayed ? .orange : .green)
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            Button(role: .destructive) {
+                player.removeQueue(row.episodeID)
+            } label: {
+                Label("Remove", systemImage: "text.badge.minus")
+            }
+            .accessibilityLabel("Remove from Queue")
+            .accessibilityIdentifier("queue.remove")
+            .tint(.red)
         }
     }
 }

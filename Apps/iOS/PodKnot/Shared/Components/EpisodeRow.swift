@@ -163,9 +163,13 @@ struct EpisodeRowPresentation {
     private static func dateAndRemaining(
         _ episode: StoredEpisode, _ duration: TimeInterval?, _ position: TimeInterval
     ) -> String? {
-        let remaining = duration.map { "\(Int(ceil(max(0, $0 - position) / 60))) min left" }
+        let remaining = duration.map { minutesLeft($0 - position) }
         return [episode.publicationDate.map { relativeDate($0) }, remaining]
             .compactMap { $0 }.joined(separator: " · ")
+    }
+    /// "12 min left", rounded up; negative remainders read as 0.
+    nonisolated static func minutesLeft(_ remaining: TimeInterval) -> String {
+        "\(Int(ceil(max(0, remaining) / 60))) min left"
     }
     private static func statusAndDate(
         _ status: String, _ episode: StoredEpisode, _ duration: TimeInterval?

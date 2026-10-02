@@ -624,10 +624,6 @@ private struct PodcastPreviewEpisodeDetailView: View {
     @AppStorage(DurationDisplayStyle.storageKey)
     private var durationDisplayStyleRawValue = DurationDisplayStyle.hoursMinutesSeconds.rawValue
 
-    private var chapterTimestampWidth: CGFloat {
-        durationDisplayStyleRawValue == DurationDisplayStyle.minutes.rawValue ? 58 : 70
-    }
-
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
@@ -663,26 +659,10 @@ private struct PodcastPreviewEpisodeDetailView: View {
                     EpisodeChaptersUnavailable()
                         .padding(.top, 20)
                 } else {
-                    VStack(alignment: .leading, spacing: 8) {
-                        EpisodeSectionLabel(title: "CHAPTERS")
-                        VStack(spacing: 0) {
-                            ForEach(Array(episode.chapters.enumerated()), id: \.offset) { index, chapter in
-                                ChapterRowContent(
-                                    chapter: chapter,
-                                    active: false,
-                                    layout: .episodeDetail(timestampWidth: chapterTimestampWidth)
-                                )
-                                if index < episode.chapters.endIndex - 1 {
-                                    Divider().padding(.horizontal, 16)
-                                }
-                            }
-                        }
-                        .background(
-                            Color(uiColor: .secondarySystemGroupedBackground),
-                            in: RoundedRectangle(cornerRadius: 26, style: .continuous)
-                        )
-                        .padding(.horizontal, -4)
-                    }
+                    EpisodeChapterCard(
+                        chapters: episode.chapters,
+                        timestampWidth: EpisodeChapterCard.timestampWidth(styleRawValue: durationDisplayStyleRawValue)
+                    )
                     .padding(.top, 10)
                 }
             }

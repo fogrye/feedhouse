@@ -121,9 +121,7 @@ enum LanguageDetector {
 
     /// The dominant ISO 639 language code, or nil when the text is too short or ambiguous.
     static func detect(_ text: String) -> String? {
-        let plain = text
-            .replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let plain = RSSFeedText.strippingTags(text, replacement: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         guard plain.count >= 12 else { return nil }
         let recognizer = NLLanguageRecognizer()
         recognizer.processString(plain)

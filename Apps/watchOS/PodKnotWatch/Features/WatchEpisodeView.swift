@@ -158,7 +158,7 @@ struct WatchEpisodeView: View {
     private static func plainDescription(_ source: String) -> String {
         let paragraphs = source.replacingOccurrences(of: #"(?i)<(?:br\s*/?|/p|/div|/li|/h[1-6])\s*>"#,
                                                        with: "\n", options: .regularExpression)
-        let text = paragraphs.replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
-        return RSSFeedText.decodeHTMLEntities(text).trimmingCharacters(in: .whitespacesAndNewlines)
+        return RSSFeedText.decodeHTMLEntities(RSSFeedText.strippingTags(paragraphs))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

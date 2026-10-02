@@ -68,14 +68,10 @@ final class PodcastEpisodeRowsViewModel {
     }
 
     func primaryAction(for episode: StoredEpisode, player: PlayerProxy) {
-        if episode.isPlayed || !isCurrent(episode, player: player) {
+        if episode.isPlayed {
             player.playEpisode(episode.id)
-            return
-        }
-        switch player.playback.state {
-        case .playing, .buffering: player.togglePlayPause()
-        case .paused: player.resumePlayback()
-        case .idle, .loading, .failed: player.playEpisode(episode.id)
+        } else {
+            player.playOrToggle(episode.id)
         }
     }
 
@@ -101,12 +97,6 @@ final class PodcastEpisodeRowsViewModel {
     }
 
     func setPlayed(_ episodeID: EpisodeID, isPlayed: Bool, actions: EpisodeActions) {
-        Task {
-            do {
-                try await actions.setPlayed(episodeID, isPlayed: isPlayed)
-            } catch {
-                playedMutationFailed = true
-            }
-        }
+        actions.setPlayed(episodeID, isPlayed: isPlayed) { self.playedMutationFailed = true }
     }
 }

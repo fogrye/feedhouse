@@ -22,13 +22,7 @@ final class QueueViewModel {
     }
 
     func setPlayed(_ episodeID: EpisodeID, isPlayed: Bool, actions: EpisodeActions) {
-        Task {
-            do {
-                try await actions.setPlayed(episodeID, isPlayed: isPlayed)
-            } catch {
-                markingPlayedFailed = true
-            }
-        }
+        actions.setPlayed(episodeID, isPlayed: isPlayed) { self.markingPlayedFailed = true }
     }
 
     func moveQueue(from source: IndexSet, to destination: Int, player: PlayerProxy) {

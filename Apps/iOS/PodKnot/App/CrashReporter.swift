@@ -168,14 +168,13 @@ struct CrashReport: Codable, Identifiable, Sendable, Equatable {
     }
 
     private static func digest(_ text: String) -> String {
-        SHA256.hash(data: Data(text.utf8)).prefix(6).map { String(format: "%02x", $0) }.joined()
+        SHA256.hash(data: Data(text.utf8)).prefix(6).hex
     }
 }
 
 /// One JSON file per report. File names are content-derived, so re-delivered payloads don't duplicate.
 struct CrashReportStore: Sendable {
-    static let standard = CrashReportStore(directory: FileManager.default
-        .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    static let standard = CrashReportStore(directory: URL.applicationSupportDirectory
         .appendingPathComponent("CrashReports", isDirectory: true))
 
     let directory: URL

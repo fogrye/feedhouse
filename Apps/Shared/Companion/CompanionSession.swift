@@ -10,16 +10,16 @@ struct CompanionQueueItem: Codable, Equatable, Sendable {
 }
 
 struct CompanionRemoteSnapshot: Codable, Equatable, Sendable {
-    let episodeID: EpisodeID?
-    let title: String?
-    let podcastTitle: String?
-    let artworkURL: URL?
-    let position: TimeInterval
-    let duration: TimeInterval?
-    let isPlaying: Bool
-    let queue: [CompanionQueueItem]
+    var episodeID: EpisodeID?
+    var title: String?
+    var podcastTitle: String?
+    var artworkURL: URL?
+    var position: TimeInterval
+    var duration: TimeInterval?
+    var isPlaying: Bool
+    var queue: [CompanionQueueItem]
     /// Absent from snapshots published by builds that predate rate control.
-    let rate: Double?
+    var rate: Double?
 }
 
 enum CompanionCommand: Codable, Sendable {
@@ -316,64 +316,50 @@ private final class CompanionReplyDelivery: @unchecked Sendable {
 /// UI fixture reducer shares the command contract, but has no connectivity side effects.
 enum CompanionFixtureCommands {
     static func apply(_ command: CompanionCommand, to current: CompanionRemoteSnapshot) -> CompanionReply {
-        var episodeID = current.episodeID
-        var title = current.title
-        var podcastTitle = current.podcastTitle
-        var position = current.position
-        var duration = current.duration
-        var playing = current.isPlaying
-        var rate = current.rate
+        var next = current
         switch command {
         case .play:
-            guard episodeID != nil else { return .init(snapshot: current, error: "No episode selected.") }
-            playing = true
+            guard current.episodeID != nil else { return .init(snapshot: current, error: "No episode selected.") }
+            next.isPlaying = true
         case .pause:
-            guard episodeID != nil else { return .init(snapshot: current, error: "No episode selected.") }
-            playing = false
+            guard current.episodeID != nil else { return .init(snapshot: current, error: "No episode selected.") }
+            next.isPlaying = false
         case .skip(let seconds):
-            guard episodeID != nil, seconds.isFinite, seconds != 0 else {
+            guard current.episodeID != nil, seconds.isFinite, seconds != 0 else {
                 return .init(snapshot: current, error: "Nothing is available to skip.")
             }
-            position = max(0, min(current.position + seconds, duration ?? .greatestFiniteMagnitude))
+            next.position = max(0, min(current.position + seconds, current.duration ?? .greatestFiniteMagnitude))
         case .select(let id):
-            guard let item = current.queue.first(where: { $0.episodeID == id }) else {
-                return .init(snapshot: current, error: "Episode is not in the iPhone library.")
-            }
-            episodeID = id
-            title = item.title
-            podcastTitle = item.podcastTitle
-            duration = nil
-            position = 0
-            playing = true
+            return select(id, at: 0, in: current)
         case .takeOverIfIdle(let id, let start):
-            guard !playing else { return .init(snapshot: current, error: nil) }
+            guard !current.isPlaying else { return .init(snapshot: current, error: nil) }
             guard start.isFinite, start >= 0 else {
                 return .init(snapshot: current, error: "Invalid playback position.")
             }
-            guard let item = current.queue.first(where: { $0.episodeID == id }) else {
-                return .init(snapshot: current, error: "Episode is not in the iPhone library.")
-            }
-            episodeID = id
-            title = item.title
-            podcastTitle = item.podcastTitle
-            duration = nil
-            position = start
-            playing = true
+            return select(id, at: start, in: current)
         case .setRate(let requested):
             guard CompanionPlaybackRate.isValid(requested) else {
                 return .init(snapshot: current, error: "Unsupported playback speed.")
             }
-            rate = requested
+            next.rate = requested
         }
-        return CompanionReply(
-            snapshot: CompanionRemoteSnapshot(
-                episodeID: episodeID, title: title, podcastTitle: podcastTitle,
-                artworkURL: current.artworkURL,
-                position: position, duration: duration, isPlaying: playing, queue: current.queue,
-                rate: rate
-            ),
-            error: nil
-        )
+        return CompanionReply(snapshot: next, error: nil)
+    }
+
+    private static func select(
+        _ id: EpisodeID, at position: TimeInterval, in current: CompanionRemoteSnapshot
+    ) -> CompanionReply {
+        guard let item = current.queue.first(where: { $0.episodeID == id }) else {
+            return .init(snapshot: current, error: "Episode is not in the iPhone library.")
+        }
+        var next = current
+        next.episodeID = id
+        next.title = item.title
+        next.podcastTitle = item.podcastTitle
+        next.duration = nil
+        next.position = position
+        next.isPlaying = true
+        return CompanionReply(snapshot: next, error: nil)
     }
 }
 #endif

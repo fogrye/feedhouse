@@ -350,6 +350,4 @@ final class StoredPodcastActionCursorRecord {
         self.cursor = cursor
         self.lastPulledAt = lastPulledAt
     }
-
-    var cursorIdentifier: String { key }
 }

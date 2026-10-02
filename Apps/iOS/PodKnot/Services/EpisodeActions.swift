@@ -19,4 +19,15 @@ final class EpisodeActions {
         try await library.setPlayed(episodeID, isPlayed: isPlayed)
         if isPlayed { player.removeQueue(episodeID) }
     }
+
+    /// Fire-and-forget for screens; each keeps its own failure flag and alert.
+    func setPlayed(_ episodeID: EpisodeID, isPlayed: Bool, onFailure: @escaping @MainActor () -> Void) {
+        Task {
+            do {
+                try await setPlayed(episodeID, isPlayed: isPlayed)
+            } catch {
+                onFailure()
+            }
+        }
+    }
 }

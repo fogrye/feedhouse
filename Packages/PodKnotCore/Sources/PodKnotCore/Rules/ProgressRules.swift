@@ -22,11 +22,6 @@ public enum ProgressRules {
         hasKnownDuration(duration)
     }
 
-    public static func restoredPosition(_ position: TimeInterval, duration: TimeInterval?) -> TimeInterval {
-        let position = clampedPosition(position, duration: duration)
-        return isComplete(position: position, duration: duration) ? 0 : position
-    }
-
     public static func isComplete(position: TimeInterval, duration: TimeInterval?) -> Bool {
         guard let duration, hasKnownDuration(duration), position.isFinite else { return false }
         return max(0, position) >= duration * completionThreshold

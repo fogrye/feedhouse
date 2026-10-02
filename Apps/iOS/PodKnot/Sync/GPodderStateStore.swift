@@ -8,40 +8,26 @@ struct GPodderCredentials: Equatable, Sendable {
     var appToken: String?
 }
 
-private enum GPodderSubscriptionOperation: String, Codable, Equatable, Sendable {
-    case follow
-    case unfollow
-}
-
-private struct GPodderSubscriptionIntent: Codable, Equatable, Sendable, Identifiable {
-    let eventID: String
-    let generation: Int
+/// Pre-account sync files, read once for import. Only the fields the import uses are decoded.
+private struct GPodderLegacySubscription: Decodable {
     let podcast: String
-    let operation: GPodderSubscriptionOperation
-
-    var id: String { eventID }
 }
 
-private struct GPodderPendingEpisodeAction: Codable, Equatable, Sendable, Identifiable {
-    let eventID: String
-    let generation: Int
+private struct GPodderLegacyEpisodeAction: Decodable {
     let action: GPodderEpisodeAction
-
-    var id: String { eventID }
 }
 
-private struct GPodderRemoteInbox: Codable, Equatable, Sendable {
+private struct GPodderRemoteInbox: Decodable {
     var subscriptions: GPodderSubscriptionPullResult?
     var episodeActions: GPodderEpisodeActionPullResult?
 }
 
-private struct GPodderDurableState: Codable, Equatable, Sendable {
+private struct GPodderDurableState: Decodable {
     var subscriptionCursor = 0
     var actionCursor = 0
     var lastSuccessfulSync: Date?
-    var nextGeneration = 0
-    var pendingSubscriptionIntents: [GPodderSubscriptionIntent] = []
-    var pendingEpisodeActions: [GPodderPendingEpisodeAction] = []
+    var pendingSubscriptionIntents: [GPodderLegacySubscription] = []
+    var pendingEpisodeActions: [GPodderLegacyEpisodeAction] = []
     var remoteInbox: GPodderRemoteInbox?
 }
 
@@ -58,17 +44,6 @@ struct GPodderLegacyImportSnapshot: Sendable {
     let episodeActions: [GPodderEpisodeAction]
 }
 
-private struct GPodderStagedEpisodeAction: Codable, Sendable {
-    let eventID: String
-    let journalGeneration: Int?
-    let action: GPodderEpisodeAction
-}
-private struct GPodderStagedSubscriptionIntent: Codable, Equatable, Sendable {
-    let eventID: String
-    let journalGeneration: Int?
-    let podcast: String
-    let operation: GPodderSubscriptionOperation
-}
 private func quarantineMalformedJSON(at fileURL: URL) {
     try? FileManager.default.moveItem(
         at: fileURL,
@@ -217,8 +192,7 @@ actor GPodderStateStore {
     }
 
     static func defaultDirectory() -> URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("GPodder", isDirectory: true)
+        URL.applicationSupportDirectory.appendingPathComponent("GPodder", isDirectory: true)
     }
 
     func candidateDeviceID() -> String {
@@ -361,17 +335,9 @@ actor GPodderStateStore {
               components.user == nil, components.password == nil,
               let normalized = FeedURLNormalizer.normalize(url) else { return nil }
         if normalized.scheme == "https" { return normalized }
-#if DEBUG
-        guard let host = normalized.host?.lowercased(), normalized.scheme == "http" else { return nil }
-        if host == "localhost" || host == "::1" { return normalized }
-        let octets = host.split(separator: ".", omittingEmptySubsequences: false)
-        guard octets.count == 4,
-              octets.allSatisfy({ Int($0).map { (0...255).contains($0) } ?? false }),
-              Int(octets[0]) == 127 else { return nil }
+        guard let host = normalized.host?.lowercased(), normalized.scheme == "http",
+              GPodderClient.allowsTransport(scheme: "http", host: host) else { return nil }
         return normalized
-#else
-        return nil
-#endif
     }
 
     private func decodeCredential(_ raw: String) throws -> CredentialEnvelope {
@@ -392,11 +358,11 @@ actor GPodderStateStore {
         }
         let state = try loadLegacyState()
         let stagedSubscriptions = try decodeLegacyRecords(
-            GPodderStagedSubscriptionIntent.self,
+            GPodderLegacySubscription.self,
             at: legacySubscriptionJournalURL
         )
         let stagedActions = try decodeLegacyRecords(
-            GPodderStagedEpisodeAction.self,
+            GPodderLegacyEpisodeAction.self,
             at: legacyEpisodeJournalURL
         ).map(\.action)
         let subscriptionURLs = Set(

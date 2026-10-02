@@ -9,7 +9,6 @@ struct StudioView: View {
     @Environment(LibraryStore.self) private var libraryStore
     @Environment(StudioDirectory.self) private var studioDirectory
     @Environment(DiscoveryClients.self) private var discoveryClients
-    @State private var viewModel = StudioViewModel()
     @State private var isTitleCollapsed = false
 
     init(
@@ -26,8 +25,25 @@ struct StudioView: View {
         GridItem(.flexible(), spacing: 16, alignment: .top)
     ]
 
+    /// The studio's shows, newest release first: the directory's date or the library's latest episode.
+    private func sortedPodcasts() -> [DirectoryPodcast] {
+        let latestByURL = libraryStore.podcasts.reduce(into: [URL: Date]()) { dates, podcast in
+            guard let latestID = libraryStore.libraryList.latestEpisodeByFeed[podcast.feedID],
+                  let date = libraryStore.episode(id: latestID)?.publicationDate
+            else { return }
+            dates[podcast.effectiveURL] = date
+        }
+        return studioDirectory.podcasts(for: name, library: libraryStore.podcasts).sorted {
+            let firstDate = max($0.latestReleaseDate ?? .distantPast, latestByURL[$0.feedURL] ?? .distantPast)
+            let secondDate = max($1.latestReleaseDate ?? .distantPast, latestByURL[$1.feedURL] ?? .distantPast)
+            return firstDate == secondDate
+                ? $0.title.localizedStandardCompare($1.title) == .orderedAscending
+                : firstDate > secondDate
+        }
+    }
+
     var body: some View {
-        let podcasts = viewModel.podcasts(for: name, directory: studioDirectory, library: libraryStore)
+        let podcasts = sortedPodcasts()
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 Text(name)

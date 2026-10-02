@@ -1,8 +1,17 @@
 import Foundation
 import Observation
+import os
 import PodKnotCore
 
 private struct CompanionPlaybackActive: Error {}
+
+/// Intervals for Instruments' Points of Interest track: every library operation (named after the store
+/// method) and the time from asking to play until audio plays. They cost nothing unless a trace is recording.
+enum PerformanceSignposts {
+    static let signposter = OSSignposter(
+        subsystem: Bundle.main.bundleIdentifier ?? "PodKnot", category: .pointsOfInterest
+    )
+}
 
 @MainActor
 @Observable
@@ -420,10 +429,6 @@ final class LibraryStore {
 
     func removeDownload(episodeID: EpisodeID) async throws {
         try await submit { try $0.removeDownload(episodeID: episodeID) }.value
-    }
-
-    func setDownload(episodeID: EpisodeID, metadata: DownloadMetadata?) async throws {
-        try await submit { try $0.setDownload(episodeID: episodeID, metadata: metadata) }.value
     }
 
     #if DEBUG

@@ -50,25 +50,9 @@ struct ArtworkSnapshot: @unchecked Sendable {
 /// isolated from the main actor by ArtworkPipeline and ArtworkDiskCache.
 @MainActor @Observable final class ArtworkStore {
     private let pipeline: ArtworkPipeline
-    @ObservationIgnored private var memoryWarningObserver: NSObjectProtocol?
 
     init(session: URLSession? = nil, diskCache: ArtworkDiskCache = ArtworkDiskCache()) {
         pipeline = ArtworkPipeline(session: session, disk: diskCache)
-        memoryWarningObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.didReceiveMemoryWarningNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.removeAllCachedArtwork()
-            }
-        }
-    }
-
-    isolated deinit {
-        if let memoryWarningObserver {
-            NotificationCenter.default.removeObserver(memoryWarningObserver)
-        }
     }
 
     func artwork(for url: URL?, maxPixelSize: Int = 512) async -> ArtworkSnapshot {
@@ -108,12 +92,6 @@ struct ArtworkSnapshot: @unchecked Sendable {
         }
     }
 
-    /// Memory pressure must not discard the persistent cache.
-    func removeAllCachedArtwork() {
-        Task { [pipeline] in await pipeline.removeMemory() }
-    }
-
-    func clearCache() async throws { try await pipeline.clear() }
     func diskUsage() async throws -> Int { try await pipeline.diskUsage() }
     func maintain() async { await pipeline.maintain() }
 
@@ -146,40 +124,16 @@ struct ArtworkSnapshot: @unchecked Sendable {
 
 
     nonisolated static func palette(for image: UIImage) -> ArtworkPalette {
-        guard let image = image.cgImage else { return .fallback }
-
-        let side = 8
-        var pixels = [UInt8](repeating: 0, count: side * side * 4)
-        let rendered = pixels.withUnsafeMutableBytes { bytes in
-            guard let context = CGContext(
-                data: bytes.baseAddress,
-                width: side,
-                height: side,
-                bitsPerComponent: 8,
-                bytesPerRow: side * 4,
-                space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            ) else {
-                return false
-            }
-
-            context.interpolationQuality = .medium
-            context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
-            return true
-        }
-        guard rendered else { return .fallback }
+        guard let image = image.cgImage,
+              let pixels = ArtworkAmbientColors.sample(image, side: 8), !pixels.isEmpty
+        else { return .fallback }
 
         var selected = (red: 0.0, green: 0.0, blue: 0.0, score: -1.0)
         var totals = (red: 0.0, green: 0.0, blue: 0.0)
-        var count = 0.0
-        for index in stride(from: 0, to: pixels.count, by: 4) {
-            let alpha = Double(pixels[index + 3]) / 255
-            guard alpha > 0 else { continue }
-            let red = min(Double(pixels[index]) / 255 / alpha, 1)
-            let green = min(Double(pixels[index + 1]) / 255 / alpha, 1)
-            let blue = min(Double(pixels[index + 2]) / 255 / alpha, 1)
+        let count = Double(pixels.count)
+        for pixel in pixels {
+            let (red, green, blue) = (pixel.red, pixel.green, pixel.blue)
             totals = (totals.red + red, totals.green + green, totals.blue + blue)
-            count += 1
 
             let brightest = max(red, green, blue)
             let chroma = brightest - min(red, green, blue)
@@ -188,7 +142,6 @@ struct ArtworkSnapshot: @unchecked Sendable {
                 selected = (red, green, blue, score)
             }
         }
-        guard count > 0 else { return .fallback }
 
         let color = selected.score >= 0.08
             ? (selected.red, selected.green, selected.blue)

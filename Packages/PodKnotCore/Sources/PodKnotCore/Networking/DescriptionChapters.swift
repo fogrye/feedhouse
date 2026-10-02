@@ -121,8 +121,7 @@ private extension DescriptionChapters {
     }
 
     static func plain(_ fragment: String) -> String {
-        let withoutTags = fragment.replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
-        return decodeEntities(withoutTags)
+        decodeEntities(RSSFeedText.strippingTags(fragment))
             .replacingOccurrences(of: "\u{A0}", with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }

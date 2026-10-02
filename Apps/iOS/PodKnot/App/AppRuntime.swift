@@ -74,7 +74,7 @@ final class AppRuntime {
         } else {
             (libraryStore, restoredFromBackup) = try await openLibrary()
         }
-        let fixtureEngine = scenario.map { UITestFixtureCatalog.playbackEngine(for: $0) }
+        let fixtureEngine = scenario.map { _ in UITestFixtureCatalog.playbackEngine() }
         let engine: any PlaybackEngine = fixtureEngine ?? AVPlayerPlaybackEngine()
         let downloadDirectory = try scenario.map { try UITestFixtureCatalog.downloadsDirectory(for: $0) }
         let transcriptsDirectory = try scenario.map { try UITestFixtureCatalog.transcriptsDirectory(for: $0) }

@@ -111,7 +111,7 @@ struct DownloadPreferences: Equatable, Sendable {
     static func setAutoDownload(_ enabled: Bool, podcastGUID: String, in defaults: UserDefaults = .standard) {
         var podcasts = decodeExcludedPodcasts(defaults.data(forKey: excludedPodcastsKey))
         if enabled { podcasts.remove(podcastGUID) } else { podcasts.insert(podcastGUID) }
-        defaults.set(try? JSONEncoder().encode(podcasts.sorted()), forKey: excludedPodcastsKey)
+        defaults.setSortedJSON(podcasts, forKey: excludedPodcastsKey)
     }
 
     init(defaults: UserDefaults) {

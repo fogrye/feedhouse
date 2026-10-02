@@ -23,7 +23,6 @@ enum UITestFixtureCatalog {
         case storageFull
         case offlineDownloaded
         case offlineUnavailable
-        case syncMerge
         case syncStress
     }
 
@@ -237,13 +236,7 @@ enum UITestFixtureCatalog {
     }
 
     static func fixtureDirectory(for scenario: Scenario) throws -> URL {
-        let directory = try FileManager.default
-            .url(
-                for: .applicationSupportDirectory,
-                in: .userDomainMask,
-                appropriateFor: nil,
-                create: true
-            )
+        let directory = URL.applicationSupportDirectory
             .appendingPathComponent("PodKnotUITests", isDirectory: true)
             .appendingPathComponent(scenario.rawValue, isDirectory: true)
 
@@ -258,8 +251,7 @@ enum UITestFixtureCatalog {
         }
         switch scenario {
         case .populated, .playerPaused, .playerChapters, .buffering, .playbackFailure, .unknownDuration,
-                .alreadyFollowing, .downloadFailure, .storageFull, .offlineDownloaded, .offlineUnavailable,
-                .syncMerge:
+                .alreadyFollowing, .downloadFailure, .storageFull, .offlineDownloaded, .offlineUnavailable:
             if scenario == .populated,
                ProcessInfo.processInfo.arguments.contains("--podknot-library-date-order") {
                 _ = try await store.follow(missingArtworkPodcast)
@@ -274,7 +266,7 @@ enum UITestFixtureCatalog {
             let current = EpisodeID(feedID: feedID, guid: "atlas-001")
             if scenario == .populated || scenario == .playerPaused || scenario == .playerChapters ||
                 scenario == .buffering || scenario == .playbackFailure || scenario == .unknownDuration ||
-                scenario == .offlineDownloaded || scenario == .syncMerge {
+                scenario == .offlineDownloaded {
                 // Near-end means the media actually finished; the queue only advances after a real end.
                 let nearEnd = scenario == .populated
                     && ProcessInfo.processInfo.arguments.contains("--podknot-near-end")
@@ -283,14 +275,13 @@ enum UITestFixtureCatalog {
                     position: nearEnd
                         ? 1978.5
                         : scenario == .playerPaused || scenario == .playerChapters ||
-                            scenario == .offlineDownloaded || scenario == .syncMerge
+                            scenario == .offlineDownloaded
                             ? 768 : 0,
                     reason: nearEnd ? .ended : .pause,
                     in: store
                 )
             }
-            if scenario == .populated || scenario == .offlineDownloaded ||
-                scenario == .syncMerge {
+            if scenario == .populated || scenario == .offlineDownloaded {
                 let queue = ProcessInfo.processInfo.arguments.contains("--podknot-scroll-queue")
                     ? (2 ... 9).map {
                         EpisodeID(feedID: feedID, guid: String(format: "atlas-%03d", $0))
@@ -300,10 +291,6 @@ enum UITestFixtureCatalog {
                         EpisodeID(feedID: feedID, guid: "atlas-003")
                     ]
                 try await store.setQueue(queue)
-            }
-            if scenario == .syncMerge {
-                try await store.setPlayed(EpisodeID(feedID: feedID, guid: "atlas-004"), isPlayed: true)
-                _ = try await store.follow(localOnlyPodcast)
             }
             if hasManyEpisodesFixture {
                 try await store.setPlayed(EpisodeID(feedID: feedID, guid: "atlas-003"), isPlayed: true)
@@ -411,7 +398,7 @@ enum UITestFixtureCatalog {
             try await downloads.applyFixture(.failed(.transport(message: "Offline")), to: episode)
         case .storageFull:
             try await downloads.applyFixture(.failed(.storageFull), to: episode)
-        case .offlineDownloaded, .syncMerge:
+        case .offlineDownloaded:
             try await downloads.applyFixture(.downloaded(Data("offline fixture audio".utf8)), to: episode)
         case .offlineUnavailable:
             try await downloads.applyFixture(.failed(.transport(message: "Offline")), to: episode)
@@ -423,21 +410,21 @@ enum UITestFixtureCatalog {
     }
 
     @MainActor
-    static func playbackEngine(for _: Scenario) -> ManualPlaybackEngine {
+    static func playbackEngine() -> ManualPlaybackEngine {
         ManualPlaybackEngine(automaticallyPrepare: false)
     }
 
     @MainActor
     static func configure(_ engine: ManualPlaybackEngine, for scenario: Scenario, controller: PlaybackController) {
         switch scenario {
-        case .populated, .playerPaused, .playerChapters, .offlineDownloaded, .syncMerge:
+        case .populated, .playerPaused, .playerChapters, .offlineDownloaded:
             engine.emitPrepared(
                 duration: scenario == .playerChapters
                     && ProcessInfo.processInfo.arguments.contains("--podknot-long-chapter-times")
                     ? longChapterDuration : 1979
             )
             let defaultPosition = scenario == .playerPaused || scenario == .playerChapters ||
-                scenario == .offlineDownloaded || scenario == .syncMerge
+                scenario == .offlineDownloaded
                 ? 768.0 : 0
             engine.emitTime(engine.currentPosition() ?? defaultPosition)
             engine.emitTransport(isPlaying: false)
@@ -574,8 +561,7 @@ enum UITestFixtureCatalog {
     }
 
     private static func atlas(for scenario: Scenario) -> Podcast {
-        let episodeCount = hasManyEpisodesFixture ? atlasEpisodeData.count :
-            (scenario == .syncMerge ? 4 : 3)
+        let episodeCount = hasManyEpisodesFixture ? atlasEpisodeData.count : 3
         var episodes = atlasEpisodeData.prefix(episodeCount).enumerated().map {
             atlasEpisode(number: $0.offset + 1, data: $0.element, scenario: scenario)
         }

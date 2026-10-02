@@ -78,14 +78,10 @@ final class HistoryViewModel {
     }
 
     func play(_ episode: StoredEpisode, player: PlayerProxy) {
-        guard !episode.isPlayed, player.playback.identity?.episodeID == episode.id else {
+        if episode.isPlayed {
             player.playEpisode(episode.id)
-            return
-        }
-        switch player.playback.state {
-        case .playing, .buffering: player.togglePlayPause()
-        case .paused: player.resumePlayback()
-        case .idle, .loading, .failed: player.playEpisode(episode.id)
+        } else {
+            player.playOrToggle(episode.id)
         }
     }
 
@@ -202,7 +198,7 @@ final class HistoryViewModel {
         let status: String? = if state == .played {
             "Finished"
         } else {
-            remaining.map { "\(Int(ceil(max(0, $0) / 60))) min left" }
+            remaining.map(EpisodeRowPresentation.minutesLeft)
         }
         return [podcastTitle, status].compactMap { $0 }.joined(separator: " · ")
     }

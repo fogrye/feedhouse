@@ -3,10 +3,6 @@ import Foundation
 import PodKnotCore
 import UserNotifications
 
-private enum PreviewOfflineError: Error {
-    case noNetwork
-}
-
 /// Intercepts every URLSession request, including user-initiated searches and refreshes.
 final class PreviewOfflineURLProtocol: URLProtocol {
     override class func canInit(with _: URLRequest) -> Bool { true }
@@ -60,19 +56,6 @@ final class PreviewSecrets: GPodderSecretStoring, @unchecked Sendable {
     }
     func keys(withPrefix prefix: String) throws -> [String] {
         lock.withLock { values.keys.filter { $0.hasPrefix(prefix) }.sorted() }
-    }
-}
-
-struct PreviewOfflineSyncTransport: GPodderTransport {
-    func testConnection() async throws -> GPodderServerCapabilities { throw PreviewOfflineError.noNetwork }
-    func pullCurrentSubscriptions() async throws -> GPodderSubscriptionPullResult { throw PreviewOfflineError.noNetwork }
-    func pullSubscriptions(since _: Int) async throws -> GPodderSubscriptionPullResult { throw PreviewOfflineError.noNetwork }
-    func pushSubscriptions(body _: Data) async throws -> GPodderSubscriptionPushResult { throw PreviewOfflineError.noNetwork }
-    func pullEpisodeActions(query _: GPodderEpisodeActionQuery) async throws -> GPodderEpisodeActionPullResult {
-        throw PreviewOfflineError.noNetwork
-    }
-    func pushEpisodeActions(body _: Data) async throws -> GPodderEpisodeActionPushResult {
-        throw PreviewOfflineError.noNetwork
     }
 }
 

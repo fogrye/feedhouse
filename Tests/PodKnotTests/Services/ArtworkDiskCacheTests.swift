@@ -210,7 +210,7 @@ final class ArtworkDiskCacheTests: XCTestCase {
         XCTAssertNotNil(restored)
     }
 
-    func testPurgedDirectoryRecreatesAndClearOnlyTouchesOwnDirectory() async throws {
+    func testPurgedDirectoryRecreatesWithoutTouchingSiblings() async throws {
         let directory = temporaryDirectory()
         let sibling = temporaryDirectory()
         defer {
@@ -229,9 +229,6 @@ final class ArtworkDiskCacheTests: XCTestCase {
         try await cache.store(sample(at: now), for: artworkURL, now: now)
         let restored = await cache.entry(for: artworkURL, now: now)
         XCTAssertNotNil(restored)
-        try await cache.removeAll()
-        let cleared = try await cache.usage()
-        XCTAssertEqual(cleared, 0)
         XCTAssertEqual(try Data(contentsOf: preserved), Data("untouched".utf8))
     }
 }

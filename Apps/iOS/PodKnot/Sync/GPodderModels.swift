@@ -6,10 +6,6 @@ struct GPodderConfiguration: Codable, Hashable, Sendable {
     let deviceID: String
 }
 
-struct GPodderServerCapabilities: Equatable, Sendable {
-    let kind: GPodderServerKind
-}
-
 enum GPodderServerKind: String, Codable, Equatable, Sendable {
     case standard
     case nextcloud
@@ -101,7 +97,10 @@ struct GPodderEpisodeAction: Codable, Equatable, Identifiable, Sendable {
         try container.encodeIfPresent(guid, forKey: .guid)
         try container.encode(action, forKey: .action)
         if let timestamp {
-            try container.encode(GPodderTimestamp.iso8601String(for: timestamp), forKey: .timestamp)
+            try container.encode(
+                ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: TimeInterval(timestamp))),
+                forKey: .timestamp
+            )
         }
         try container.encodeIfPresent(position, forKey: .position)
         try container.encodeIfPresent(started, forKey: .started)
@@ -219,10 +218,6 @@ struct GPodderTimestamp: Decodable, Sendable {
         } else {
             throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid gPodder timestamp")
         }
-    }
-
-    static func iso8601String(for timestamp: Int) -> String {
-        ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: TimeInterval(timestamp)))
     }
 
     private static func date(from value: String) -> Date? {

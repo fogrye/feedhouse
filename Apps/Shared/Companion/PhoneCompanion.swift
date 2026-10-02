@@ -8,19 +8,21 @@ final class PhoneCompanion {
     private let library: LibraryStore
     private let player: PlayerProxy
     private let controller: PlaybackController
-    private var pending: [CompanionListeningUpdate]
-    private var isApplying = false
+    private let inbox: CompanionListeningInbox
     private var lastFeeds: [URL] = []
     private var lastPublished: CompanionRemoteSnapshot?
     private var lastPublishedAt = Date.distantPast
-    private let pendingKey = "PodKnot.phone.companion.pendingListening"
 
     init(library: LibraryStore, player: PlayerProxy, controller: PlaybackController) {
+        let pendingKey = "PodKnot.phone.companion.pendingListening"
+        let activeEpisode: @MainActor () -> EpisodeID? = { [weak controller] in controller?.activeEpisodeID }
         #if DEBUG
         if ProcessInfo.processInfo.environment["PODKNOT_UI_TESTING"] == "1" &&
             !ProcessInfo.processInfo.arguments.contains("--phone-companion-paired-smoke") {
             session = CompanionSession(testFixture: nil)
-            pending = []
+            inbox = CompanionListeningInbox(
+                library: library, defaultsKey: pendingKey, restoring: false, activeEpisode: activeEpisode
+            )
             self.library = library
             self.player = player
             self.controller = controller
@@ -31,8 +33,9 @@ final class PhoneCompanion {
         self.library = library
         self.player = player
         self.controller = controller
-        pending = (UserDefaults.standard.data(forKey: pendingKey))
-            .flatMap { try? JSONDecoder().decode([CompanionListeningUpdate].self, from: $0) } ?? []
+        inbox = CompanionListeningInbox(
+            library: library, defaultsKey: pendingKey, restoring: true, activeEpisode: activeEpisode
+        )
     }
 
     func start() {
@@ -51,13 +54,13 @@ final class PhoneCompanion {
         observePlayer()
         observeLibrary()
         publishObserved(force: true)
-        Task { await applyPending() }
+        Task { await inbox.apply() }
     }
 
     func activate() {
         session.activate()
         publishObserved(force: true)
-        Task { await applyPending() }
+        Task { await inbox.apply() }
     }
 
     private func snapshot() -> CompanionRemoteSnapshot {
@@ -87,7 +90,7 @@ final class PhoneCompanion {
                 guard let self else { return }
                 self.observePlayer()
                 self.publishObserved()
-                await self.applyPending()
+                await self.inbox.apply()
             }
         }
     }
@@ -101,18 +104,19 @@ final class PhoneCompanion {
                 guard let self else { return }
                 self.observeLibrary()
                 self.exportFeedsIfChanged()
-                await self.applyPending()
+                await self.inbox.apply()
             }
         }
     }
 
     private func publishObserved(force: Bool = false) {
         let current = snapshot()
+        // Any field but the position.
         let structuralChange = lastPublished.map {
-            $0.episodeID != current.episodeID || $0.title != current.title ||
-                $0.podcastTitle != current.podcastTitle || $0.duration != current.duration ||
-                $0.artworkURL != current.artworkURL ||
-                $0.isPlaying != current.isPlaying || $0.queue != current.queue || $0.rate != current.rate
+            var previous = $0, next = current
+            previous.position = 0
+            next.position = 0
+            return previous != next
         } ?? true
         guard force || structuralChange || current != lastPublished &&
             Date().timeIntervalSince(lastPublishedAt) >= 10 else { return }
@@ -180,13 +184,7 @@ final class PhoneCompanion {
     private func export() {
         session.publish(snapshot())
         exportFeedsIfChanged(force: true)
-        let states = library.snapshot.episodes.compactMap { episode -> CompanionListeningUpdate? in
-            guard episode.listening.updatedAt != nil else { return nil }
-            return .init(episodeID: episode.id, state: episode.listening)
-        }
-        for start in stride(from: 0, to: states.count, by: 30) {
-            session.transferListening(Array(states[start..<min(start + 30, states.count)]))
-        }
+        inbox.export(to: session)
     }
 
     private func exportFeedsIfChanged(force: Bool = false) {
@@ -197,32 +195,8 @@ final class PhoneCompanion {
     }
 
     private func enqueue(_ updates: [CompanionListeningUpdate]) {
-        for update in updates where !pending.contains(update) { pending.append(update) }
-        persistPending()
-        Task { await applyPending() }
-    }
-
-    private func persistPending() {
-        if pending.isEmpty { UserDefaults.standard.removeObject(forKey: pendingKey) }
-        else { UserDefaults.standard.set(try? JSONEncoder().encode(pending), forKey: pendingKey) }
-    }
-
-    private func applyPending() async {
-        guard !isApplying, !pending.isEmpty else { return }
-        isApplying = true
-        defer { isApplying = false }
-        let count = pending.count
-        var retained: [CompanionListeningUpdate] = []
-        for update in pending.prefix(count) {
-            do {
-                let applied = try await library.applyCompanionListening(update) { [weak controller] in
-                    controller?.activeEpisodeID
-                }
-                if !applied { retained.append(update) }
-            } catch { retained.append(update) }
-        }
-        pending = retained + Array(pending.dropFirst(count))
-        persistPending()
+        inbox.enqueue(updates)
+        Task { await inbox.apply() }
     }
 }
 

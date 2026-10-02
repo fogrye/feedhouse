@@ -53,7 +53,7 @@ enum SyncedSettings {
                 podcasts.insert(new)
                 moved = true
             }
-            if moved { defaults.set(try? JSONEncoder().encode(podcasts.sorted()), forKey: key) }
+            if moved { defaults.setSortedJSON(podcasts, forKey: key) }
         }
     }
 
@@ -73,5 +73,12 @@ enum SyncedSettings {
         for (key, value) in values where keys.contains(key) {
             defaults.set(value, forKey: key)
         }
+    }
+}
+
+extension UserDefaults {
+    /// Stores a per-podcast choice as a sorted JSON array of strings (`SyncedSettings.perPodcastKeys`).
+    func setSortedJSON(_ values: Set<String>, forKey key: String) {
+        set(try? JSONEncoder().encode(values.sorted()), forKey: key)
     }
 }

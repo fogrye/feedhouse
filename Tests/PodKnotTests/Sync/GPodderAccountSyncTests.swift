@@ -381,10 +381,10 @@ private actor ScriptedTransport: GPodderTransport {
     func setNewActions(_ actions: [GPodderEpisodeAction]) { newActions = actions }
     func failNextActionPush(with error: GPodderError) { actionPushFailures.append(error) }
 
-    func testConnection() async throws -> GPodderServerCapabilities {
+    func testConnection() async throws -> GPodderServerKind {
         events.append(.probe)
         if let connectionError { throw connectionError }
-        return GPodderServerCapabilities(kind: .standard)
+        return .standard
     }
 
     func pullCurrentSubscriptions() async throws -> GPodderSubscriptionPullResult {

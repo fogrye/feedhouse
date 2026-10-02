@@ -45,11 +45,6 @@ final class PlayerMorphPresentationState {
         isPresented = false
     }
 
-    func cancelPresentation() {
-        isPresented = false
-        renderSnapshot = nil
-    }
-
     func finishDismissal() {
         isPresented = false
         renderSnapshot = nil

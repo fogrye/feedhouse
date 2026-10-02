@@ -7,18 +7,17 @@ struct PlaybackIdentity: Hashable, Sendable {
     let itemGeneration: UInt64
 }
 
+/// The prepared input with its artwork; `prepared.title` and the other input fields read through to `input`.
+@dynamicMemberLookup
 struct PreparedSnapshot {
-    let identity: PlaybackIdentity
-    let title: String
-    let podcastTitle: String
-    let author: String?
-    let publicationDate: Date?
-    let duration: TimeInterval?
-    let artworkURL: URL?
-    let chapters: [Chapter]
+    let input: PlayerPreparedInput
     let artwork: UIImage?
     let palette: ArtworkPalette
     let revision: UInt64
+
+    subscript<Value>(dynamicMember keyPath: KeyPath<PlayerPreparedInput, Value>) -> Value {
+        input[keyPath: keyPath]
+    }
 }
 
 enum TransportState: Equatable, Sendable {
@@ -78,15 +77,9 @@ enum SleepTimerProjection: Equatable, Sendable {
 enum SleepChapterBoundary {
     static func next(in chapters: [Chapter], after position: TimeInterval, duration: TimeInterval?) -> TimeInterval? {
         guard !chapters.isEmpty else { return nil }
-        var next = duration.flatMap { $0.isFinite && $0 > position ? $0 : nil }
-        for chapter in chapters {
-            let start = chapter.startTime
-            guard start.isFinite, start > position else { continue }
-            if let duration, start > duration { continue }
-            if let next, start >= next { continue }
-            next = start
-        }
-        return next
+        let end = duration.flatMap { $0.isFinite && $0 > position ? $0 : nil }
+        let starts = chapters.map(\.startTime).filter { $0.isFinite && $0 > position && !($0 > (duration ?? .infinity)) }
+        return (starts + [end].compactMap { $0 }).min()
     }
 }
 
