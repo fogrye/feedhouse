@@ -16,4 +16,3 @@ Architecture, ownership and the reasons behind these rules: `ARCHITECTURE.md`.
    - Only leaf views read `player.clock`, and they pass rounded values or an active index down.
    - `@AppStorage` lives in leaf views only.
    - Subviews taking closures under frequently updating parents are `Equatable` and use `.equatable()`.
-5. A new list screen or playback-adjacent view: check its redraws with `Self._printChanges()` during playback and a library edit, then remove the call. These rules stand in for render-count tests, which the project doesn't have.
