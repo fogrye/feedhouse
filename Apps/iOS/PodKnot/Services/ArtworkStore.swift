@@ -25,10 +25,16 @@ struct ArtworkColor: Hashable, Sendable {
 struct ArtworkPalette: Hashable, Sendable {
     let background: ArtworkColor
     let foreground: ArtworkColor
+    /// The player background's top and bottom colors (see `PlayerBackgroundRecipe`).
+    let dominant: ArtworkColor
+    let secondary: ArtworkColor
 
+    /// Without artwork the player background uses the Petrol accent and its companion.
     static let fallback = ArtworkPalette(
         background: ArtworkColor(red: 0.22, green: 0.24, blue: 0.28),
-        foreground: ArtworkColor(red: 1, green: 1, blue: 1)
+        foreground: ArtworkColor(red: 1, green: 1, blue: 1),
+        dominant: ArtworkColor(red: 0, green: 111.0 / 255, blue: 104.0 / 255),
+        secondary: ArtworkColor(red: 35.0 / 255, green: 106.0 / 255, blue: 123.0 / 255)
     )
 }
 
@@ -188,11 +194,14 @@ struct ArtworkSnapshot: @unchecked Sendable {
             ? (selected.red, selected.green, selected.blue)
             : (totals.red / count, totals.green / count, totals.blue / count)
         let luminance = 0.2126 * color.0 + 0.7152 * color.1 + 0.0722 * color.2
+        let ambient = ArtworkAmbientColors.extract(from: image)
         return ArtworkPalette(
             background: ArtworkColor(red: color.0, green: color.1, blue: color.2),
             foreground: luminance > 0.5
                 ? ArtworkColor(red: 0, green: 0, blue: 0)
-                : ArtworkColor(red: 1, green: 1, blue: 1)
+                : ArtworkColor(red: 1, green: 1, blue: 1),
+            dominant: ambient?.dominant ?? ArtworkPalette.fallback.dominant,
+            secondary: ambient?.secondary ?? ArtworkPalette.fallback.secondary
         )
     }
 }

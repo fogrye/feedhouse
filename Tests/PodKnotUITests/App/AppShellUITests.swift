@@ -120,11 +120,11 @@ final class AppShellUITests: PodKnotUITestCase, @unchecked Sendable {
         XCTAssertFalse(app.staticTexts["podcast.detail.title"].exists)
 
         tab("Settings").tap()
-        app.buttons["settings.theme.link"].tap()
-        XCTAssertTrue(app.descendants(matching: .any)["settings.theme"].waitForExistence(timeout: 5))
+        app.buttons["settings.sync.local"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["settings.storage.icloud"].waitForExistence(timeout: 5))
         tab("Settings").tap()
-        XCTAssertTrue(app.buttons["settings.theme.link"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.descendants(matching: .any)["settings.theme"].exists)
+        XCTAssertTrue(app.buttons["settings.sync.local"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.descendants(matching: .any)["settings.storage.icloud"].exists)
     }
 
     @MainActor
@@ -213,7 +213,10 @@ final class AppShellUITests: PodKnotUITestCase, @unchecked Sendable {
         let aboutValue = app.staticTexts
             .matching(NSPredicate(format: "label == %@", "PodKnot, Podcast player"))
             .firstMatch
-        for _ in 0 ..< 6 where !aboutValue.exists || !aboutValue.isHittable {
+        // Scroll to the end: the row can be hittable while still under the dock, before the list bottoms out.
+        for _ in 0 ..< 6
+        where !aboutValue.exists || !aboutValue.isHittable
+            || (compactDock.exists && aboutValue.frame.maxY + 8 > compactDock.frame.minY) {
             settings.swipeUp()
         }
         XCTAssertTrue(compactDock.waitForExistence(timeout: 5))

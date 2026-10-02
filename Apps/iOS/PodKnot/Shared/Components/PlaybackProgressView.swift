@@ -9,7 +9,6 @@ struct PlaybackProgressView: View {
     let onOpenChapters: (() -> Void)?
     let showsChapterHeading: Bool
     @AppStorage(PlaybackPreferences.showTotalDurationKey) private var showTotalDuration = false
-    @AppStorage(AppTheme.storageKey) private var themeRawValue = AppTheme.petrol.rawValue
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var draft: TimeInterval?
@@ -107,7 +106,7 @@ struct PlaybackProgressView: View {
                             .font(.system(size: 9, weight: .semibold))
                     }
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.tint)
+                    .foregroundStyle(AppTheme.labelAccent)
                     .padding(.trailing, 4)
                     .contentShape(Rectangle())
                 }
@@ -143,7 +142,7 @@ struct PlaybackProgressView: View {
                 GeometryReader { geometry in
                     WaitingProgressShimmer(
                         fraction: CGFloat(min(1, max(0, (shimmerDragPosition ?? displayedPosition) / duration))),
-                        color: (AppTheme(rawValue: themeRawValue) ?? .petrol).primary,
+                        color: AppTheme.glyphAccent,
                         chapterFractions: starts.dropFirst().map { CGFloat($0 / duration) },
                         leadingClearance: 11,
                         holdsAtEnd: isScrubbing,
@@ -272,7 +271,6 @@ private struct ProgressSeekBar: UIViewRepresentable {
     let isEnabled: Bool
     let onEditingChanged: (Bool) -> Void
     let onValueChanged: (TimeInterval) -> Void
-    @AppStorage(AppTheme.storageKey) private var themeRawValue = AppTheme.petrol.rawValue
     func makeCoordinator() -> Coordinator {
         Coordinator(owner: self)
     }
@@ -293,7 +291,7 @@ private struct ProgressSeekBar: UIViewRepresentable {
             chapters: chapters,
             showsChapterHeading: showsChapterHeading,
             isEnabled: isEnabled,
-            accent: UIColor((AppTheme(rawValue: themeRawValue) ?? .petrol).primary)
+            accent: AppTheme.glyphAccentUIColor
         )
     }
 

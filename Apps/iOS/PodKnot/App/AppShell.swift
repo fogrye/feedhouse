@@ -30,16 +30,13 @@ struct AppShell: View {
                 .environment(\.pushNavigationRoute, PushNavigationRouteAction(viewModel: viewModel))
         }
         .overlay(alignment: .bottom) {
-            AppThemeReader { theme in
-                PlaybackDock(
-                    player: player,
-                    theme: theme,
-                    selection: Binding(get: { viewModel.selection }, set: viewModel.selectDockTab),
-                    isCompact: viewModel.isPlaybackDockCompact,
-                    onExpand: { viewModel.setPlaybackDockCompact(false) },
-                    onOpen: { snapshot in viewModel.playerPresentation.present(snapshot) }
-                )
-            }
+            PlaybackDock(
+                player: player,
+                selection: Binding(get: { viewModel.selection }, set: viewModel.selectDockTab),
+                isCompact: viewModel.isPlaybackDockCompact,
+                onExpand: { viewModel.setPlaybackDockCompact(false) },
+                onOpen: { snapshot in viewModel.playerPresentation.present(snapshot) }
+            )
             .offset(y: isDockHidden ? 240 : 12)
             .allowsHitTesting(!isDockHidden)
             .accessibilityHidden(isDockHidden)
@@ -64,8 +61,7 @@ struct AppShell: View {
                     .environment(artworkStore)
                     .environment(episodeActions)
                     .environment(playerMorph)
-                    .modifier(AppThemeTint())
-                    .environment(\.colorScheme, .light)
+                    .tint(AppTheme.glyphAccent)
                 }
             }
         }
@@ -75,7 +71,7 @@ struct AppShell: View {
                 viewModel.setPlaybackDockCompact(false)
             }
         }
-        .modifier(AppThemeTint())
+        .tint(AppTheme.primary)
         .environment(playerMorph)
         .onChange(of: notifications.pendingNavigation) { _, route in
             if let route { viewModel.openNotification(route, notifications: notifications, libraryStore: libraryStore) }

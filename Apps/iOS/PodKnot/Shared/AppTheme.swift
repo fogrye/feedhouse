@@ -1,71 +1,30 @@
 import SwiftUI
 
-enum AppTheme: String, CaseIterable, Identifiable {
-    case ember
-    case petrol
-    case leaf
+/// The app's accent palette (the design system's Petrol accent).
+enum AppTheme {
+    static let primary = Color(red: 0, green: 111.0 / 255, blue: 104.0 / 255)
+    static let surface = Color(red: 226.0 / 255, green: 243.0 / 255, blue: 241.0 / 255)
+    static let highlight = Color(red: 39.0 / 255, green: 170.0 / 255, blue: 152.0 / 255)
 
-    static let storageKey = "podknot.theme"
-
-    var id: String { rawValue }
-
-    var name: String {
-        switch self {
-        case .ember: "Ember"
-        case .petrol: "Petrol"
-        case .leaf: "Leaf"
-        }
+    /// Accent for glyphs drawn without a backing fill: `primary` in light mode, `highlight` in dark, where
+    /// `primary` is too dark to read. Filled shapes such as the Play button keep `primary` in both.
+    static let glyphAccentUIColor = UIColor { traits in
+        traits.userInterfaceStyle == .dark ? UIColor(highlight) : UIColor(primary)
     }
 
-    var mood: String {
-        switch self {
-        case .ember: "Editorial and energetic"
-        case .petrol: "Calm and premium"
-        case .leaf: "Fresh and optimistic"
-        }
-    }
+    static let glyphAccent = Color(uiColor: glyphAccentUIColor)
 
-    var primary: Color {
-        switch self {
-        case .ember: Color(red: 198.0 / 255, green: 60.0 / 255, blue: 47.0 / 255)
-        case .petrol: Color(red: 0, green: 111.0 / 255, blue: 104.0 / 255)
-        case .leaf: Color(red: 23.0 / 255, green: 122.0 / 255, blue: 69.0 / 255)
-        }
-    }
+    /// Accent for text: `primary` in light mode, the design's Accent/Dark/Label Strong in dark.
+    static let labelAccent = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 43.0 / 255, green: 187.0 / 255, blue: 167.0 / 255, alpha: 1)
+            : UIColor(primary)
+    })
 
-    var surface: Color {
-        switch self {
-        case .ember: Color(red: 251.0 / 255, green: 232.0 / 255, blue: 229.0 / 255)
-        case .petrol: Color(red: 226.0 / 255, green: 243.0 / 255, blue: 241.0 / 255)
-        case .leaf: Color(red: 230.0 / 255, green: 244.0 / 255, blue: 234.0 / 255)
-        }
-    }
-
-    var highlight: Color {
-        switch self {
-        case .ember: Color(red: 242.0 / 255, green: 154.0 / 255, blue: 73.0 / 255)
-        case .petrol: Color(red: 39.0 / 255, green: 170.0 / 255, blue: 152.0 / 255)
-        case .leaf: Color(red: 100.0 / 255, green: 185.0 / 255, blue: 106.0 / 255)
-        }
-    }
-}
-
-/// Reads the theme in its own small view. `@AppStorage` re-renders its view on writes to any setting, so a
-/// screen that holds it directly would rebuild everything under it whenever, say, alerts are switched.
-struct AppThemeReader<Content: View>: View {
-    @AppStorage(AppTheme.storageKey) private var themeRawValue = AppTheme.petrol.rawValue
-    @ViewBuilder let content: (AppTheme) -> Content
-
-    var body: some View {
-        content(AppTheme(rawValue: themeRawValue) ?? .petrol)
-    }
-}
-
-/// Tints content with the theme without the caller observing the setting (see `AppThemeReader`).
-struct AppThemeTint: ViewModifier {
-    @AppStorage(AppTheme.storageKey) private var themeRawValue = AppTheme.petrol.rawValue
-
-    func body(content: Content) -> some View {
-        content.tint((AppTheme(rawValue: themeRawValue) ?? .petrol).primary)
-    }
+    /// Soft selection fill: Accent/Soft 12% in light mode, Accent/Dark/Soft 20% in dark.
+    static let softFill = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(highlight).withAlphaComponent(0.20)
+            : UIColor(primary).withAlphaComponent(0.12)
+    })
 }

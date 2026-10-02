@@ -11,7 +11,6 @@ struct SettingsView: View {
     @Environment(LibraryStore.self) private var library
     @Environment(ArtworkStore.self) private var artworkStore
 
-    @AppStorage(AppTheme.storageKey) private var themeRawValue = AppTheme.petrol.rawValue
     @AppStorage(DurationDisplayStyle.storageKey)
     private var durationDisplayStyleRawValue = DurationDisplayStyle.hoursMinutesSeconds.rawValue
     @AppStorage(PlaybackPreferences.defaultRateKey) private var defaultRate = 1.0
@@ -40,15 +39,6 @@ struct SettingsView: View {
             }
 
             Section("Appearance") {
-                NavigationLink(value: SettingsRoute.theme) {
-                    HStack {
-                        Text("Theme")
-                        Spacer()
-                        ThemePaletteDots(theme: currentTheme)
-                    }
-                }
-                .accessibilityIdentifier("settings.theme.link")
-
                 Picker("Time Format", selection: $durationDisplayStyleRawValue) {
                     ForEach(DurationDisplayStyle.allCases) { style in
                         Text(style.label).tag(style.rawValue)
@@ -161,7 +151,6 @@ struct SettingsView: View {
         }
         .navigationDestination(for: SettingsRoute.self) { route in
             switch route {
-            case .theme: ThemeView(onPlaybackDockScroll: onPlaybackDockScroll)
             case .libraryStorage: LibraryStorageView()
             case .gPodder: GPodderSettingsView()
             case .downloadSettings: DownloadSettingsView(onPlaybackDockScroll: onPlaybackDockScroll)
@@ -186,16 +175,11 @@ struct SettingsView: View {
     private func rateLabel(_ value: Double) -> String {
         PlaybackSpeedRates.text(value)
     }
-
-    private var currentTheme: AppTheme {
-        AppTheme(rawValue: themeRawValue) ?? .petrol
-    }
 }
 
 
 /// Settings' screens, pushed by value so reselecting the Settings tab pops them.
 enum SettingsRoute: Hashable {
-    case theme
     case libraryStorage
     case gPodder
     case downloadSettings
@@ -212,124 +196,11 @@ private struct SubscriptionShareSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
-private struct ThemeView: View {
-    let onPlaybackDockScroll: @MainActor @Sendable (PlaybackDockScrollDirection) -> Void
-
-    init(onPlaybackDockScroll: @escaping @MainActor @Sendable (PlaybackDockScrollDirection) -> Void = { _ in }) {
-        self.onPlaybackDockScroll = onPlaybackDockScroll
-    }
-
-    @AppStorage(AppTheme.storageKey) private var themeRawValue = AppTheme.petrol.rawValue
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Text(
-                    "Theme changes playback, progress, selected navigation,\n"
-                        + "and action accents. Podcast artwork remains unchanged."
-                )
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-
-                ForEach(AppTheme.allCases) { theme in
-                    ThemeOption(theme: theme, isSelected: currentTheme == theme) {
-                        themeRawValue = theme.rawValue
-                    }
-                }
-            }
-            .padding(16)
-        }
-        .playbackDockScrollBehavior(onDirection: onPlaybackDockScroll)
-        .background(Color(uiColor: .systemGroupedBackground))
-        .accessibilityIdentifier("settings.theme")
-        .navigationTitle("Theme")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-
-    private var currentTheme: AppTheme {
-        AppTheme(rawValue: themeRawValue) ?? .petrol
-    }
-}
-
-private struct ThemeOption: View {
-    let theme: AppTheme
-    let isSelected: Bool
-    let select: () -> Void
-
-    var body: some View {
-        Button(action: select) {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(theme.name)
-                        .font(.headline)
-                        .foregroundStyle(.primary)
-                    Text(theme.mood)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-
-                Spacer()
-
-                ThemePaletteDots(theme: theme)
-
-                if isSelected {
-                    Image(systemName: "checkmark")
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(Color.accentColor)
-                        .frame(width: 18)
-                }
-            }
-            .padding(.horizontal, 16)
-            .frame(maxWidth: .infinity, minHeight: 76, alignment: .leading)
-            .background(
-                Color(uiColor: .secondarySystemGroupedBackground),
-                in: RoundedRectangle(cornerRadius: 26, style: .continuous)
-            )
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .accessibilityIdentifier("settings.theme.\(theme.rawValue)")
-    }
-}
-
-private struct ThemePaletteDots: View {
-    let theme: AppTheme
-
-    var body: some View {
-        HStack(spacing: 4) {
-            Circle().fill(theme.primary)
-            Circle().fill(theme.surface)
-            Circle().fill(theme.highlight)
-        }
-        .frame(width: 38, height: 10)
-    }
-}
-
 #if DEBUG
 #Preview("Settings") {
     PreviewHost { _ in
         NavigationStack {
             SettingsView()
-        }
-    }
-}
-
-#Preview("Theme Options") {
-    @Previewable @State var selected = AppTheme.petrol
-    VStack(spacing: 12) {
-        ForEach(AppTheme.allCases, id: \.self) { theme in
-            ThemeOption(theme: theme, isSelected: selected == theme) {
-                selected = theme
-            }
-        }
-    }
-    .padding()
-}
-
-#Preview("Theme Picker") {
-    PreviewHost { _ in
-        NavigationStack {
-            ThemeView()
         }
     }
 }

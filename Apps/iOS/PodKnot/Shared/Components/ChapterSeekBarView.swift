@@ -10,7 +10,7 @@ final class ChapterSeekBarView: UISlider {
     }
 
     private var accent = UIColor.clear
-    private static let remaining = UIColor(red: 199 / 255, green: 199 / 255, blue: 204 / 255, alpha: 1)
+    private static let remaining = UIColor.systemGray4
     private static let trackHeight: CGFloat = 6
     private static let segmentGap: CGFloat = 2
     private static let chapterSnapDistance: CGFloat = 4

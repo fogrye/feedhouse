@@ -94,14 +94,9 @@ struct PlaybackSpeedDial: View {
     let offset: CGFloat
     let onSelect: (Double) -> Void
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @AppStorage(AppTheme.storageKey) private var themeRawValue = AppTheme.petrol.rawValue
     @State private var formed = false
     private let dialHeight: CGFloat = 201
     private let selectedY: CGFloat = 55
-
-    private var theme: AppTheme {
-        AppTheme(rawValue: themeRawValue) ?? .petrol
-    }
 
     var body: some View {
         let shell = LiquidSpeedDialShape(progress: formed ? 1 : 0)
@@ -118,12 +113,12 @@ struct PlaybackSpeedDial: View {
             Group {
                 if reduceTransparency {
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .fill(theme.surface)
+                        .fill(AppTheme.softFill)
                 } else {
                     Color.clear
                         .frame(width: 68, height: 44)
                         .glassEffect(
-                            .regular.tint(theme.highlight.opacity(0.55)),
+                            .regular.tint(AppTheme.highlight.opacity(0.55)),
                             in: .rect(cornerRadius: 18, style: .continuous)
                         )
                 }

@@ -55,7 +55,7 @@ Libraries reach thousands of episodes, and the player ticks twice a second. Thes
 - Read an episode with `episode(id:)`, lists with `recentEpisodeIDs` or `feedSummaries`. `allEpisodes` is only for whole-feed and history lists and for tap-time actions (lint rule `view_all_episodes`).
 - Don't hold large collections as view properties; SwiftUI compares them on every parent update. Pass IDs or small values.
 - Only the smallest leaf view reads `player.clock`. Round what it passes down (`EpisodeRowPresentation.rowFraction`, whole minutes), and give a list the active index rather than the clock, so a tick that changes nothing visible rebuilds nothing.
-- Keep `@AppStorage` in leaf views: it re-renders its view on writes to any setting (`AppThemeReader`, `AppThemeTint`).
+- Keep `@AppStorage` in leaf views: it re-renders its view on writes to any setting. The accent is fixed (`AppTheme`), so colours never need it.
 - A subview that takes closures under a parent that updates often gets an `Equatable` conformance comparing only what it shows, and `.equatable()`.
 - Render counts aren't unit-tested. For a new list screen or a playback-adjacent view, check its redraws with `Self._printChanges()` while playing and while editing the library, then remove it.
 

@@ -86,7 +86,7 @@ struct EpisodeRowStateCatalogView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .navigationTitle("Episode Rows")
-        .tint(AppTheme.petrol.primary)
+        .tint(AppTheme.primary)
     }
 }
 

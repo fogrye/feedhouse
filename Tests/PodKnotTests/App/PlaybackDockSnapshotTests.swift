@@ -40,7 +40,6 @@ final class PlaybackDockSnapshotTests: SnapshotTestCase {
             Spacer(minLength: 0)
             PlaybackDock(
                 player: context.player,
-                theme: .petrol,
                 selection: .constant(selection),
                 isCompact: compact,
                 onExpand: {},

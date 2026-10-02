@@ -350,7 +350,7 @@ private extension NowPlayingView {
         }
     }
     private func ambient(for prepared: PreparedSnapshot) -> some View {
-        PlayerAmbient(artworkColor: prepared.palette.background)
+        PlayerAmbient(palette: prepared.palette)
     }
     private var minimizeControl: some View {
         Button(action: onMinimize) {
@@ -457,6 +457,7 @@ private extension NowPlayingView {
             }
             .frame(maxWidth: .infinity, minHeight: 56)
         }
+        .buttonStyle(.plain)
         .accessibilityIdentifier("player.more")
         .accessibilityLabel("More")
     }
@@ -507,9 +508,9 @@ private extension NowPlayingView {
                     if sleepIsActive {
                         ZStack {
                             Circle()
-                                .fill(Color.primary.opacity(0.18))
+                                .fill(AppTheme.glyphAccent.opacity(0.18))
                             MoonPhase(fullness: sleepFullness(at: timeline.date, prepared: prepared))
-                                .fill(Color.primary.opacity(0.72))
+                                .fill(AppTheme.glyphAccent)
                         }
                         .frame(width: 21, height: 21)
                         .animation(.linear(duration: 0.3), value: sleepFullness(at: timeline.date, prepared: prepared))
@@ -517,7 +518,7 @@ private extension NowPlayingView {
                         Image(systemName: "moon.fill")
                     }
                 }
-                .foregroundStyle(sleepIsActive ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+                .foregroundStyle(.primary)
                 .frame(width: 44, height: 44)
             }
         }
@@ -631,8 +632,7 @@ private extension NowPlayingView {
                 .background {
                     if highlightedSleepOption == option {
                         Capsule(style: .continuous)
-                            .fill(.tint)
-                            .opacity(0.10)
+                            .fill(AppTheme.softFill)
                             .padding(3)
                     }
                 }

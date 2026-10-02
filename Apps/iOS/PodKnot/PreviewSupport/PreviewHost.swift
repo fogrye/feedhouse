@@ -136,7 +136,7 @@ extension View {
             .environment(context.transcripts)
             .environment(context.morph)
             .defaultAppStorage(context.defaults)
-            .tint(AppTheme.petrol.primary)
+            .tint(AppTheme.primary)
     }
 }
 

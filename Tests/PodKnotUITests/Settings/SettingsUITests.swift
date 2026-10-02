@@ -22,30 +22,15 @@ final class SettingsUITests: PodKnotUITestCase, @unchecked Sendable {
     }
 
     @MainActor
-    func testSettingsPickersChooseThemePlaybackRateAndDurationFormat() {
+    func testSettingsPickersChoosePlaybackRateAndDurationFormat() {
         launch(scenario: "populated")
         openSettings()
 
-        openTheme()
-        let petrol = app.buttons["settings.theme.petrol"]
-        let ember = app.buttons["settings.theme.ember"]
-        XCTAssertTrue(petrol.exists)
-        XCTAssertTrue(ember.exists)
-        XCTAssertTrue(app.buttons["settings.theme.leaf"].exists)
-        for text in [
-            "Petrol", "Ember", "Leaf", "Calm and premium", "Editorial and energetic", "Fresh and optimistic"
-        ] {
-            XCTAssertTrue(app.staticTexts[text].exists, text)
-        }
-        XCTAssertTrue(petrol.isSelected)
-        ember.tap()
-        XCTAssertTrue(ember.wait(for: \.isSelected, toEqual: true, timeout: 5))
-        XCTAssertFalse(petrol.isSelected)
-        for omitted in ["Statistics", "Groups", "Watch", "Account"] {
+        XCTAssertFalse(app.buttons["settings.theme.link"].exists)
+        for omitted in ["Theme", "Statistics", "Groups", "Watch", "Account"] {
             XCTAssertFalse(app.staticTexts[omitted].exists, omitted)
         }
 
-        app.navigationBars.buttons.firstMatch.tap()
         let rate = app.descendants(matching: .any)["settings.rate"]
         XCTAssertTrue(rate.waitForExistence(timeout: 5))
         rate.tap()
@@ -130,13 +115,5 @@ final class SettingsUITests: PodKnotUITestCase, @unchecked Sendable {
     private func openSettings() {
         tab("Settings").tap()
         XCTAssertTrue(app.descendants(matching: .any)["settings.root"].waitForExistence(timeout: 5))
-    }
-
-    @MainActor
-    private func openTheme() {
-        let link = app.buttons["settings.theme.link"]
-        XCTAssertTrue(link.waitForExistence(timeout: 5))
-        link.tap()
-        XCTAssertTrue(app.descendants(matching: .any)["settings.theme"].waitForExistence(timeout: 5))
     }
 }

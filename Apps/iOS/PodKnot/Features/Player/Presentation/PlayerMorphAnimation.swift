@@ -496,7 +496,7 @@ final class PlayerMorphAnimator: NSObject, UIViewControllerAnimatedTransitioning
 
     private func liveMiniChromeView(
         model: MiniPlayerChromeModel?,
-        dockSelection: (tab: PlaybackDockTab, theme: AppTheme)?,
+        dockSelection: PlaybackDockTab?,
         frames: MorphFrames
     ) -> UIView? {
         guard let model else { return nil }
@@ -530,10 +530,7 @@ final class PlayerMorphAnimator: NSObject, UIViewControllerAnimatedTransitioning
         let row = hostedProxyView(
             ZStack(alignment: .topLeading) {
                 if let compactSelection {
-                    PlaybackDockCompactSelection(
-                        tab: compactSelection.tab,
-                        theme: compactSelection.theme
-                    )
+                    PlaybackDockCompactSelection(tab: compactSelection)
                 }
                 ZStack(alignment: .topLeading) {
                     chrome
@@ -557,7 +554,7 @@ final class PlayerMorphAnimator: NSObject, UIViewControllerAnimatedTransitioning
         if model.placement == .expanded, let dockSelection {
             let tabsTop = PlaybackDock.expandedTabsCenterY - PlaybackDock.tabsHeight / 2
             let tabs = hostedProxyView(
-                PlaybackDockExpandedTabs(selection: dockSelection.tab, theme: dockSelection.theme)
+                PlaybackDockExpandedTabs(selection: dockSelection)
                     .frame(width: frames.dock.width, height: PlaybackDock.tabsHeight)
             )
             tabs.frame = CGRect(

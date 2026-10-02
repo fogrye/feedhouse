@@ -1,84 +1,38 @@
 import SwiftUI
-import UIKit
 
+/// The Now Playing background: the artwork's colors at the top and bottom over a white or black base band
+/// (see `PlayerBackgroundRecipe`).
 struct PlayerAmbient: View {
-    let artworkColor: ArtworkColor
+    let palette: ArtworkPalette
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        let primary = artworkColor.mixed(withWhite: 0.78)
-        let secondary = artworkColor.ambientSecondary.mixed(withWhite: 0.82)
+        let dark = colorScheme == .dark
+        let ends = PlayerBackgroundRecipe.stops(dominant: palette.dominant, secondary: palette.secondary, dark: dark)
+        let base: Color = dark ? .black : .white
+        let band = PlayerBackgroundRecipe.baseBand
+        // The design interpolates in Oklab; SwiftUI's perceptual space is the closest built-in match.
+        let gradient = Gradient(stops: [
+            .init(color: ends.top.color, location: 0),
+            .init(color: base, location: band.lowerBound),
+            .init(color: base, location: band.upperBound),
+            .init(color: ends.bottom.color, location: 1)
+        ]).colorSpace(.perceptual)
 
-        ZStack {
-            LinearGradient(
-                stops: [
-                    .init(color: primary.color, location: 0),
-                    .init(color: artworkColor.mixed(withWhite: 0.985).color, location: 0.46),
-                    .init(color: secondary.color, location: 1)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            LinearGradient(
-                stops: [
-                    .init(color: primary.color.opacity(0.45), location: 0),
-                    .init(color: primary.color.opacity(0.13), location: 0.34),
-                    .init(color: .clear, location: 0.62)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            LinearGradient(
-                stops: [
-                    .init(color: .clear, location: 0.48),
-                    .init(color: secondary.color.opacity(0.15), location: 0.76),
-                    .init(color: secondary.color.opacity(0.32), location: 1)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        }
-        .ignoresSafeArea()
-        .allowsHitTesting(false)
-    }
-}
-
-extension ArtworkColor {
-    func mixed(withWhite amount: Double) -> ArtworkColor {
-        ArtworkColor(
-            red: red * (1 - amount) + amount,
-            green: green * (1 - amount) + amount,
-            blue: blue * (1 - amount) + amount,
-            opacity: opacity
-        )
-    }
-
-    var ambientSecondary: ArtworkColor {
-        var hue: CGFloat = 0
-        var saturation: CGFloat = 0
-        var brightness: CGFloat = 0
-        var alpha: CGFloat = 0
-        let source = UIColor(red: red, green: green, blue: blue, alpha: opacity)
-        guard source.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha) else {
-            return self
-        }
-        let offset: CGFloat = hue < 0.15 ? -0.12 : 0.10
-        let shiftedHue = (hue + offset + 1).truncatingRemainder(dividingBy: 1)
-        let shifted = UIColor(hue: shiftedHue, saturation: saturation, brightness: brightness, alpha: alpha)
-        var shiftedRed: CGFloat = 0
-        var shiftedGreen: CGFloat = 0
-        var shiftedBlue: CGFloat = 0
-        shifted.getRed(&shiftedRed, green: &shiftedGreen, blue: &shiftedBlue, alpha: &alpha)
-        return ArtworkColor(
-            red: shiftedRed,
-            green: shiftedGreen,
-            blue: shiftedBlue,
-            opacity: alpha
-        )
+        Rectangle()
+            .fill(.linearGradient(gradient, startPoint: .top, endPoint: .bottom))
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
     }
 }
 
 #if DEBUG
-#Preview("Player Ambient") {
-    PlayerAmbient(artworkColor: ArtworkColor(red: 0.14, green: 0.45, blue: 0.58, opacity: 1))
+#Preview("Player Ambient · fallback") {
+    PlayerAmbient(palette: .fallback)
+}
+
+#Preview("Player Ambient · fallback, dark") {
+    PlayerAmbient(palette: .fallback)
+        .preferredColorScheme(.dark)
 }
 #endif

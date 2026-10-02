@@ -31,7 +31,6 @@ final class PreviewResources {
             throw CocoaError(.fileReadUnknown)
         }
         self.defaults = defaults
-        defaults.set(AppTheme.petrol.rawValue, forKey: AppTheme.storageKey)
     }
 
     deinit {

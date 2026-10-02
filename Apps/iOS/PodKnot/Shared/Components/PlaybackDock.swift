@@ -169,7 +169,6 @@ private struct SelectedIconAlignment: ViewModifier, Animatable {
 
 struct PlaybackDock: View {
     let player: PlayerProxy
-    let theme: AppTheme
     @Binding var selection: PlaybackDockTab
     let isCompact: Bool
     let onExpand: () -> Void
@@ -224,11 +223,11 @@ struct PlaybackDock: View {
             if player.prepared != nil {
                 MiniPlayer(
                     player: player,
-                    primary: theme.primary,
+                    primary: AppTheme.primary,
                     placement: isCompact ? .inline : .expanded,
                     showsBackground: false,
                     onOpen: { snapshot in
-                        morph.cacheDockSelection(selection, theme: theme)
+                        morph.cacheDockSelection(selection)
                         onOpen(snapshot)
                     }
                 )
@@ -344,7 +343,7 @@ struct PlaybackDock: View {
             action: { selection = tab },
             label: {
                 tabLabel(tab)
-                    .foregroundStyle(tab == selection ? theme.primary : Color.secondary)
+                    .foregroundStyle(tab == selection ? AppTheme.primary : Color.secondary)
                     .contentShape(Rectangle())
             }
         )
@@ -369,10 +368,10 @@ struct PlaybackDock: View {
     private func selectionSurface<S: Shape>(_ shape: S) -> some View {
         Group {
             if reduceTransparency {
-                shape.fill(theme.surface)
+                shape.fill(AppTheme.surface)
             } else {
                 Color.clear
-                    .glassEffect(.regular.tint(theme.surface).interactive(), in: shape)
+                    .glassEffect(.regular.tint(AppTheme.surface).interactive(), in: shape)
             }
         }
     }
@@ -402,15 +401,14 @@ struct PlaybackDockTabLabel: View {
 /// live glass selection surface.
 struct PlaybackDockCompactSelection: View {
     let tab: PlaybackDockTab
-    let theme: AppTheme
 
     var body: some View {
         ZStack {
             Capsule(style: .continuous)
-                .fill(theme.surface)
+                .fill(AppTheme.surface)
                 .frame(width: 55, height: 44)
             PlaybackDockTabLabel(tab: tab, isCompact: true)
-                .foregroundStyle(theme.primary)
+                .foregroundStyle(AppTheme.primary)
                 .frame(width: 55)
         }
         .position(x: 38, y: 28)
@@ -419,7 +417,6 @@ struct PlaybackDockCompactSelection: View {
 
 struct PlaybackDockExpandedTabs: View {
     let selection: PlaybackDockTab
-    let theme: AppTheme
 
     var body: some View {
         GeometryReader { geometry in
@@ -430,13 +427,13 @@ struct PlaybackDockExpandedTabs: View {
             let highlightWidth = tabWidth - 16
             ZStack(alignment: .leading) {
                 Capsule(style: .continuous)
-                    .fill(theme.surface)
+                    .fill(AppTheme.surface)
                     .frame(width: highlightWidth, height: 50)
                     .offset(x: selectedCenter - highlightWidth / 2)
                 HStack(spacing: 0) {
                     ForEach(tabs, id: \.self) { tab in
                         PlaybackDockTabLabel(tab: tab, isCompact: false)
-                            .foregroundStyle(tab == selection ? theme.primary : Color.secondary)
+                            .foregroundStyle(tab == selection ? AppTheme.primary : Color.secondary)
                     }
                 }
             }
@@ -459,7 +456,6 @@ struct PlaybackDockExpandedTabs: View {
             Spacer()
             PlaybackDock(
                 player: context.player,
-                theme: .petrol,
                 selection: $selection,
                 isCompact: compact,
                 onExpand: { compact = false },

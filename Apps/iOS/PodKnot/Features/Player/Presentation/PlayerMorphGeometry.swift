@@ -49,7 +49,7 @@ final class PlayerMorphCoordinator {
     var grabberOpacity: CGFloat = 1
     var realArtworkVisible = true
     private var miniChromeModel: MiniPlayerChromeModel?
-    private var dockSelection: (tab: PlaybackDockTab, theme: AppTheme)?
+    private var dockSelection: PlaybackDockTab?
     private var artworkKey: String?
     private var artworkImage: UIImage?
 
@@ -223,11 +223,11 @@ final class PlayerMorphCoordinator {
 
     func cachedMiniChrome() -> MiniPlayerChromeModel? { miniChromeModel }
 
-    func cacheDockSelection(_ tab: PlaybackDockTab, theme: AppTheme) {
-        dockSelection = (tab, theme)
+    func cacheDockSelection(_ tab: PlaybackDockTab) {
+        dockSelection = tab
     }
 
-    func cachedDockSelection() -> (tab: PlaybackDockTab, theme: AppTheme)? { dockSelection }
+    func cachedDockSelection() -> PlaybackDockTab? { dockSelection }
 
     func cacheArtwork(_ image: UIImage, key: String) {
         artworkKey = key

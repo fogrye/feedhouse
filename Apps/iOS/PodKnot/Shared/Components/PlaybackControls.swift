@@ -10,9 +10,9 @@ struct PlaybackControls: View {
             } label: {
                 Image(systemName: "gobackward.15")
                     .font(.title3.weight(.light))
-                    .foregroundStyle(.tint)
-                    .frame(width: 52, height: 52)
-                    .background(.primary.opacity(0.08), in: Circle())
+                    .foregroundStyle(AppTheme.glyphAccent)
+                .frame(width: 52, height: 52)
+                .background(.primary.opacity(0.08), in: Circle())
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("player.skipBackward")
@@ -22,7 +22,7 @@ struct PlaybackControls: View {
                 PlaybackControlSymbol(systemName: primaryIcon)
                     .font(.title2.weight(.semibold))
                     .frame(width: 64, height: 64)
-                    .background(.tint, in: Circle())
+                    .background(AppTheme.primary, in: Circle())
                     .foregroundStyle(.white)
             }
             .buttonStyle(.plain)
@@ -34,9 +34,9 @@ struct PlaybackControls: View {
             } label: {
                 Image(systemName: "goforward.30")
                     .font(.title3.weight(.light))
-                    .foregroundStyle(.tint)
-                    .frame(width: 52, height: 52)
-                    .background(.primary.opacity(0.08), in: Circle())
+                    .foregroundStyle(AppTheme.glyphAccent)
+                .frame(width: 52, height: 52)
+                .background(.primary.opacity(0.08), in: Circle())
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("player.skipForward")

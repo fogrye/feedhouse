@@ -320,7 +320,7 @@ struct PreparedArtworkView: View {
 #Preview("Mini player · paused") {
     @Previewable @State var opened = false
     PreviewHost(.paused) { context in
-        MiniPlayer(player: context.player, primary: AppTheme.petrol.primary) { _ in
+        MiniPlayer(player: context.player, primary: AppTheme.primary) { _ in
             opened = true
         }
         .padding()
@@ -344,7 +344,7 @@ struct PreparedArtworkView: View {
                         controlLabel: playing ? "Pause" : "Play",
                         artworkKey: "preview-artwork",
                         placement: placement,
-                        primary: AppTheme.petrol.primary
+                        primary: AppTheme.primary
                     ),
                     showsArtwork: true,
                     marqueeActive: true,

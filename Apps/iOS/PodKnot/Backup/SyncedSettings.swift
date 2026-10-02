@@ -27,7 +27,6 @@ enum SyncedSettings {
     /// Every setting synced live through iCloud key-value storage and carried in the iCloud backup. Per-podcast
     /// choices name podcasts by `PodcastGUID`, which every device shares, so they sync like the rest.
     static let keys: Set<String> = Set([
-        AppTheme.storageKey,
         DurationDisplayStyle.storageKey,
         PlaybackPreferences.defaultRateKey,
         PlaybackPreferences.customRateKey,
