@@ -2,14 +2,14 @@ import AVKit
 import SwiftUI
 import UIKit
 
-/// The AirPlay control. It stays gray whether or not a route is active.
+/// The AirPlay control. Like the other action bar icons it uses the primary label color, route active or not.
 struct AudioRoutePicker: UIViewRepresentable {
     func makeUIView(context _: Context) -> AVRoutePickerView {
         let picker = AVRoutePickerView()
         picker.accessibilityIdentifier = "player.airplay"
         picker.accessibilityLabel = "AirPlay"
-        picker.tintColor = .secondaryLabel
-        picker.activeTintColor = .secondaryLabel
+        picker.tintColor = .label
+        picker.activeTintColor = .label
         return picker
     }
 
