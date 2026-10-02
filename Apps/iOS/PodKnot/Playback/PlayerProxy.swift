@@ -93,8 +93,11 @@ final class PlayerProxy {
         controller.removeQueue(episodeID)
     }
 
+    /// Indices are positions in `queue`, which skips episodes the library can't resolve, so the move goes
+    /// to the controller by episode rather than by index.
     func moveQueue(from source: Int, to destination: Int) {
-        controller.moveQueue(from: source, to: destination)
+        guard queue.indices.contains(source), queue.indices.contains(destination), source != destination else { return }
+        controller.moveQueue(queue[source].episodeID, toPositionOf: queue[destination].episodeID)
     }
 
     func clearQueue() {

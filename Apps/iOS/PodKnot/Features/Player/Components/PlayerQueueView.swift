@@ -35,6 +35,9 @@ struct PlayerQueueView: View {
                             .listRowSeparator(.hidden, edges: .top)
                             .listRowSeparator(index == player.queue.count - 1 ? .hidden : .visible, edges: .bottom)
                     }
+                    .onMove { source, destination in
+                        viewModel.moveQueue(from: source, to: destination, on: player)
+                    }
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
@@ -255,10 +258,7 @@ private extension PlayerQueueView {
             Image(systemName: "line.3.horizontal")
                 .foregroundStyle(.tertiary)
                 .frame(width: 44, height: 44)
-                .draggable(viewModel.queueIdentifier(for: row.episodeID))
-                .dropDestination(for: String.self) { items, _ in
-                    return viewModel.moveQueueItem(items.first, to: index, on: player)
-                }
+                .accessibilityHidden(true)
         }
     }
 }

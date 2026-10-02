@@ -84,6 +84,12 @@ struct QueueView: View {
                                 .accessibilityIdentifier("queue.playQueued")
                             }
                         }
+                        // The card color goes on the content, not `listRowBackground`: any row background, even
+                        // nil, draws over List's reorder control in edit mode. Editing drops it, or the handle
+                        // column would show the default row color beside the card in dark mode.
+                        .background(
+                            viewModel.editMode.isEditing ? Color.clear : Color(uiColor: .secondarySystemGroupedBackground)
+                        )
                         .accessibilityActions {
                             Button("Play Now") {
                                 player.playQueued(row.episodeID)
@@ -181,7 +187,6 @@ struct QueueView: View {
                             .tint(.red)
                         }
                         .listRowInsets(EdgeInsets())
-                        .listRowBackground(Color(uiColor: .secondarySystemGroupedBackground))
                     }
                     .onMove { source, destination in
                         viewModel.moveQueue(from: source, to: destination, player: player)

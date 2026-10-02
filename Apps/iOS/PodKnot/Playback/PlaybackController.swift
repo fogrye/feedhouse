@@ -348,7 +348,12 @@ final class PlaybackController {
         publish()
     }
 
-    func moveQueue(from source: Int, to destination: Int) {
+    /// Moves `episodeID` to where `target` sits now, so it lands after `target` when moving down and before it
+    /// when moving up.
+    func moveQueue(_ episodeID: EpisodeID, toPositionOf target: EpisodeID) {
+        guard let source = queue.upcoming.firstIndex(of: episodeID),
+              let destination = queue.upcoming.firstIndex(of: target)
+        else { return }
         acceptAction()
         queue = QueueRules.move(from: source, to: destination, in: queue)
         persist()

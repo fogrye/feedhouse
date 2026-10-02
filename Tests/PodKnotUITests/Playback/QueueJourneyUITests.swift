@@ -48,9 +48,11 @@ final class QueueJourneyUITests: PodKnotUITestCase, @unchecked Sendable {
                 reorder.tap()
             }
             XCTAssertTrue(app.buttons["queue.edit.done"].waitForExistence(timeout: 5))
-            // List labels its reorder handles "Reorder" plus the row title.
-            let source = app.buttons["Reorder Third Horizon"]
-            let destination = app.buttons["Reorder Second Bearings"]
+            // List labels its reorder handles "Reorder" plus the row's accessibility label.
+            let source = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Reorder Third Horizon")).firstMatch
+            let destination = app.buttons.matching(
+                NSPredicate(format: "label BEGINSWITH %@", "Reorder Second Bearings")
+            ).firstMatch
             XCTAssertTrue(source.waitForExistence(timeout: 5))
             XCTAssertTrue(destination.waitForExistence(timeout: 5))
             XCTAssertTrue(source.isHittable)
@@ -74,8 +76,20 @@ final class QueueJourneyUITests: PodKnotUITestCase, @unchecked Sendable {
             minimizePlayer()
             assertCurrentEpisode(title: "First Coordinates", paused: true)
         }
-        step("Inline queue confirmed clear preserves current") {
+        step("Drag B back above C in the player's queue") {
             assertQueue([third, second], on: .expandedPlayer)
+            let source = queueRow(second)
+            let destination = queueRow(third)
+            XCTAssertTrue(source.waitForExistence(timeout: 5))
+            XCTAssertTrue(destination.waitForExistence(timeout: 5))
+            // The player's list reorders without edit mode: a long press lifts the row, then it drags.
+            let handle = source.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5))
+            let aboveFirst = destination.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.1))
+            handle.press(forDuration: 0.8, thenDragTo: aboveFirst, withVelocity: .slow, thenHoldForDuration: 0.5)
+            assertQueue([second, third], on: .expandedPlayer)
+        }
+        step("Inline queue confirmed clear preserves current") {
+            assertQueue([second, third], on: .expandedPlayer)
             requestInlineClear()
             let confirm = app.buttons["queue.clear.confirm"].firstMatch
             XCTAssertTrue(confirm.waitForExistence(timeout: 5))
