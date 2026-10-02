@@ -169,9 +169,6 @@ final class AppRuntime {
             library: libraryStore, statistics: statistics,
             staging: syncsSettings ? try? restoreStaging() : nil, settingsSync: cloudSettings
         )
-        playbackController.bindPlaybackBoundary { [weak maintenance] in
-            maintenance?.playbackBoundary()
-        }
         return AppRuntime(
             downloadService: downloadService, artworkStore: artworkStore, libraryStore: libraryStore,
             gPodderSyncService: syncService, playbackController: playbackController,

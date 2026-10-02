@@ -367,7 +367,7 @@ actor LibraryDatabase {
         let syncNeeded = try upsertSyncMarker(domain: .subscriptions, entityID: record.feedID)
         try saveAndPublish(publishLibraryList: true)
         if syncNeeded {
-            syncRequests.append(LibrarySyncRequest(domain: .subscriptions, urgency: .immediate))
+            syncRequests.append(LibrarySyncRequest(domain: .subscriptions))
         }
     }
 
@@ -755,7 +755,7 @@ actor LibraryDatabase {
         }
         try saveAndPublish(publishLibraryList: true)
         if syncNeeded {
-            syncRequests.append(LibrarySyncRequest(domain: .subscriptions, urgency: .immediate))
+            syncRequests.append(LibrarySyncRequest(domain: .subscriptions))
         }
         return follow.outcome
     }
@@ -883,9 +883,7 @@ actor LibraryDatabase {
                     oldControlRevision: record.controlRevision, newControlRevision: record.controlRevision,
                     oldState: old, newState: state
                 ))
-                syncRequests.append(LibrarySyncRequest(
-                    domain: .playback, urgency: checkpoint.reason == .periodic ? .deferred : .immediate
-                ))
+                syncRequests.append(LibrarySyncRequest(domain: .playback))
             }
         }
         let queue = QueueState(current: snapshot.current, upcoming: metadata.queue).upcoming
@@ -925,7 +923,7 @@ actor LibraryDatabase {
             oldControlRevision: record.controlRevision - 1, newControlRevision: record.controlRevision,
             oldState: old, newState: state
         ))
-        syncRequests.append(LibrarySyncRequest(domain: .playback, urgency: .immediate))
+        syncRequests.append(LibrarySyncRequest(domain: .playback))
         return state
     }
 
@@ -1001,7 +999,7 @@ actor LibraryDatabase {
             oldControlRevision: record.controlRevision - 1, newControlRevision: record.controlRevision,
             oldState: old, newState: state
         ))
-        syncRequests.append(LibrarySyncRequest(domain: .playback, urgency: .immediate))
+        syncRequests.append(LibrarySyncRequest(domain: .playback))
     }
 
     /// The active player owns its cursor. Defer incoming state until its playback boundary.
@@ -1033,7 +1031,7 @@ actor LibraryDatabase {
             // The gPodder outbox has whole-second timestamps. Keep the original
             // companion cursor precision for stale/duplicate reconciliation.
             Self.updateListening(record, state: next)
-            syncRequests.append(LibrarySyncRequest(domain: .playback, urgency: .immediate))
+            syncRequests.append(LibrarySyncRequest(domain: .playback))
         }
         listeningChanges.append(EpisodeListeningChange(
             episodeID: update.episodeID, origin: .companion,

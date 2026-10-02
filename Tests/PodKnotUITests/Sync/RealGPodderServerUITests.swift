@@ -49,6 +49,8 @@ final class RealGPodderServerUITests: PodKnotUITestCase, @unchecked Sendable {
         launch(scenario: "alreadyFollowing")
         connectGPodder(to: server, username: username, password: password, timeout: 20)
         markFirstEpisodePlayed()
+        // Marking played waits in the outbox for the next scheduled exchange; Sync Now sends it.
+        syncGPodderNow()
         let localAction = try await waitForAction(endpoint, headers: syncHeaders, guid: "atlas-001")
         XCTAssertEqual(localAction["podcast"] as? String, feed)
         XCTAssertEqual(localAction["action"] as? String, "play")
@@ -70,12 +72,7 @@ final class RealGPodderServerUITests: PodKnotUITestCase, @unchecked Sendable {
         let storedRemote = try await waitForAction(endpoint, headers: syncHeaders, guid: "atlas-002")
         XCTAssertEqual(storedRemote["position"] as? Int, 1_400)
 
-        openGPodderSettings()
-        let syncNow = app.buttons["sync.now"]
-        XCTAssertTrue(syncNow.waitForExistence(timeout: 5))
-        syncNow.tap()
-        let configured = app.descendants(matching: .any)["sync.configured"]
-        XCTAssertTrue(configured.waitForExistence(timeout: 20), app.descendants(matching: .any)["sync.configured.offline"].label)
+        syncGPodderNow()
         // Played rows offer Replay in the podcast's episode list.
         openLibraryPodcast()
         let secondPlayed = app.buttons["Replay Second Bearings"]

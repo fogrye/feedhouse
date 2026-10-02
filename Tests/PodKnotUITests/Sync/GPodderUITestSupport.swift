@@ -15,6 +15,21 @@ extension PodKnotUITestCase {
         gPodder.tap()
     }
 
+    /// Local changes wait for the scheduled exchange; Sync Now sends them and waits for the account to settle.
+    @MainActor
+    func syncGPodderNow() {
+        openGPodderSettings()
+        let syncNow = app.buttons["sync.now"]
+        XCTAssertTrue(syncNow.waitForExistence(timeout: 5))
+        let enabled = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "enabled == true"), object: syncNow
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 20), .completed)
+        syncNow.tap()
+        let configured = app.descendants(matching: .any)["sync.configured"]
+        XCTAssertTrue(configured.waitForExistence(timeout: 20), app.descendants(matching: .any)["sync.configured.offline"].label)
+    }
+
     @MainActor
     func fillGPodderCredentials(
         serverURL: URL, username: String = "ui-request-user", secret: String = "ui-request-password"

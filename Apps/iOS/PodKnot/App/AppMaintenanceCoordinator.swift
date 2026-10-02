@@ -57,7 +57,7 @@ final class AppMaintenanceCoordinator {
         self.now = now
         self.sleep = sleep
         environment.onChange = { [weak self] in self?.opportunity() }
-        library.onSyncNeeded = { [weak self] domain, urgency in self?.request(domain, urgency: urgency) }
+        library.onSyncNeeded = { [weak self] domain in self?.request(domain) }
     }
 
     func start() {
@@ -131,15 +131,9 @@ final class AppMaintenanceCoordinator {
         }
     }
 
-    func playbackBoundary() {
-        request(.playback, urgency: .immediate)
-    }
-
-    func request(_ domain: GPodderSyncDomain, urgency: GPodderSyncUrgency) {
+    /// Local changes wait in the outbox for the next scheduled exchange; nothing syncs immediately.
+    func request(_ domain: GPodderSyncDomain) {
         pendingDomains.insert(domain)
-        if urgency == .immediate && pendingUrgent == nil {
-            pendingUrgent = now().addingTimeInterval(10)
-        }
         opportunity()
     }
 

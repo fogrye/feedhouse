@@ -54,7 +54,6 @@ final class PlaybackController {
     private var pendingReplayGeneration: UInt64?
     private let persistence = PlaybackPersistence()
     private var errorRevision: UInt64 = 0
-    var onPlaybackBoundary: (() -> Void)?
     var onCompanionClock: (() -> Void)?
 
     private(set) var projection = PlayerControllerProjection(
@@ -121,10 +120,6 @@ final class PlaybackController {
         scheduleSleepTask()
         bindListeningStateChanges()
     }
-    func bindPlaybackBoundary(_ callback: @escaping () -> Void) {
-        onPlaybackBoundary = callback
-    }
-
     func bindListeningStateChanges() {
         library.onListeningStateChanged = { [weak self] change in
             self?.handleListeningChange(change)
@@ -376,7 +371,6 @@ final class PlaybackController {
             || seekState.isUserPending || seekState.isResumePending {
             persist()
             publish()
-            notifyPlaybackBoundary()
             return
         }
         if (state == .playing || state == .buffering),
@@ -389,7 +383,6 @@ final class PlaybackController {
             persist()
         }
         publish()
-        notifyPlaybackBoundary()
     }
 
     func saveAndFlushForBackground() async throws {
@@ -426,7 +419,6 @@ final class PlaybackController {
            let previous, previous.episodeID != source.episodeID {
             if let enginePosition = engine.currentPosition() { updatePosition(enginePosition) }
             persistCheckpoint(.switchEpisode)
-            notifyPlaybackBoundary()
         }
         // Speed belongs to the playback session: another episode starts at the default speed,
         // while retrying, replaying or restoring the same one keeps the speed chosen for it.
@@ -522,7 +514,6 @@ final class PlaybackController {
             persistCheckpoint(.pause)
         }
         publish()
-        notifyPlaybackBoundary()
     }
 
     func resumePlayback() {
@@ -790,7 +781,6 @@ final class PlaybackController {
                 acceptAction()
                 persistCheckpoint(.seek)
                 publish()
-                notifyPlaybackBoundary()
             } else {
                 reject(.seekFailed)
             }
@@ -809,7 +799,6 @@ final class PlaybackController {
         updatePosition(eventPosition ?? duration ?? position)
         didReachEnd = true
         persistCheckpoint(.ended)
-        notifyPlaybackBoundary()
         if sleepEndIdentity == eventIdentity {
             expireSleepTimer()
             return
@@ -827,7 +816,6 @@ final class PlaybackController {
     /// The completion is already committed, so no end checkpoint is written; a paused player stays paused.
     private func completeMarkedPlayed(_ episodeID: EpisodeID) {
         let wasPlaying = state == .playing || state == .buffering || shouldAutoplay
-        notifyPlaybackBoundary()
         let completed = QueueRules.complete(episodeID, in: queue)
         guard let nextID = completed.current, nextID != episodeID, let next = source(for: nextID) else {
             stopPlayback(keepingPosition: true)
@@ -865,7 +853,6 @@ final class PlaybackController {
         engine.stop()
         scheduleSelection(nil, replay: false, generation: itemGeneration)
         persist()
-        notifyPlaybackBoundary()
         publish()
     }
 
@@ -906,7 +893,6 @@ final class PlaybackController {
         } else {
             persistCheckpoint(.pause)
         }
-        notifyPlaybackBoundary()
         publish()
     }
 
@@ -1228,10 +1214,6 @@ final class PlaybackController {
             restoredPosition: episode.progress,
             isPlayed: episode.isPlayed
         )
-    }
-
-    private func notifyPlaybackBoundary() {
-        onPlaybackBoundary?()
     }
 
     private static func validDuration(_ duration: TimeInterval?) -> TimeInterval? {

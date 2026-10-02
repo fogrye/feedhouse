@@ -135,14 +135,10 @@ final class PlaybackControllerTests: XCTestCase {
     }
 
     @MainActor
-    func testSeekPauseAndBackgroundSaveEachSignalABoundaryAndPersistTheSeekPosition() async throws {
+    func testSeekPauseAndBackgroundSavePersistTheSeekPosition() async throws {
         let fixture = try await makeFixture()
         let engine = ManualPlaybackEngine(automaticallyPrepare: false, automaticallyCompleteSeeks: false)
         let controller = PlaybackController(library: fixture.store, engine: engine)
-        var boundaryCount = 0
-        controller.bindPlaybackBoundary {
-            boundaryCount += 1
-        }
         controller.playEpisode(fixture.firstEpisode)
         let identity = try XCTUnwrap(controller.projection.playback.identity)
         engine.emitPrepared(duration: 100, identity: identity)
@@ -155,8 +151,6 @@ final class PlaybackControllerTests: XCTestCase {
         controller.pausePlayback()
         controller.saveForBackground()
         try await controller.flushPersistence()
-        // The seek, the pause and the background save each signal one boundary.
-        XCTAssertEqual(boundaryCount, 3)
         XCTAssertEqual(fixture.store.session.position, 40)
     }
 
@@ -167,8 +161,6 @@ final class PlaybackControllerTests: XCTestCase {
         try await seedPlayback(fixture.firstEpisode, position: 12, in: fixture.store)
         let engine = ManualPlaybackEngine(automaticallyPrepare: false, automaticallyCompleteSeeks: false)
         let controller = PlaybackController(library: fixture.store, engine: engine)
-        var boundaryCount = 0
-        controller.bindPlaybackBoundary { boundaryCount += 1 }
         let identity = try XCTUnwrap(controller.projection.playback.identity)
         engine.emitPrepared(duration: 100, identity: identity)
         engine.emitTransport(isPlaying: false, identity: identity)
@@ -199,7 +191,6 @@ final class PlaybackControllerTests: XCTestCase {
         XCTAssertEqual(controller.projection.playback.state, .playing)
         try await controller.flushPersistence()
         XCTAssertEqual(fixture.store.episode(id: fixture.firstEpisode)?.progress, 12)
-        XCTAssertEqual(boundaryCount, 1)
 
         engine.emitTime(13, identity: identity)
         controller.pausePlayback()
@@ -345,20 +336,16 @@ final class PlaybackControllerTests: XCTestCase {
     }
 
     @MainActor
-    func testEpisodeChangeAndCompletionEmitPersistedBoundaries() async throws {
+    func testEpisodeChangeAndCompletionPersistProgress() async throws {
         let fixture = try await makeFixture()
         let engine = ManualPlaybackEngine()
         let controller = PlaybackController(library: fixture.store, engine: engine)
-        var boundaryCount = 0
-        controller.bindPlaybackBoundary { boundaryCount += 1 }
         controller.playEpisode(fixture.firstEpisode)
         controller.playEpisode(fixture.secondEpisode)
         let identity = try XCTUnwrap(controller.projection.playback.identity)
         engine.emitPrepared(duration: 100, identity: identity)
         engine.emitEnded(position: 100, identity: identity)
         try await controller.flushPersistence()
-        // Switching episodes, the end and stopping with nothing queued each signal one boundary.
-        XCTAssertEqual(boundaryCount, 3)
         XCTAssertEqual(fixture.store.episode(id: fixture.secondEpisode)?.progress, 100)
     }
 
@@ -707,11 +694,8 @@ final class PlaybackControllerTests: XCTestCase {
         try await controller.flushPersistence()
         XCTAssertEqual(fixture.store.session.position, 62)
 
-        var boundaries = 0
-        controller.bindPlaybackBoundary { boundaries += 1 }
         saves.failNextSave()
         controller.saveForBackground()
-        XCTAssertEqual(boundaries, 1)
         do {
             try await controller.flushPersistence()
             XCTFail("A failed boundary must not report a successful persistence barrier")

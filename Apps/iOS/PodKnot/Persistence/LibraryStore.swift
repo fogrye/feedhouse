@@ -76,7 +76,7 @@ final class LibraryStore {
     /// Bumps with every published change, so screens can cache what they derive from the library.
     @ObservationIgnored private(set) var snapshotRevision = 0
     private(set) var libraryList: LibraryListProjection
-    @ObservationIgnored var onSyncNeeded: (@MainActor (GPodderSyncDomain, GPodderSyncUrgency) -> Void)?
+    @ObservationIgnored var onSyncNeeded: (@MainActor (GPodderSyncDomain) -> Void)?
     @ObservationIgnored var onListeningStateChanged: (@MainActor (EpisodeListeningChange) -> Void)?
     @ObservationIgnored var onCompanionListeningChanged: (@MainActor (EpisodeListeningChange) -> Void)?
     @ObservationIgnored var onNotificationsSuppressed: (@MainActor (FeedID) -> Void)?
@@ -132,7 +132,7 @@ final class LibraryStore {
             let result = try await database.perform(operation)
             if let changes = result.changes { apply(changes) }
             if let libraryList = result.libraryList { self.libraryList = libraryList }
-            for request in result.syncRequests { onSyncNeeded?(request.domain, request.urgency) }
+            for request in result.syncRequests { onSyncNeeded?(request.domain) }
             for change in result.listeningChanges {
                 onListeningStateChanged?(change)
                 onCompanionListeningChanged?(change)

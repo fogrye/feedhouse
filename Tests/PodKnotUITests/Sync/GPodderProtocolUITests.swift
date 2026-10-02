@@ -20,7 +20,7 @@ final class GPodderProtocolUITests: PodKnotUITestCase, @unchecked Sendable {
     }
 
     @MainActor
-    func testNextcloudDetailPullAndPlaybackBoundaryPost() throws {
+    func testNextcloudDetailPullAndQueuedPlaybackPost() throws {
         let server = try GPodderTestServer(mode: .nextcloud)
         defer { server.stop() }
         launch(scenario: "alreadyFollowing")
@@ -46,9 +46,11 @@ final class GPodderProtocolUITests: PodKnotUITestCase, @unchecked Sendable {
         XCTAssertTrue(playPause.wait(for: \.label, toEqual: "Pause", timeout: 5))
         playPause.tap()
 
-        // Allow the ten-second boundary coalescing window plus the network exchange on a loaded machine.
+        // Pausing only queues the checkpoint; it uploads with the next exchange.
+        XCTAssertNil(server.waitForAction(timeout: 12), "Pausing must not sync immediately")
+        syncGPodderNow()
         let actionRequest = try XCTUnwrap(
-            server.waitForAction(timeout: 30), "Requests: \(server.requestPaths)"
+            server.waitForAction(timeout: 20), "Requests: \(server.requestPaths)"
         )
         XCTAssertEqual(actionRequest.method, "POST")
         XCTAssertEqual(actionRequest.path, "/index.php/apps/gpoddersync/episode_action/create")

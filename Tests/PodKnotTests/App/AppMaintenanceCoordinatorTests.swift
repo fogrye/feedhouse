@@ -125,16 +125,17 @@ final class AppMaintenanceCoordinatorTests: XCTestCase {
         let secondCount = await transport.subscriptionPulls
         XCTAssertEqual(secondCount, firstCount)
 
-        let actionsBeforeBoundary = await transport.actionUploads
+        let actionsBeforeChange = await transport.actionUploads
         try await library.setPlayed(episodeID, isPlayed: true)
-        coordinator.playbackBoundary()
         currentDate = future.addingTimeInterval(11)
         _ = await coordinator.runBackground(.short, deadline: currentDate.addingTimeInterval(10))
-        let actionsAfterBoundary = await transport.actionUploads
-        XCTAssertEqual(actionsAfterBoundary, actionsBeforeBoundary + 1,
-                       "A local played action must upload before the routine exchange cadence")
-        let subscriptionsAfterBoundary = await transport.subscriptionPulls
-        XCTAssertEqual(subscriptionsAfterBoundary, firstCount)
+        let actionsBeforeCadence = await transport.actionUploads
+        XCTAssertEqual(actionsBeforeCadence, actionsBeforeChange,
+                       "A local played action must wait in the outbox for the routine exchange cadence")
+        currentDate = future.addingTimeInterval(environment.snapshot.exchangeInterval + 1)
+        _ = await coordinator.runBackground(.short, deadline: currentDate.addingTimeInterval(10))
+        let actionsAtCadence = await transport.actionUploads
+        XCTAssertEqual(actionsAtCadence, actionsBeforeChange + 1, "The queued played action must upload at the cadence")
     }
 
     private enum Execution: CaseIterable { case foreground, audio, backgroundGrant }

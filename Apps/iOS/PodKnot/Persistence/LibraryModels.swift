@@ -452,9 +452,9 @@ enum FollowOutcome: Equatable, Sendable {
     case alreadyFollowing(FeedID)
 }
 
+/// Marks a domain as having outbox work; it uploads with the next scheduled exchange, never immediately.
 struct LibrarySyncRequest: Sendable {
     let domain: GPodderSyncDomain
-    let urgency: GPodderSyncUrgency
 }
 
 struct LibraryDatabaseResult<Value: Sendable>: Sendable {
@@ -469,11 +469,6 @@ struct LibraryDatabaseResult<Value: Sendable>: Sendable {
 enum GPodderSyncDomain: String, Codable, Sendable {
     case subscriptions = "subscription"
     case playback
-}
-
-enum GPodderSyncUrgency: Equatable, Sendable {
-    case immediate
-    case deferred
 }
 
 

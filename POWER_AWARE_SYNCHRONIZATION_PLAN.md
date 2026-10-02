@@ -223,7 +223,7 @@ Use one coordinator timer for the earliest eligible RSS, remote or retry deadlin
 | Work | Eligibility and cadence |
 |---|---|
 | Local listening/library/session save | Immediate local transaction; no server, power or path gate |
-| Explicit follow/unfollow/played/reset, pause/end push | Coalesce for 10 seconds from the first request, do not slide indefinitely; background boundary flush is immediate within granted time |
+| Explicit follow/unfollow/played/reset, pause/end/seek/switch checkpoints | Outbox only; nothing syncs immediately. Uploads with the next scheduled exchange, stale foreground pull, background flush (within granted time) or Sync Now |
 | Ordinary progress push and subscription/action delta | Every 15 minutes when due and executing; 30 minutes in Low Power Mode; same cadence on external power to avoid unnecessary churn |
 | RSS discovery | Per-feed 60-minute target, including battery/LPM and no-account mode; permission-independent |
 | Explicit first connection / Sync Now / Full Repair | User-triggered, allowed on battery and expensive/constrained network; still requires connectivity and respects Retry-After |
