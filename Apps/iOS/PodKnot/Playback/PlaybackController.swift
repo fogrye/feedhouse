@@ -12,7 +12,8 @@ final class PlaybackController {
     private let engine: any PlaybackEngine
     let listeningStatistics: ListeningStatistics
     private let defaultRate: () -> Double
-    private let keepsInterruptedEpisode: () -> Bool
+    /// Whether playing an episode from outside Up Next queues the interrupted one, given its podcast's GUID.
+    private let keepsInterruptedEpisode: (_ podcastGUID: String?) -> Bool
     private let now: () -> Date
     private weak var proxy: PlayerProxy?
     private weak var systemAudioBridge: SystemAudioBridge?
@@ -72,7 +73,7 @@ final class PlaybackController {
         engine: any PlaybackEngine,
         statistics: ListeningStatistics = ListeningStatistics(),
         defaultRate: @escaping () -> Double = { 1 },
-        keepsInterruptedEpisode: @escaping () -> Bool = { false },
+        keepsInterruptedEpisode: @escaping (_ podcastGUID: String?) -> Bool = { _ in false },
         now: @escaping () -> Date = Date.init
     ) {
         self.library = library
@@ -158,8 +159,9 @@ final class PlaybackController {
         let startingPosition = startingAt.map { ProgressRules.clampedPosition($0, duration: source.duration) }
             ?? (replay ? 0 : source.restoredPosition)
         // Playing a queued episode always keeps the interrupted one first in the queue; any other episode
-        // does too when the listener chose to, and otherwise replaces it.
-        if queue.upcoming.contains(episodeID) || keepsInterruptedEpisode() {
+        // does too when the interrupted episode's podcast, or else the listener, chose to, and otherwise replaces it.
+        let interruptedPodcastGUID = current.flatMap { library.podcast(feedID: $0.episodeID.feedID)?.podcastGUID }
+        if queue.upcoming.contains(episodeID) || keepsInterruptedEpisode(interruptedPodcastGUID) {
             start(source, position: startingPosition, shouldPlay: true,
                   selectingQueuedEpisode: true, forceReplay: replay, explicitStart: startingAt != nil)
         } else {

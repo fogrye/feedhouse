@@ -388,4 +388,27 @@ final class PodcastDetailUITests: PodKnotUITestCase, @unchecked Sendable {
         XCTAssertTrue(app.buttons["library.addPodcast"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["podcast.unfollow"].exists)
     }
+
+    @MainActor
+    func testWhenInterruptedChoiceShowsUnderItsTitle() {
+        launch(scenario: "populated")
+        openLibraryPodcast()
+
+        let following = app.buttons["podcast.detail.following"]
+        XCTAssertTrue(following.waitForExistence(timeout: 5))
+        following.tap()
+        let whenInterrupted = app.buttons["podcast.whenInterrupted"]
+        XCTAssertTrue(whenInterrupted.waitForExistence(timeout: 5))
+        XCTAssertEqual(whenInterrupted.label, "When Interrupted, Default (Replace)")
+        whenInterrupted.tap()
+        XCTAssertTrue(app.buttons["Default (Replace)"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Default (Replace)"].isSelected)
+        attachScreenshot(named: "When Interrupted submenu")
+        app.buttons["Keep in Up Next"].tap()
+
+        following.tap()
+        XCTAssertTrue(whenInterrupted.waitForExistence(timeout: 5))
+        XCTAssertEqual(whenInterrupted.label, "When Interrupted, Keep in Up Next")
+        attachScreenshot(named: "Following menu after Keep in Up Next")
+    }
 }

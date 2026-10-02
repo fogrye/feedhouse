@@ -9,14 +9,43 @@ enum PlaybackPreferences {
     static let showTotalDurationKey = "playback.showTotalDuration"
     /// Playing another episode moves the interrupted one to the front of the queue instead of dropping it.
     static let keepInterruptedEpisodeKey = "playback.keepInterruptedEpisode"
+    /// Podcasts that override that setting, by `PodcastGUID`: their interrupted episode is always kept, or always
+    /// replaced.
+    static let keepInterruptedPodcastsKey = "playback.keepInterruptedPodcasts"
+    static let replaceInterruptedPodcastsKey = "playback.replaceInterruptedPodcasts"
 
     static func defaultRate(in defaults: UserDefaults = .standard) -> Double {
         let rate = defaults.double(forKey: defaultRateKey)
         return rate.isFinite && rate > 0 ? rate : 1
     }
 
-    static func keepsInterruptedEpisode(in defaults: UserDefaults = .standard) -> Bool {
-        defaults.bool(forKey: keepInterruptedEpisodeKey)
+    /// Whether playing an episode from outside Up Next queues the interrupted one: its podcast's own choice,
+    /// otherwise the setting.
+    static func keepsInterruptedEpisode(podcastGUID: String?, in defaults: UserDefaults = .standard) -> Bool {
+        podcastGUID.flatMap {
+            interruptedChoice(podcastGUID: $0, keeping: defaults.data(forKey: keepInterruptedPodcastsKey),
+                              replacing: defaults.data(forKey: replaceInterruptedPodcastsKey))
+        } ?? defaults.bool(forKey: keepInterruptedEpisodeKey)
+    }
+
+    /// A podcast's own choice: keep (`true`), replace (`false`), or follow the setting (`nil`). Takes the stored
+    /// lists so views binding them with `@AppStorage` can use it.
+    static func interruptedChoice(podcastGUID: String, keeping: Data?, replacing: Data?) -> Bool? {
+        if decodePodcasts(keeping).contains(podcastGUID) { return true }
+        if decodePodcasts(replacing).contains(podcastGUID) { return false }
+        return nil
+    }
+
+    static func setInterruptedChoice(_ keeps: Bool?, podcastGUID: String, in defaults: UserDefaults = .standard) {
+        for (key, choice) in [(keepInterruptedPodcastsKey, true), (replaceInterruptedPodcastsKey, false)] {
+            var podcasts = decodePodcasts(defaults.data(forKey: key))
+            if keeps == choice { podcasts.insert(podcastGUID) } else { podcasts.remove(podcastGUID) }
+            defaults.setSortedJSON(podcasts, forKey: key)
+        }
+    }
+
+    private static func decodePodcasts(_ data: Data?) -> Set<String> {
+        Set(data.flatMap { try? JSONDecoder().decode([String].self, from: $0) } ?? [])
     }
 }
 
@@ -32,13 +61,18 @@ enum SyncedSettings {
         PlaybackPreferences.customRateKey,
         PlaybackPreferences.showTotalDurationKey,
         PlaybackPreferences.keepInterruptedEpisodeKey,
+        PlaybackPreferences.keepInterruptedPodcastsKey,
+        PlaybackPreferences.replaceInterruptedPodcastsKey,
         NotificationPreferences.enabledPodcastsKey,
     ]).union(DownloadPreferences.syncedKeys)
 
     static let fileName = "Settings.plist"
 
     /// Choices stored per podcast, as JSON arrays of podcast GUIDs.
-    static let perPodcastKeys = [NotificationPreferences.enabledPodcastsKey, DownloadPreferences.excludedPodcastsKey]
+    static let perPodcastKeys = [
+        NotificationPreferences.enabledPodcastsKey, DownloadPreferences.excludedPodcastsKey,
+        PlaybackPreferences.keepInterruptedPodcastsKey, PlaybackPreferences.replaceInterruptedPodcastsKey,
+    ]
 
     /// Moves per-podcast choices to a podcast's new GUID, such as when its feed starts declaring
     /// `<podcast:guid>` or moves to another URL. Keyed old → new.

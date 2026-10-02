@@ -196,7 +196,8 @@ enum UITestFixtureCatalog {
                 DownloadPreferences.wifiOnlyKey, DownloadPreferences.chargingOnlyKey,
                 DownloadPreferences.playedCleanupKey, DownloadPreferences.expiryKey,
                 DownloadPreferences.handledKey, DownloadPreferences.excludedPodcastsKey,
-                NotificationPreferences.enabledPodcastsKey
+                NotificationPreferences.enabledPodcastsKey, PlaybackPreferences.keepInterruptedEpisodeKey,
+                PlaybackPreferences.keepInterruptedPodcastsKey, PlaybackPreferences.replaceInterruptedPodcastsKey
             ] {
                 UserDefaults.standard.removeObject(forKey: key)
             }

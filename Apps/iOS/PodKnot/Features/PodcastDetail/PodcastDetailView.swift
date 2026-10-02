@@ -374,6 +374,8 @@ struct FollowingMenu: View {
             .accessibilityIdentifier("podcast.notifications.toggle")
             PodcastAutoDownloadToggle(podcastGUID: podcastGUID)
             Divider()
+            PodcastInterruptedPicker(podcastGUID: podcastGUID)
+            Divider()
             Button("Unfollow", systemImage: "minus.circle", role: .destructive) {
                 viewModel.unfollow(feedID, library: libraryStore,
                                    notifications: notifications, onSuccess: onUnfollowed)
@@ -397,6 +399,44 @@ struct FollowingMenu: View {
         .buttonStyle(.plain)
         .accessibilityLabel("Following")
         .accessibilityIdentifier("podcast.detail.following")
+    }
+}
+
+/// The Following menu's When Interrupted submenu: whether playing an episode from outside Up Next keeps this
+/// podcast's episode queued, overriding the Queue Interrupted Episode setting.
+struct PodcastInterruptedPicker: View {
+    let podcastGUID: String
+    @AppStorage(PlaybackPreferences.keepInterruptedEpisodeKey) private var keepsByDefault = false
+    @AppStorage(PlaybackPreferences.keepInterruptedPodcastsKey) private var keepingData = Data()
+    @AppStorage(PlaybackPreferences.replaceInterruptedPodcastsKey) private var replacingData = Data()
+
+    var body: some View {
+        let choice = PlaybackPreferences.interruptedChoice(
+            podcastGUID: podcastGUID, keeping: keepingData, replacing: replacingData
+        )
+        // A submenu rather than a menu-style picker, whose row doesn't show the choice: a menu label's second
+        // Text shows under its title.
+        Menu {
+            Picker(selection: Binding { choice } set: {
+                PlaybackPreferences.setInterruptedChoice($0, podcastGUID: podcastGUID)
+            }) {
+                ForEach([nil, true, false] as [Bool?], id: \.self) { Text(title($0)).tag($0) }
+            } label: {
+                EmptyView()
+            }
+        } label: {
+            Text("When Interrupted")
+            Text(title(choice))
+        }
+        .accessibilityIdentifier("podcast.whenInterrupted")
+    }
+
+    private func title(_ choice: Bool?) -> String {
+        switch choice {
+        case nil: keepsByDefault ? "Default (Keep in Up Next)" : "Default (Replace)"
+        case true?: "Keep in Up Next"
+        case false?: "Replace"
+        }
     }
 }
 

@@ -119,7 +119,7 @@ final class AppRuntime {
         let playbackController = PlaybackController(
             library: libraryStore, downloads: downloadService, engine: engine, statistics: statistics,
             defaultRate: { PlaybackPreferences.defaultRate() },
-            keepsInterruptedEpisode: { PlaybackPreferences.keepsInterruptedEpisode() }
+            keepsInterruptedEpisode: { PlaybackPreferences.keepsInterruptedEpisode(podcastGUID: $0) }
         )
         let playerProxy = PlayerProxy(controller: playbackController, artworkStore: artworkStore)
         let systemAudioBridge = SystemAudioBridge(controller: playbackController, artworkStore: artworkStore)

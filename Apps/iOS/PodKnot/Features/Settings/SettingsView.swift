@@ -31,10 +31,10 @@ struct SettingsView: View {
             } header: {
                 Text("Playback")
             } footer: {
-                Text(keepsInterruptedEpisode
-                    ? "Playing an episode from outside Up Next moves the current one to the top of the queue."
-                    : "Playing an episode from outside Up Next replaces the current one. "
-                        + "Episodes played from Up Next always keep the current one queued.")
+                Text((keepsInterruptedEpisode
+                    ? "Playing an episode from outside Up Next moves the current one to the top of the queue. "
+                    : "Playing an episode from outside Up Next replaces the current one. ")
+                    + "Each podcast can override this from its Following menu.")
             }
 
             Section("Appearance") {

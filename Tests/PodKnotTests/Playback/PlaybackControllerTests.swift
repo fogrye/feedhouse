@@ -1004,10 +1004,13 @@ final class PlaybackControllerTests: XCTestCase {
     }
 
     @MainActor
-    func testPlayingAnotherEpisodeQueuesTheInterruptedOneFirstWhenChosen() async throws {
+    func testPlayingAnotherEpisodeQueuesTheInterruptedOneFirstWhenItsPodcastChose() async throws {
         let fixture = try await makeFixture()
         let engine = ManualPlaybackEngine()
-        let controller = PlaybackController(library: fixture.store, engine: engine, keepsInterruptedEpisode: { true })
+        let podcastGUID = try XCTUnwrap(fixture.store.podcast(feedID: fixture.firstEpisode.feedID)?.podcastGUID)
+        let controller = PlaybackController(
+            library: fixture.store, engine: engine, keepsInterruptedEpisode: { $0 == podcastGUID }
+        )
         let proxy = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
         proxy.playEpisode(fixture.firstEpisode)
         let firstIdentity = try XCTUnwrap(proxy.playback.identity)
@@ -1031,7 +1034,7 @@ final class PlaybackControllerTests: XCTestCase {
     func testFinishedEpisodeIsNotQueuedWhenAnotherEpisodePlays() async throws {
         let fixture = try await makeFixture()
         let engine = ManualPlaybackEngine()
-        let controller = PlaybackController(library: fixture.store, engine: engine, keepsInterruptedEpisode: { true })
+        let controller = PlaybackController(library: fixture.store, engine: engine, keepsInterruptedEpisode: { _ in true })
         let proxy = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
         proxy.playEpisode(fixture.firstEpisode)
         proxy.addToQueue(fixture.thirdEpisode)
