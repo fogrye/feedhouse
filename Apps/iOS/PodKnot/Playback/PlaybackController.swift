@@ -115,8 +115,12 @@ final class PlaybackController {
                 persist()
                 publish()
             }
-        } else if saved.current != nil || saved.sleepDeadline != nil || saved.sleepEndEpisode != nil {
-            persist()
+        } else {
+            if saved.current != nil || saved.sleepDeadline != nil || saved.sleepEndEpisode != nil {
+                persist()
+            }
+            // Nothing to restore into the player, but a saved Up Next still has to reach it.
+            publish()
         }
         scheduleSleepTask()
         bindListeningStateChanges()
@@ -471,7 +475,7 @@ final class PlaybackController {
         if !restoring {
             didReachEnd = false
             scheduleSelection(
-                source.episodeID, replay: replay, generation: generation,
+                source.episodeID, replay: replay, generation: generation, startPosition: self.position,
                 explicitStart: explicitStart ? self.position : nil,
                 deferredReplaySource: replay ? source : nil
             )
@@ -948,7 +952,11 @@ final class PlaybackController {
         case .checkpoint: break
         case .localExplicit, .remote, .companion: sampledPositions.removeValue(forKey: change.episodeID)
         }
-        if change.newState.isPlayed, queue.upcoming.contains(change.episodeID) {
+        // Up Next drops an episode that just finished, here or on another device. One that was already played
+        // stays: a finished episode scrubbed back and then interrupted is queued on purpose.
+        let becamePlayed = change.newState.isPlayed
+            && (!change.oldState.isPlayed || change.newState.passID != change.oldState.passID)
+        if becamePlayed, queue.upcoming.contains(change.episodeID) {
             queue = QueueRules.remove(change.episodeID, from: queue)
             sampledPositions.removeValue(forKey: change.episodeID)
             persist()
@@ -1016,6 +1024,7 @@ final class PlaybackController {
 
     private func scheduleSelection(
         _ episodeID: EpisodeID?, replay: Bool, generation: UInt64,
+        startPosition: TimeInterval? = nil,
         explicitStart: TimeInterval? = nil,
         deferredReplaySource: PlaybackSource? = nil
     ) {
@@ -1026,7 +1035,7 @@ final class PlaybackController {
                 if replay, let episodeID {
                     _ = try await library.beginListeningPass(episodeID, at: now())
                 }
-                let selected = try await library.selectPlaybackEpisode(episodeID)
+                let selected = try await library.selectPlaybackEpisode(episodeID, position: startPosition)
                 var result = selected
                 if let explicitStart, let selected {
                     try await library.enqueuePlaybackCheckpoint(

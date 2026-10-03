@@ -402,8 +402,8 @@ final class LibraryStore {
         submit { try $0.savePlaybackMetadata(metadata) }
     }
 
-    func selectPlaybackEpisode(_ episodeID: EpisodeID?) async throws -> PlaybackSelection? {
-        try await submit { try $0.selectPlaybackEpisode(episodeID) }.value
+    func selectPlaybackEpisode(_ episodeID: EpisodeID?, position: TimeInterval? = nil) async throws -> PlaybackSelection? {
+        try await submit { try $0.selectPlaybackEpisode(episodeID, position: position) }.value
     }
 
     @discardableResult

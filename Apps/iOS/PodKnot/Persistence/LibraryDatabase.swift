@@ -817,7 +817,9 @@ actor LibraryDatabase {
         return record
     }
 
-    func selectPlaybackEpisode(_ episodeID: EpisodeID?) throws -> PlaybackSelection? {
+    /// `position` is where the player starts when that isn't the stored progress (an interrupted episode resumed
+    /// from Up Next), so relaunch restores the session there too.
+    func selectPlaybackEpisode(_ episodeID: EpisodeID?, position: TimeInterval? = nil) throws -> PlaybackSelection? {
         let key = episodeID.map(Self.episodeIDString)
         let record = try episodeRecord(stableID: key)
         if let episodeID, record == nil { throw LibraryStoreError.unknownEpisode(episodeID) }
@@ -827,7 +829,7 @@ actor LibraryDatabase {
             playback.sessionRevision += 1
             playback.didReachEnd = false
             playback.pausedAt = nil
-            playback.position = record?.progress ?? 0
+            playback.position = position ?? record?.progress ?? 0
         }
         try saveAndPublish()
         guard let episodeID, let record,
