@@ -16,3 +16,4 @@ Architecture, ownership and the reasons behind these rules: `ARCHITECTURE.md`.
    - Only leaf views read `player.clock`, and they pass rounded values or an active index down.
    - `@AppStorage` lives in leaf views only.
    - Subviews taking closures under frequently updating parents are `Equatable` and use `.equatable()`.
+5. Run the gates `REVIEW.md` lists for what the diff touches, and report each as passed, failed or not run. Passing steps 1–4 isn't a review.

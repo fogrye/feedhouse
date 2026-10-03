@@ -24,7 +24,8 @@ UI_SCENARIOS = [
 
 # Test classes are grouped by scope folder (App, Library, Playback, …) in both iPhone test targets.
 SCOPED_TARGETS = ["PodKnotTests", "PodKnotUITests"]
-OPT_IN_UI_CLASSES = {"RealGPodderServerUITests"}
+# Run on request: a real server, the slow accessibility sweep (G9), real-library performance on a phone (G4).
+OPT_IN_UI_CLASSES = {"RealGPodderServerUITests", "AccessibilityAuditUITests", "RealLibraryPerformanceUITests"}
 
 
 def scopes():
@@ -127,9 +128,24 @@ def destination(platform="iOS"):
     return f"platform={platform} Simulator,id={identifier}"
 
 
+def check_runtime_warnings(bundle):
+    """Fails on Main Thread Checker, SwiftUI and other runtime issues the run recorded. Unit tests run inside the
+    app, so its issues land here; UI tests launch the app out of process, which doesn't report them."""
+    summary = json.loads(subprocess.check_output(
+        ["xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(bundle)], text=True))
+    warnings = summary.get("runtimeWarnings") or []
+    # Issues raised entirely inside system frames (e.g. CFNetwork's priority inversion behind stub URL protocols)
+    # carry no source location; they're printed, but only issues located in this repository fail the run.
+    ours = [warning for warning in warnings if str(ROOT) in warning.get("sourceURL", "")]
+    for warning in warnings:
+        print(f"runtime warning: {warning.get('message')} ({warning.get('sourceURL') or 'system frames'})", flush=True)
+    if ours:
+        sys.exit(f"{len(ours)} runtime warning(s) in this repository's code ({bundle.name})")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--checks", nargs="+", choices=["lint", "core", "unit", "ui", "watch", "release"],
+    parser.add_argument("--checks", nargs="+", choices=["lint", "core", "unit", "ui", "watch", "release", "tsan"],
                         default=["lint", "core", "unit", "ui", "watch", "release"])
     parser.add_argument("--scope", nargs="+", choices=scopes(), type=lambda name: name[:1].upper() + name[1:],
                         help="run only these scope folders: every unit and UI test class in them "
@@ -161,7 +177,7 @@ def main():
         run("swiftlint", "lint", "--strict", "--config", ROOT / ".swiftlint.yml")
     if "core" in checks:
         run("swift", "test", "--package-path", "Packages/PodKnotCore")
-    if not checks.intersection({"unit", "ui", "watch", "release"}):
+    if not checks.intersection({"unit", "ui", "watch", "release", "tsan"}):
         return
 
     signing = ROOT / "Config/Signing.xcconfig"
@@ -174,7 +190,7 @@ def main():
     derived = ROOT / ".build/ValidationDerived"
     common = ["-project", "PodKnot.xcodeproj", "-scheme", "PodKnot",
               "-derivedDataPath", derived, "CODE_SIGNING_ALLOWED=NO"]
-    if checks.intersection({"unit", "ui"}):
+    if checks.intersection({"unit", "ui", "tsan"}):
         target = destination()
         testing = ["-destination", target, "-parallel-testing-enabled", "NO",
                    "-collect-test-diagnostics", "never", "-test-timeouts-enabled", "YES",
@@ -188,12 +204,20 @@ def main():
         if "unit" in checks:
             run("xcodebuild", "test", *common, *testing, *(f"-only-testing:{test}" for test in unit_tests),
                 "-resultBundlePath", results / "Unit.xcresult")
+            check_runtime_warnings(results / "Unit.xcresult")
         elif "ui" in checks:
             run("xcodebuild", "build-for-testing", *common, "-destination", target)
         if "ui" in checks:
             run("xcodebuild", "test-without-building", *common, *ui_testing,
                 *(f"-only-testing:{test}" for test in ui_tests),
                 "-resultBundlePath", results / "UI.xcresult")
+        if "tsan" in checks:
+            # Instrumented build in its own derived data, so ordinary runs don't rebuild after it.
+            run("xcodebuild", "test", *common[:4], "-derivedDataPath", ROOT / ".build/ValidationTSan",
+                "CODE_SIGNING_ALLOWED=NO", *testing, "-enableThreadSanitizer", "YES",
+                *(f"-only-testing:{test}" for test in unit_tests), "-resultBundlePath", results / "TSan.xcresult",
+                timeout=1800)
+            check_runtime_warnings(results / "TSan.xcresult")
     if "watch" in checks:
         run("xcodebuild", "test", "-project", "PodKnot.xcodeproj", "-scheme", "PodKnotWatch",
             "-derivedDataPath", derived, "CODE_SIGNING_ALLOWED=NO",

@@ -15,3 +15,5 @@ DerivedData/
 *.xcresult
 /artifacts/
 .DS_Store
+Tests/RealServer/.api-key
+Tests/RealServer/.admin
