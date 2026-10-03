@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import OSLog
 
 /// Prototype-only window into maintenance internals (scheduling, feeds, sync, notifications).
 ///
@@ -16,7 +17,16 @@ enum Diagnostics {
     @MainActor
     static func log(_ category: Category, _ message: @autoclosure () -> String) {
         guard isEnabled else { return }
-        DiagnosticsLog.shared.append(category, message())
+        let message = message()
+        DiagnosticsLog.shared.append(category, message)
+        // Also to the unified log, so device runs can be read from the Mac. Sync messages can carry server
+        // details and interpolated errors can carry URLs, so those stay private there.
+        let logger = Logger(subsystem: AppIdentifier.base, category: category.rawValue)
+        if category == .sync || message.contains("://") {
+            logger.notice("\(message, privacy: .private)")
+        } else {
+            logger.notice("\(message, privacy: .public)")
+        }
     }
 }
 

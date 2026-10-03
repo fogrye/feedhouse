@@ -7,7 +7,7 @@ import PodKnotCore
 /// stops it when the device is unplugged or needed. Off by default: the first run may download a speech model.
 @MainActor
 enum OvernightTranscription {
-    static let taskIdentifier = "xyz.kuvshynov.PodKnot.next.transcribe"
+    static let taskIdentifier = "\(AppIdentifier.base).transcribe"
     static let enabledKey = "transcription.overnight"
     /// Episodes that failed overnight are not retried there; they can still be transcribed from their screen.
     private static let failedKey = "transcription.overnightFailed"

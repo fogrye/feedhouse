@@ -7,8 +7,8 @@ import Foundation
 /// locally cached "already scheduled" date would suppress the resubmit and strand the schedule.
 @MainActor
 final class BackgroundRequestScheduler {
-    static let syncTaskIdentifier = "xyz.kuvshynov.PodKnot.next.sync"
-    static let repairTaskIdentifier = "xyz.kuvshynov.PodKnot.next.sync-repair"
+    static let syncTaskIdentifier = "\(AppIdentifier.base).sync"
+    static let repairTaskIdentifier = "\(AppIdentifier.base).sync-repair"
     private var desired: (refresh: Date?, repair: Date?)?
     private var worker: Task<Void, Never>?
 

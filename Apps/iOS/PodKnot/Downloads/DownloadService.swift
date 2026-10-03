@@ -1,12 +1,13 @@
 @preconcurrency import Foundation
 import Observation
+import OSLog
 import PodKnotCore
 // swiftlint:disable file_length type_body_length
 
 @MainActor
 @Observable
 final class DownloadService {
-    static let backgroundSessionIdentifier = "xyz.kuvshynov.PodKnot.next.downloads"
+    static let backgroundSessionIdentifier = "\(AppIdentifier.base).downloads"
 
     @ObservationIgnored private let library: LibraryStore
     @ObservationIgnored private let filesystem: DownloadFilesystem
@@ -516,6 +517,17 @@ final class DownloadService {
         localURL: URL? = nil
     ) {
         let previous = items[episodeID]
+        if case .downloading = state, case .downloading = previous?.state {
+            // Progress ticks; only state changes are logged.
+        } else if previous?.state != state {
+            // File paths and transport messages stay out of the public part.
+            let summary = switch state {
+            case .downloaded: "downloaded"
+            case .failed(.transport): "failed(transport)"
+            default: String(describing: state)
+            }
+            Logger.downloads.notice("\(episodeID.guid, privacy: .private): \(summary, privacy: .public)")
+        }
         items[episodeID] = DownloadSnapshot(
             episodeID: episodeID,
             state: state,

@@ -19,11 +19,23 @@ final class PlaybackController {
     private weak var systemAudioBridge: SystemAudioBridge?
 
     private var current: PlaybackSource?
-    private var queue = QueueState<EpisodeID>()
+    private var queue = QueueState<EpisodeID>() {
+        didSet {
+            guard queue != oldValue else { return }
+            Logger.playback.notice(
+                "queue \(oldValue.upcoming.count) → \(self.queue.upcoming.count), current \(self.queue.current?.guid ?? "none", privacy: .private)"
+            )
+        }
+    }
     private var itemGeneration: UInt64 = 0
     private var seekState = PlaybackSeekState()
     private var state: TransportState = .idle {
         didSet {
+            if state != oldValue {
+                Logger.playback.notice(
+                    "\(String(describing: oldValue), privacy: .public) → \(String(describing: self.state), privacy: .public) at \(Int(self.position))s"
+                )
+            }
             // Tap-to-play ends when audio plays, or fails.
             guard let playInterval, state == .playing || state == .failed else { return }
             PerformanceSignposts.signposter.endInterval("Play", playInterval)
@@ -708,6 +720,7 @@ final class PlaybackController {
 
     private func handleFailure(identity eventIdentity: PlaybackIdentity, failure playbackFailure: PlaybackFailure) {
         guard isCurrent(eventIdentity) else { return }
+        Logger.playback.error("failed: \(String(describing: playbackFailure), privacy: .private)")
         statisticsCheckpoint()
         state = .failed
         statisticsCheckpoint()
@@ -942,6 +955,7 @@ final class PlaybackController {
     }
 
     private func reject(_ error: PlayerActionError) {
+        Logger.playback.error("rejected: \(String(describing: error), privacy: .private)")
         errorRevision &+= 1
         actionError = error
         publish()
