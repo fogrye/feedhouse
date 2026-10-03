@@ -152,6 +152,8 @@ private enum FeedChange: CustomStringConvertible {
 private enum Action: CustomStringConvertible {
     /// An episode row's play button.
     case play(Ref)
+    /// Pauses before the episode loads: a replay waits for its new pass to be saved.
+    case playThenPause(Ref)
     /// A transcript paragraph.
     case playAt(Ref, Int)
     /// An Up Next row.
@@ -190,6 +192,7 @@ private enum Action: CustomStringConvertible {
     var description: String {
         switch self {
         case .play(let ref): "play \(ref)"
+        case .playThenPause(let ref): "play \(ref) and pause while it loads"
         case let .playAt(ref, seconds): "play \(ref) at \(seconds)s"
         case .playQueued(let ref): "play queued \(ref)"
         case .togglePlayPause: "play/pause"
@@ -452,7 +455,7 @@ private final class SequenceApp {
         let queued = queue.randomElement(using: &rng).map(ref) ?? episode
         let show = Int.random(in: 0..<shows.count, using: &rng)
         let duration = store.episode(id: id(episode))?.duration.map(Int.init) ?? 600
-        switch Int.random(in: 0..<106, using: &rng) {
+        switch Int.random(in: 0..<108, using: &rng) {
         case 0..<12: return .play(episode)
         case 12..<14: return .playAt(episode, Int.random(in: 0...duration, using: &rng))
         case 14..<19: return .playQueued(queued)
@@ -482,6 +485,7 @@ private final class SequenceApp {
         case 96..<99: return .download(episode)
         case 99..<100: return .removeDownload(store.downloads.keys.randomElement(using: &rng).map(ref) ?? episode)
         case 100..<102: return .serverSubscription(show: show, subscribed: Bool.random(using: &rng))
+        case 102..<104: return all.filter(\.isPlayed).randomElement(using: &rng).map { Action.playThenPause(ref($0.id)) } ?? .play(episode)
         default: return .relaunch(background: Bool.random(using: &rng))
         }
     }
@@ -514,6 +518,11 @@ private final class SequenceApp {
             guard let episode = store.episode(id: id(ref)) else { break }
             interruption = interrupting(id(ref))
             PodcastEpisodeRowsViewModel().primaryAction(for: episode, player: player)
+        case .playThenPause(let ref):
+            guard let episode = store.episode(id: id(ref)) else { break }
+            interruption = interrupting(id(ref))
+            PodcastEpisodeRowsViewModel().primaryAction(for: episode, player: player)
+            if player.playback.state == .loading { player.togglePlayPause() }
         case let .playAt(ref, seconds):
             interruption = interrupting(id(ref))
             explicitStart = true

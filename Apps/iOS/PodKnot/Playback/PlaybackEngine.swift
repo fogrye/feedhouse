@@ -54,10 +54,15 @@ final class ManualPlaybackEngine: PlaybackEngine {
     private(set) var currentPositionValue: TimeInterval?
     private var automaticallyPrepare: Bool
     private var automaticallyCompleteSeeks: Bool
+    /// Like `AVPlayerPlaybackEngine`: `play` before the item is prepared only starts it once `emitPrepared` runs.
+    private let playsOnlyWhenPrepared: Bool
+    private var isPrepared = false
+    private var pendingPlay = false
 
-    init(automaticallyPrepare: Bool = true, automaticallyCompleteSeeks: Bool = true) {
+    init(automaticallyPrepare: Bool = true, automaticallyCompleteSeeks: Bool = true, playsOnlyWhenPrepared: Bool = false) {
         self.automaticallyPrepare = automaticallyPrepare
         self.automaticallyCompleteSeeks = automaticallyCompleteSeeks
+        self.playsOnlyWhenPrepared = playsOnlyWhenPrepared
     }
 
     func replaceCurrentItem(
@@ -70,6 +75,8 @@ final class ManualPlaybackEngine: PlaybackEngine {
         currentIdentity = identity
         currentPositionValue = position
         commands.append(.replace(identity, position: position, rate: rate, shouldPlay: shouldPlay))
+        isPrepared = automaticallyPrepare
+        pendingPlay = shouldPlay
         guard automaticallyPrepare else { return }
         eventHandler?(.prepared(identity, duration: nil))
         eventHandler?(.transport(identity, isPlaying: shouldPlay))
@@ -77,12 +84,14 @@ final class ManualPlaybackEngine: PlaybackEngine {
 
     func play(rate: Double) {
         commands.append(.play(rate))
-        guard let currentIdentity else { return }
+        pendingPlay = true
+        guard let currentIdentity, isPrepared || !playsOnlyWhenPrepared else { return }
         eventHandler?(.transport(currentIdentity, isPlaying: true))
     }
 
     func pause() {
         commands.append(.pause)
+        pendingPlay = false
         guard let currentIdentity else { return }
         eventHandler?(.transport(currentIdentity, isPlaying: false))
     }
@@ -122,6 +131,9 @@ final class ManualPlaybackEngine: PlaybackEngine {
     func emitPrepared(duration: TimeInterval? = nil, identity: PlaybackIdentity? = nil) {
         guard let identity = identity ?? currentIdentity else { return }
         eventHandler?(.prepared(identity, duration: duration))
+        guard playsOnlyWhenPrepared, identity == currentIdentity, !isPrepared else { return }
+        isPrepared = true
+        eventHandler?(.transport(identity, isPlaying: pendingPlay))
     }
 
     func emitTransport(isPlaying: Bool, identity: PlaybackIdentity? = nil) {

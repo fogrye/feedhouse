@@ -776,6 +776,32 @@ final class PlaybackControllerTests: XCTestCase {
         XCTAssertFalse(fixture.store.session.didReachEnd)
     }
 
+    /// Paused while a replay waits for its new pass: resuming loads the deferred item instead of showing Play until
+    /// audio starts by itself. The deferred replacement used to leave the previous item's ready flag set.
+    @MainActor
+    func testResumeAfterPausingPendingReplayShowsLoadingUntilPrepared() async throws {
+        let fixture = try await makeFixture()
+        try await fixture.store.setPlayed(fixture.firstEpisode, isPlayed: true)
+        let engine = ManualPlaybackEngine(automaticallyPrepare: false, playsOnlyWhenPrepared: true)
+        let controller = PlaybackController(library: fixture.store, engine: engine)
+        controller.playEpisode(fixture.secondEpisode)
+        engine.emitPrepared(duration: 100)
+        XCTAssertEqual(controller.projection.playback.state, .playing)
+
+        controller.playEpisode(fixture.firstEpisode)
+        controller.pausePlayback()
+        XCTAssertEqual(controller.projection.playback.state, .paused)
+        try await controller.flushPersistence()
+        XCTAssertEqual(engine.commands.last, .replace(
+            try XCTUnwrap(controller.projection.playback.identity), position: 0, rate: 1, shouldPlay: false
+        ))
+
+        controller.resumePlayback()
+        XCTAssertEqual(controller.projection.playback.state, .loading)
+        engine.emitPrepared(duration: 100)
+        XCTAssertEqual(controller.projection.playback.state, .playing)
+    }
+
     @MainActor
     func testFailedReplayNeverStartsOldPass() async throws {
         let saves = SaveFailureSwitch()

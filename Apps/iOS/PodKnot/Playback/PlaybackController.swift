@@ -1069,6 +1069,7 @@ final class PlaybackController {
                     if result.didReachEnd { self.didReachEnd = true }
                     if let deferredReplaySource, let identity = self.identity {
                         self.pendingReplayGeneration = nil
+                        self.isEngineReady = false
                         self.engine.replaceCurrentItem(
                             with: PlaybackEngineItem(
                                 episodeID: deferredReplaySource.episodeID,
