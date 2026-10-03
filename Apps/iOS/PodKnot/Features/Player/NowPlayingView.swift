@@ -34,6 +34,7 @@ struct NowPlayingView: View {
     @State private var notes: (episodeID: EpisodeID, text: String)?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     static let grabberHeight: CGFloat = 26
+    private static let sleepMoonSide: CGFloat = 44
     private nonisolated static let contentSpace = "nowPlaying.content"
     var body: some View {
         GeometryReader { viewport in
@@ -524,14 +525,29 @@ private extension NowPlayingView {
                     }
                 }
                 .foregroundStyle(.primary)
-                .frame(width: 44, height: 44)
+                .frame(width: Self.sleepMoonSide, height: Self.sleepMoonSide)
             }
             .modifier(SleepMoonMotion(open: sleepMenuOpen, reduceMotion: reduceMotion))
             // Stays tappable while faded, so the menu can be reopened as it closes.
             .contentShape(Rectangle())
         }
-        // Like a system menu, it opens on touch-down; the action covers VoiceOver and keyboards.
-        .buttonStyle(PressActionButtonStyle(onPress: openSleepMenu))
+        .buttonStyle(.plain)
+        // Like a system menu, it opens on touch-down, and the same touch can slide onto an option
+        // and lift to pick it. The action covers VoiceOver and keyboards.
+        .highPriorityGesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { gesture in
+                    openSleepMenu()
+                    highlightedSleepOption = sleepMenuOption(fromMoon: gesture.location) ?? selectedSleepOption
+                }
+                .onEnded { gesture in
+                    if let option = sleepMenuOption(fromMoon: gesture.location) {
+                        selectSleepMenuOption(option)
+                    } else {
+                        highlightedSleepOption = selectedSleepOption
+                    }
+                }
+        )
         .accessibilityIdentifier("player.sleepTimer")
         .accessibilityLabel(sleepLabel)
         .anchorPreference(key: SleepMenuAnchorKey.self, value: .bounds) { $0 }
@@ -803,6 +819,19 @@ private extension NowPlayingView {
         sleepMenuFrames.first { $0.value.contains(point) }?.key
     }
 
+    /// The option under a touch that began on the moon, once it has left the moon: lifting on
+    /// the moon itself leaves the menu open. The menu's bottom-trailing corner sits on the
+    /// moon's, which maps the point across.
+    /// ponytail: maps onto the formed menu, so a slide in the first ~0.25 s, while it still
+    /// grows, hits where the cells are headed.
+    private func sleepMenuOption(fromMoon location: CGPoint) -> SleepMenuOption? {
+        let side = Self.sleepMoonSide
+        guard !CGRect(x: 0, y: 0, width: side, height: side).contains(location) else { return nil }
+        let menu = sleepMenuFrames.values.reduce(CGRect.null) { $0.union($1) }
+        guard !menu.isNull else { return nil }
+        return sleepMenuOption(at: CGPoint(x: location.x - side + menu.maxX, y: location.y - side + menu.maxY))
+    }
+
     private func selectSleepMenuOption(_ option: SleepMenuOption) {
         switch option {
         case let .minutes(minutes): player.setSleepDuration(TimeInterval(minutes * 60))
@@ -917,18 +946,6 @@ private struct SleepMenuAnchorKey: PreferenceKey {
 
     static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
         value = nextValue() ?? value
-    }
-}
-
-/// Runs `onPress` when a touch lands, without the plain style's pressed dimming.
-private struct PressActionButtonStyle: ButtonStyle {
-    let onPress: () -> Void
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .onChange(of: configuration.isPressed) { _, pressed in
-                if pressed { onPress() }
-            }
     }
 }
 

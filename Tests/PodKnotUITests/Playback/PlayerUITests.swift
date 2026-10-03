@@ -289,6 +289,35 @@ final class PlayerUITests: PodKnotUITestCase, @unchecked Sendable {
         let timer = app.buttons["player.sleepTimer"]
         reveal(timer, in: player)
 
+        // Like a system menu, a press on the moon slides onto an option and lifts to pick it;
+        // lifting on the moon itself only opens the menu.
+        let moon = timer.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let screen = app.coordinate(withNormalizedOffset: .zero)
+        let outside = app.buttons["player.queue"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let chapter = app.buttons["player.sleep.chapter"]
+        timer.tap()
+        XCTAssertTrue(chapter.waitForExistence(timeout: 5))
+        XCTAssertFalse(chapter.waitForNonExistence(timeout: 0.5))
+        let chapterCenter = screen.withOffset(CGVector(dx: chapter.frame.midX, dy: chapter.frame.midY))
+        outside.tap()
+        XCTAssertTrue(chapter.waitForNonExistence(timeout: 2))
+        XCTAssertEqual(timer.label, "Sleep timer")
+        moon.press(forDuration: 0.3, thenDragTo: chapterCenter)
+        XCTAssertEqual(timer.label, "Sleep at end of chapter")
+        XCTAssertTrue(chapter.waitForNonExistence(timeout: 2))
+
+        // An active timer adds Cancel at the bottom, which moves the minute row up.
+        let fifteen = app.buttons["player.sleep.15"]
+        timer.tap()
+        XCTAssertTrue(fifteen.waitForExistence(timeout: 5))
+        XCTAssertFalse(fifteen.waitForNonExistence(timeout: 0.5))
+        let fifteenCenter = screen.withOffset(CGVector(dx: fifteen.frame.midX, dy: fifteen.frame.midY))
+        outside.tap()
+        XCTAssertTrue(fifteen.waitForNonExistence(timeout: 2))
+        moon.press(forDuration: 0.3, thenDragTo: fifteenCenter)
+        XCTAssertEqual(timer.label, "Sleep timer active")
+        XCTAssertTrue(fifteen.waitForNonExistence(timeout: 2))
+
         timer.tap()
         let thirty = app.buttons["player.sleep.30"]
         XCTAssertTrue(thirty.waitForExistence(timeout: 5))
@@ -296,7 +325,6 @@ final class PlayerUITests: PodKnotUITestCase, @unchecked Sendable {
         XCTAssertEqual(timer.label, "Sleep timer active")
 
         timer.tap()
-        let fifteen = app.buttons["player.sleep.15"]
         let episode = app.buttons["player.sleep.episode"]
         XCTAssertTrue(episode.waitForExistence(timeout: 5))
         let start = fifteen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
@@ -308,8 +336,7 @@ final class PlayerUITests: PodKnotUITestCase, @unchecked Sendable {
         XCTAssertTrue(episode.waitForExistence(timeout: 5))
         attachScreenshot(named: "Selected episode cell and equal chapter boundaries")
 
-        app.buttons["player.sleep.chapter"]
-            .coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5)).tap()
+        chapter.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5)).tap()
         XCTAssertEqual(timer.label, "Sleep at end of chapter")
         timer.tap()
         attachScreenshot(named: "Selected chapter cell within equal bounds")
