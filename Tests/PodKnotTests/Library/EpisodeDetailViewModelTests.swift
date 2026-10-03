@@ -36,4 +36,27 @@ final class EpisodeDetailViewModelTests: XCTestCase {
         XCTAssertEqual(card.primaryTime(for: try episode(episodes.a), player: player), "33 min")
         try await controller.flushPersistence()
     }
+
+    /// While a started episode loads, the mini player already offers Pause; the card does too, and tapping it
+    /// pauses rather than starting the load again.
+    @MainActor
+    func testCardOffersPauseWhileItsEpisodeLoads() async throws {
+        let store = try await LibraryStore.open(inMemory: true)
+        let episodes = try await store.followTestPodcast(firstDuration: 1_979)
+        let engine = ManualPlaybackEngine(automaticallyPrepare: false)
+        let controller = PlaybackController(library: store, engine: engine)
+        let player = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
+        let card = EpisodeDetailViewModel()
+        let episode = try XCTUnwrap(store.episode(id: episodes.a))
+
+        player.playEpisode(episodes.a)
+        XCTAssertEqual(player.playback.state, .loading)
+        XCTAssertEqual(card.primaryLabel(for: episode, player: player), "Pause Episode")
+
+        card.primaryAction(for: episode, player: player)
+        XCTAssertEqual(player.playback.state, .paused)
+        XCTAssertEqual(engine.commands.last, .pause)
+        XCTAssertEqual(engine.commands.filter { if case .replace = $0 { true } else { false } }.count, 1)
+        try await controller.flushPersistence()
+    }
 }

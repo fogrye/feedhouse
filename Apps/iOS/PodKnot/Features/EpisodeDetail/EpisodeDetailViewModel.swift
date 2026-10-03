@@ -14,8 +14,9 @@ final class EpisodeDetailViewModel {
     func isCurrent(_ episode: StoredEpisode, player: PlayerProxy) -> Bool {
         player.playback.identity?.episodeID == episode.id
     }
+    /// Loading counts as playing, as in the mini player: the listener asked for it to play, so the card offers Pause.
     func isPlaying(_ episode: StoredEpisode, player: PlayerProxy) -> Bool {
-        isCurrent(episode, player: player) && (player.playback.state == .playing || player.playback.state == .buffering)
+        isCurrent(episode, player: player) && [.loading, .playing, .buffering].contains(player.playback.state)
     }
     func hasProgress(_ episode: StoredEpisode, player: PlayerProxy) -> Bool {
         episode.progress > 0 || (isCurrent(episode, player: player) && player.clock.identity?.episodeID == episode.id
