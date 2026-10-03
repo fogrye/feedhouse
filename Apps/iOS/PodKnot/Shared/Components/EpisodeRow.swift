@@ -54,7 +54,8 @@ struct EpisodeRowPresentation {
     ) -> Resolution {
         let duration = Self.duration(episode.duration)
         let isCurrent = player.playback.identity?.episodeID == episode.id
-        if isCurrent, case .playing = player.playback.state {
+        // Loading counts as playing, as in the mini player: the listener asked for it to play.
+        if isCurrent, [.loading, .playing, .buffering].contains(player.playback.state) {
             return currentResolution(episode: episode, player: player, duration: duration)
         }
         if let item = downloads.items[episode.id], case .downloading = item.state,
@@ -99,7 +100,7 @@ struct EpisodeRowPresentation {
         let position = player.clock.identity?.episodeID == episode.id ? player.clock.position : episode.progress
         let fraction = fraction(position, duration: duration)
         switch player.playback.state {
-        case .playing:
+        case .loading, .playing, .buffering:
             return (.playing(progress: fraction), dateAndRemaining(episode, duration, position))
         case .failed:
             return (.failed, statusAndDate("Playback failed", episode, duration))

@@ -341,11 +341,13 @@ private struct HistoryRowStateReader<Content: View>: View {
             : episode.progress
         let duration = episode.duration.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
         let fraction = EpisodeRowPresentation.rowFraction(duration.map { min(max(position / $0, 0), 1) } ?? 0)
-        let state: EpisodeRowState = if episode.isPlayed
+        // Loading counts as playing, as in the mini player, and comes first as in the other rows: a finished
+        // episode replaying offers Pause.
+        let state: EpisodeRowState = if isCurrent, [.loading, .playing, .buffering].contains(player.playback.state) {
+            .playing(progress: fraction)
+        } else if episode.isPlayed
             || (isCurrent && ProgressRules.isComplete(position: position, duration: episode.duration)) {
             .played
-        } else if isCurrent, player.playback.state == .playing {
-            .playing(progress: fraction)
         } else {
             .inProgress(progress: fraction)
         }

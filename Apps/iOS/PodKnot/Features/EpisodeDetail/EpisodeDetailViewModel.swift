@@ -45,13 +45,7 @@ final class EpisodeDetailViewModel {
         return "Play Episode"
     }
     func primaryAction(for episode: StoredEpisode, player: PlayerProxy) {
-        if isPlaying(episode, player: player) {
-            player.togglePlayPause()
-        } else if episode.isPlayed {
-            player.playEpisode(episode.id)
-        } else {
-            player.playOrToggle(episode.id)
-        }
+        player.playOrToggle(episode.id, isPlayed: episode.isPlayed)
     }
     func setPlayed(_ episodeID: EpisodeID, isPlayed: Bool, actions: EpisodeActions) {
         actions.setPlayed(episodeID, isPlayed: isPlayed) { self.markingPlayedFailed = true }

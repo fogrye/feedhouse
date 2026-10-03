@@ -42,6 +42,36 @@ final class EpisodeRowUITests: PodKnotUITestCase, @unchecked Sendable {
         )
     }
 
+    /// The fixture engine never finishes loading a newly started episode, so each row started here stays loading.
+    /// Like the mini player, the row offers Pause, and tapping it pauses instead of starting the load again. Home
+    /// isn't driven: Continue Listening leaves the current episode out, and its rows share the podcast rows' state.
+    @MainActor
+    func testRowsOfferPauseWhileTheirEpisodeLoads() {
+        app.launchArguments += ["--podknot-many-episodes", "--podknot-home-recent-listening"]
+        launch(scenario: "populated")
+        let miniPlayPause = app.buttons["player.mini.playPause"]
+
+        func playThenPause(_ title: String, idleAction: String) {
+            let play = app.buttons["\(idleAction) \(title)"].firstMatch
+            XCTAssertTrue(play.waitForExistence(timeout: 5), "No \(idleAction) for \(title)")
+            play.tap()
+            XCTAssertTrue(miniPlayPause.wait(for: \.label, toEqual: "Pause", timeout: 5))
+            let pause = app.buttons["Pause \(title)"].firstMatch
+            XCTAssertTrue(pause.waitForExistence(timeout: 5), "\(title)'s row doesn't offer Pause while it loads")
+            pause.tap()
+            XCTAssertTrue(miniPlayPause.wait(for: \.label, toEqual: "Play", timeout: 5), "\(title) loaded again")
+            XCTAssertTrue(app.buttons["\(idleAction) \(title)"].firstMatch.waitForExistence(timeout: 5))
+        }
+
+        tab("Library").tap()
+        app.buttons["library.history"].tap()
+        playThenPause("Second Bearings", idleAction: "Play")
+        attachScreenshot(named: "History row paused during a load")
+
+        openLibraryPodcast()
+        playThenPause("First Coordinates", idleAction: "Resume")
+    }
+
     @MainActor
     func testNinetyFivePercentCurrentEpisodeUsesReplayAction() {
         launch(scenario: "playerPaused")

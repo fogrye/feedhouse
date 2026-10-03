@@ -95,6 +95,60 @@ final class PlayerProxyTests: XCTestCase {
         XCTAssertEqual(fixture.store.session.queue, [fixture.c, fixture.b])
     }
 
+    /// While a started episode loads, the mini player already offers Pause; its row does too, and tapping the row
+    /// pauses rather than starting the load again, then resumes without a second load.
+    @MainActor
+    func testRowOffersPauseWhileItsEpisodeLoadsAndPausesWithoutReloading() async throws {
+        let fixture = try await makeFixture()
+        let engine = ManualPlaybackEngine(automaticallyPrepare: false)
+        let controller = PlaybackController(library: fixture.store, engine: engine)
+        let player = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
+        let downloads = try makeDownloadService(library: fixture.store, directory: try makeTemporaryDirectory())
+        let rows = PodcastEpisodeRowsViewModel()
+        let episode = try XCTUnwrap(fixture.store.episode(id: fixture.a))
+
+        player.playEpisode(fixture.a)
+        XCTAssertEqual(player.playback.state, .loading)
+        let state = EpisodeRowPresentation(episode: episode, player: player, downloads: downloads, isQueued: false).state
+        XCTAssertTrue(state.isPlaying)
+        XCTAssertEqual(rows.primaryLabel(for: episode, state: state, player: player), "Pause")
+        XCTAssertEqual(rows.playLabel(for: episode, player: player), "Pause")
+
+        rows.primaryAction(for: episode, player: player)
+        XCTAssertEqual(player.playback.state, .paused)
+        XCTAssertEqual(engine.commands.last, .pause)
+
+        rows.primaryAction(for: episode, player: player)
+        XCTAssertEqual(engine.commands.last, .play(player.playback.rate))
+        XCTAssertEqual(engine.commands.filter { if case .replace = $0 { true } else { false } }.count, 1)
+        try await controller.flushPersistence()
+    }
+
+    /// A played episode stays played until its replay's listening pass is written; a tap in that window pauses the
+    /// replay, as its row's Pause says, instead of starting it over.
+    @MainActor
+    func testReplayingPlayedEpisodePausesFromItsRow() async throws {
+        let fixture = try await makeFixture()
+        let engine = ManualPlaybackEngine(automaticallyPrepare: false)
+        let controller = PlaybackController(library: fixture.store, engine: engine)
+        let player = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
+        let rows = PodcastEpisodeRowsViewModel()
+        try await EpisodeActions(library: fixture.store, player: player).setPlayed(fixture.a, isPlayed: true)
+
+        player.playEpisode(fixture.a)
+        let episode = try XCTUnwrap(fixture.store.episode(id: fixture.a))
+        XCTAssertTrue(episode.isPlayed)
+        XCTAssertEqual(player.playback.state, .loading)
+        XCTAssertEqual(rows.playLabel(for: episode, player: player), "Pause")
+
+        HistoryViewModel().play(episode, player: player)
+        XCTAssertEqual(player.playback.state, .paused)
+        try await controller.flushPersistence()
+        XCTAssertEqual(player.playback.state, .paused)
+        let replaces = engine.commands.compactMap { if case let .replace(_, _, _, shouldPlay) = $0 { shouldPlay } else { nil } }
+        XCTAssertEqual(replaces, [false])
+    }
+
     @MainActor
     private func makeFixture() async throws -> (store: LibraryStore, a: EpisodeID, b: EpisodeID, c: EpisodeID) {
         let store = try await LibraryStore.open(inMemory: true)

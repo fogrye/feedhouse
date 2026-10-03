@@ -68,11 +68,7 @@ final class PodcastEpisodeRowsViewModel {
     }
 
     func primaryAction(for episode: StoredEpisode, player: PlayerProxy) {
-        if episode.isPlayed {
-            player.playEpisode(episode.id)
-        } else {
-            player.playOrToggle(episode.id)
-        }
+        player.playOrToggle(episode.id, isPlayed: episode.isPlayed)
     }
 
     func primaryLabel(for episode: StoredEpisode, state: EpisodeRowState, player: PlayerProxy) -> String {
@@ -85,13 +81,13 @@ final class PodcastEpisodeRowsViewModel {
     }
 
     func playLabel(for episode: StoredEpisode, player: PlayerProxy) -> String {
-        if episode.isPlayed { return "Play Again" }
         // Never read the ticking clock here: the context menu tracks this read, and rebuilding an open
         // menu every tick drops the item under the finger (no highlight, missed slide-to-select).
-        if isCurrent(episode, player: player),
-           player.playback.state == .playing || player.playback.state == .buffering {
+        // Loading counts as playing, as in the mini player, and comes first: a played episode replaying pauses.
+        if isCurrent(episode, player: player), [.loading, .playing, .buffering].contains(player.playback.state) {
             return "Pause"
         }
+        if episode.isPlayed { return "Play Again" }
         // Pausing persists the position, so saved progress covers the current episode too.
         return episode.progress > 0 ? "Resume" : "Play"
     }

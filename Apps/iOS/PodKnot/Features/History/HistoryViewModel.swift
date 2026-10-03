@@ -78,11 +78,7 @@ final class HistoryViewModel {
     }
 
     func play(_ episode: StoredEpisode, player: PlayerProxy) {
-        if episode.isPlayed {
-            player.playEpisode(episode.id)
-        } else {
-            player.playOrToggle(episode.id)
-        }
+        player.playOrToggle(episode.id, isPlayed: episode.isPlayed)
     }
 
     /// Episodes the listener actually played, newest first. Marking an episode played without listening
