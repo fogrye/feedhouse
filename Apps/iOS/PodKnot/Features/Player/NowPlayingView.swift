@@ -21,7 +21,12 @@ struct NowPlayingView: View {
     @State private var menuOpen = false
     @State private var speedControlHidden = false
     @State private var sleepMenuOpen = false
+    /// Stays true while the closed menu animates away.
+    @State private var sleepMenuShown = false
     @State private var sleepMenuFormed = false
+    @State private var sleepMenuUnmount: Task<Void, Never>?
+    /// Whether the menu offers Cancel, held while it closes so a new timer doesn't reshape it.
+    @State private var sleepMenuShowsCancel = false
     @State private var highlightedSleepOption: SleepMenuOption?
     @State private var sleepMenuFrames: [SleepMenuOption: CGRect] = [:]
     @State private var normalArtworkFrame: CGRect = .zero
@@ -140,16 +145,21 @@ private extension NowPlayingView {
         }
         .overlayPreferenceValue(SleepMenuAnchorKey.self) { anchor in
             GeometryReader { geometry in
-                if sleepMenuOpen, let anchor {
+                if sleepMenuShown, let anchor {
                     let icon = geometry[anchor]
                     ZStack(alignment: .bottomTrailing) {
-                        Color.clear
-                            .contentShape(Rectangle())
-                            .onTapGesture { sleepMenuOpen = false }
+                        if sleepMenuOpen {
+                            Color.clear
+                                .contentShape(Rectangle())
+                                .onTapGesture(perform: closeSleepMenu)
+                        }
                         sleepMenuContents(prepared)
                             .offset(x: icon.maxX - viewport.width, y: icon.maxY - viewport.height)
+                            // Closing, it's only an animation: touches pass through to the controls.
+                            .allowsHitTesting(sleepMenuOpen)
                     }
-                    .frame(width: viewport.width, height: viewport.height)
+                    // Without the tap-catcher the stack shrinks to the menu; keep it pinned.
+                    .frame(width: viewport.width, height: viewport.height, alignment: .bottomTrailing)
                 }
             }
         }
@@ -497,12 +507,7 @@ private extension NowPlayingView {
         player.setRate(rate)
     }
     private func sleepMenu(_ prepared: PreparedSnapshot) -> some View {
-        Button {
-            highlightedSleepOption = selectedSleepOption
-            sleepMenuFrames = [:]
-            sleepMenuFormed = false
-            sleepMenuOpen = true
-        } label: {
+        Button(action: openSleepMenu) {
             TimelineView(.periodic(from: .now, by: 15)) { timeline in
                 Group {
                     if sleepIsActive {
@@ -521,16 +526,47 @@ private extension NowPlayingView {
                 .foregroundStyle(.primary)
                 .frame(width: 44, height: 44)
             }
+            .modifier(SleepMoonMotion(open: sleepMenuOpen, reduceMotion: reduceMotion))
+            // Stays tappable while faded, so the menu can be reopened as it closes.
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        // Like a system menu, it opens on touch-down; the action covers VoiceOver and keyboards.
+        .buttonStyle(PressActionButtonStyle(onPress: openSleepMenu))
         .accessibilityIdentifier("player.sleepTimer")
         .accessibilityLabel(sleepLabel)
         .anchorPreference(key: SleepMenuAnchorKey.self, value: .bounds) { $0 }
     }
 
+    private func openSleepMenu() {
+        guard !sleepMenuOpen else { return }
+        sleepMenuUnmount?.cancel()
+        highlightedSleepOption = selectedSleepOption
+        sleepMenuShowsCancel = sleepIsActive
+        // Reopened while still closing, it turns around; otherwise `onAppear` starts it.
+        if sleepMenuShown { sleepMenuFormed = true }
+        sleepMenuShown = true
+        sleepMenuOpen = true
+    }
+
+    private func closeSleepMenu() {
+        sleepMenuOpen = false
+        sleepMenuFormed = false
+        sleepMenuUnmount?.cancel()
+        sleepMenuUnmount = Task {
+            // The close keyframes run 0.2 s.
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            sleepMenuShown = false
+            sleepMenuFrames = [:]
+        }
+    }
+
     private func sleepMenuContents(_ prepared: PreparedSnapshot) -> some View {
         let chapterEnd = chapterEnd(for: prepared)
-        let shell = LiquidSpeedDialShape(progress: sleepMenuFormed ? 1 : 0)
+        let reduceTransparency = reduceTransparency
+        let reduceMotion = reduceMotion
+        let opening = sleepMenuFormed
+        let opaqueFill = Color(uiColor: .systemBackground)
         return VStack(spacing: 0) {
             HStack(spacing: 0) {
                 ForEach([15, 30, 45, 60], id: \.self) { minutes in
@@ -569,7 +605,7 @@ private extension NowPlayingView {
                 .accessibilityIdentifier("player.sleep.episode")
             }
             .frame(width: 310)
-            if sleepIsActive {
+            if sleepMenuShowsCancel {
                 Divider().padding(.horizontal, 12)
                 sleepMenuCell(.cancel, height: 44) {
                     Text("Cancel timer")
@@ -581,24 +617,8 @@ private extension NowPlayingView {
         .buttonStyle(.plain)
         .foregroundStyle(.primary)
         .frame(width: 310)
-        .opacity(sleepMenuFormed ? 1 : 0)
-        .animation(.easeOut(duration: 0.14).delay(0.16), value: sleepMenuFormed)
-        .background {
-            if reduceTransparency {
-                shell.fill(Color(uiColor: .systemBackground))
-                    .scaleEffect(x: -1)
-            } else {
-                Color.clear
-                    .glassEffect(.regular, in: shell)
-                    .scaleEffect(x: -1)
-            }
-        }
-        .mask { shell.scaleEffect(x: -1) }
-        .onAppear {
-            withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) {
-                sleepMenuFormed = true
-            }
-        }
+        // Cell frames and drag locations share this space inside the growth
+        // transform, so a drag that starts while the menu grows hits the right cell.
         .coordinateSpace(name: "sleepMenu")
         .onPreferenceChange(SleepMenuItemFramesKey.self) { sleepMenuFrames = $0 }
         // Drag hit testing uses full button bounds, including space around the labels.
@@ -613,6 +633,123 @@ private extension NowPlayingView {
                     if let option { selectSleepMenuOption(option) }
                 }
         )
+        .keyframeAnimator(initialValue: SleepMenuMorph(formed: reduceMotion), trigger: sleepMenuFormed) { menu, morph in
+            let shell = SleepMenuShape(width: morph.width, height: morph.height, corners: morph.corners)
+            menu
+                .modifier(SleepMenuContentFit(width: morph.width, height: morph.height, corners: morph.corners))
+                .blur(radius: morph.blur)
+                .opacity(morph.contentOpacity)
+                .background {
+                    if reduceTransparency {
+                        shell.fill(opaqueFill)
+                    } else {
+                        // Frosted glass that clears into a lens as it collapses.
+                        ZStack {
+                            Color.clear.glassEffect(.clear, in: shell)
+                                .opacity(1 - morph.frost)
+                            Color.clear.glassEffect(.regular, in: shell)
+                                .opacity(morph.frost)
+                        }
+                    }
+                }
+                .mask { shell }
+                .shadow(color: .black.opacity(0.1), radius: 18, y: 10)
+                .opacity(morph.opacity)
+                .offset(y: morph.lift)
+        } keyframes: { start in
+            // Fitted to the iOS 27 system menu, recorded frame by frame.
+            // Opening: height leads, width follows with a small overshoot, the platter grows as a
+            // near-ellipse whose corners tighten once it's nearly full size, it rides up past its
+            // place and settles, and the content comes into focus.
+            // Closing: the platter lifts 10 pt and bulges, sheds its frost, and collapses into a
+            // clear blob over the moon that fades by 200 ms; the content holds for 40 ms, then
+            // blurs away by 120 ms.
+            // With Reduce Motion it only fades. Every track has both directions, so a reversal
+            // mid-way picks up from wherever the other left off.
+            KeyframeTrack(\.width) {
+                if opening {
+                    SpringKeyframe(1, spring: Spring(response: 0.28, dampingRatio: 0.75))
+                } else if reduceMotion {
+                    LinearKeyframe(start.width, duration: 0.2)
+                } else {
+                    LinearKeyframe(0.92, duration: 0.05, timingCurve: .easeIn)
+                    LinearKeyframe(0.65, duration: 0.033)
+                    LinearKeyframe(0.39, duration: 0.05, timingCurve: .easeOut)
+                }
+            }
+            KeyframeTrack(\.height) {
+                if opening {
+                    SpringKeyframe(1, spring: Spring(response: 0.2, dampingRatio: 0.85))
+                } else if reduceMotion {
+                    LinearKeyframe(start.height, duration: 0.2)
+                } else {
+                    LinearKeyframe(1.08, duration: 0.067, timingCurve: .easeOut)
+                    LinearKeyframe(0.55, duration: 0.033)
+                    LinearKeyframe(0.49, duration: 0.033)
+                }
+            }
+            KeyframeTrack(\.corners) {
+                if opening {
+                    LinearKeyframe(start.corners, duration: 0.1)
+                    SpringKeyframe(1, spring: Spring(response: 0.18, dampingRatio: 1))
+                } else if reduceMotion {
+                    LinearKeyframe(start.corners, duration: 0.2)
+                } else {
+                    // Held until the content is gone, so no highlight is clipped.
+                    LinearKeyframe(start.corners, duration: 0.12)
+                    LinearKeyframe(0, duration: 0.04)
+                }
+            }
+            KeyframeTrack(\.lift) {
+                if opening {
+                    SpringKeyframe(reduceMotion ? 0 : -22, duration: 0.1, spring: Spring(response: 0.15, dampingRatio: 1))
+                    SpringKeyframe(0, spring: Spring(response: 0.27, dampingRatio: 0.8))
+                } else {
+                    LinearKeyframe(reduceMotion ? 0 : -10, duration: 0.03, timingCurve: .easeOut)
+                }
+            }
+            KeyframeTrack(\.blur) {
+                if opening {
+                    LinearKeyframe(0, duration: 0.14, timingCurve: .easeIn)
+                } else {
+                    LinearKeyframe(reduceMotion ? 0 : 8, duration: 0.1, timingCurve: .easeIn)
+                }
+            }
+            KeyframeTrack(\.frost) {
+                if opening {
+                    LinearKeyframe(1, duration: 0.05)
+                } else if reduceMotion {
+                    LinearKeyframe(start.frost, duration: 0.2)
+                } else {
+                    LinearKeyframe(start.frost, duration: 0.05)
+                    LinearKeyframe(0, duration: 0.05, timingCurve: .easeIn)
+                }
+            }
+            KeyframeTrack(\.contentOpacity) {
+                if opening || reduceMotion {
+                    LinearKeyframe(1, duration: 0.1, timingCurve: .easeOut)
+                } else {
+                    LinearKeyframe(start.contentOpacity, duration: 0.04)
+                    LinearKeyframe(0, duration: 0.08, timingCurve: .easeIn)
+                }
+            }
+            KeyframeTrack(\.opacity) {
+                if opening {
+                    LinearKeyframe(1, duration: reduceMotion ? 0.2 : 0.1, timingCurve: .easeOut)
+                } else if reduceMotion {
+                    LinearKeyframe(0, duration: 0.2, timingCurve: .easeOut)
+                } else {
+                    LinearKeyframe(start.opacity, duration: 0.067)
+                    LinearKeyframe(0, duration: 0.133, timingCurve: .easeOut)
+                }
+            }
+        }
+        .onAppear { sleepMenuFormed = sleepMenuOpen }
+        // Every insertion plays, including one where the player rebuilds while the menu stays open.
+        .onDisappear { sleepMenuFormed = false }
+        .onChange(of: sleepIsActive) { _, active in
+            if sleepMenuOpen { sleepMenuShowsCancel = active }
+        }
     }
 
     private func sleepMenuCell<Content: View>(
@@ -631,7 +768,9 @@ private extension NowPlayingView {
                 .contentShape(Rectangle())
                 .background {
                     if highlightedSleepOption == option {
-                        Capsule(style: .continuous)
+                        // Concentric with the menu's 26 pt corners from the 3 pt inset, so tall
+                        // cells aren't rounder than the menu; short ones cap at a capsule.
+                        RoundedRectangle(cornerRadius: 23, style: .continuous)
                             .fill(AppTheme.softFill)
                             .padding(3)
                     }
@@ -671,7 +810,7 @@ private extension NowPlayingView {
         case .episode: player.setSleepEndOfEpisode()
         case .cancel: player.cancelSleepTimer()
         }
-        sleepMenuOpen = false
+        closeSleepMenu()
     }
 
     private func chapterEnd(for prepared: PreparedSnapshot) -> TimeInterval? {
@@ -778,6 +917,145 @@ private struct SleepMenuAnchorKey: PreferenceKey {
 
     static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
         value = nextValue() ?? value
+    }
+}
+
+/// Runs `onPress` when a touch lands, without the plain style's pressed dimming.
+private struct PressActionButtonStyle: ButtonStyle {
+    let onPress: () -> Void
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .onChange(of: configuration.isPressed) { _, pressed in
+                if pressed { onPress() }
+            }
+    }
+}
+
+/// The moon as a system menu's source: it rises into the opening glass and fades, and once
+/// the glass has collapsed it fades back in, growing from 77% while it settles up into place.
+/// With Reduce Motion it only fades.
+private struct SleepMoonMotion: ViewModifier {
+    let open: Bool
+    let reduceMotion: Bool
+
+    func body(content: Content) -> some View {
+        let open = open
+        let reduceMotion = reduceMotion
+        content.keyframeAnimator(initialValue: Pose(), trigger: open) { moon, pose in
+            moon
+                .scaleEffect(pose.scale)
+                .offset(x: pose.x, y: pose.y)
+                .opacity(pose.opacity)
+        } keyframes: { _ in
+            KeyframeTrack(\.x) {
+                if open {
+                    LinearKeyframe(reduceMotion ? 0 : -2.5, duration: 0.05)
+                } else {
+                    MoveKeyframe(0)
+                }
+            }
+            KeyframeTrack(\.y) {
+                if open {
+                    LinearKeyframe(reduceMotion ? 0 : -8, duration: 0.05)
+                } else {
+                    MoveKeyframe(reduceMotion ? 0 : 6)
+                    LinearKeyframe(reduceMotion ? 0 : 6, duration: 0.09)
+                    SpringKeyframe(0, spring: Spring(response: 0.45, dampingRatio: 1))
+                }
+            }
+            KeyframeTrack(\.scale) {
+                if open {
+                    LinearKeyframe(1, duration: 0.05)
+                } else {
+                    MoveKeyframe(reduceMotion ? 1 : 0.77)
+                    LinearKeyframe(reduceMotion ? 1 : 0.77, duration: 0.09)
+                    SpringKeyframe(1, spring: Spring(response: 0.15, dampingRatio: 1))
+                }
+            }
+            KeyframeTrack(\.opacity) {
+                if open {
+                    LinearKeyframe(0, duration: 0.05)
+                } else {
+                    MoveKeyframe(0)
+                    LinearKeyframe(0, duration: reduceMotion ? 0.05 : 0.09)
+                    LinearKeyframe(1, duration: 0.17, timingCurve: .easeOut)
+                }
+            }
+        }
+    }
+
+    struct Pose {
+        var x = 0.0
+        var y = 0.0
+        var scale = 1.0
+        var opacity = 1.0
+    }
+}
+
+/// The sleep menu's opening, from the 44 pt moon button (0) to the full menu (1).
+private struct SleepMenuMorph {
+    var width: Double
+    var height: Double
+    /// 0 grows as a near-ellipse, 1 is the resting corners.
+    var corners: Double
+    var lift = 0.0
+    var blur: Double
+    /// The glass's frosting; it clears into a lens only while closing.
+    var frost = 1.0
+    var contentOpacity = 1.0
+    /// The whole menu: glass, shadow and content.
+    var opacity = 0.0
+
+    /// Reduce Motion starts the platter formed and in focus, so the menu only fades in.
+    init(formed: Bool) {
+        width = formed ? 1 : 0
+        height = formed ? 1 : 0
+        corners = formed ? 1 : 0
+        blur = formed ? 0 : 6
+    }
+}
+
+/// The menu's platter, grown out of the moon button at its bottom-trailing corner.
+private struct SleepMenuShape: Shape {
+    let width: Double
+    let height: Double
+    let corners: Double
+
+    func path(in rect: CGRect) -> Path {
+        let bounds = Self.platter(in: rect.size, width: width, height: height)
+        // Elliptical corners spanning 85% of each half side, as the system menu
+        // measures mid-growth, tightening to the resting 26 pt.
+        let corner = CGSize(
+            width: 26 + (0.85 * bounds.width / 2 - 26) * (1 - corners),
+            height: 26 + (0.85 * bounds.height / 2 - 26) * (1 - corners)
+        )
+        return Path(roundedRect: bounds, cornerSize: corner)
+    }
+
+    static func platter(in size: CGSize, width: Double, height: Double) -> CGRect {
+        let platter = CGSize(width: 44 + (size.width - 44) * width, height: 44 + (size.height - 44) * height)
+        return CGRect(origin: CGPoint(x: size.width - platter.width, y: size.height - platter.height), size: platter)
+    }
+}
+
+/// Keeps the menu's content centered inside the growing platter, inset while its
+/// corners are near-elliptical, so no cell's highlight is ever clipped.
+private struct SleepMenuContentFit: GeometryEffect {
+    let width: Double
+    let height: Double
+    let corners: Double
+
+    func effectValue(size: CGSize) -> ProjectionTransform {
+        let platter = SleepMenuShape.platter(in: size, width: width, height: height)
+        let scale = min(1, platter.width / size.width, platter.height / size.height) * (0.8 + 0.2 * corners)
+        return ProjectionTransform(
+            CGAffineTransform(
+                translationX: platter.midX - scale * size.width / 2,
+                y: platter.midY - scale * size.height / 2
+            )
+            .scaledBy(x: scale, y: scale)
+        )
     }
 }
 
