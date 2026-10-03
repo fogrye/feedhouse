@@ -243,6 +243,46 @@ final class LibraryWorkTests: XCTestCase {
         }
     }
 
+    /// Importing pre-account sync state indexes the episodes once, however many actions it carries.
+    @MainActor
+    func testLegacyImportReadsEachEpisodeOnce() async throws {
+        let (store, feedID) = try await library(episodes: 200)
+        // Every enclosure moves, so an action naming an old one is found through its alias.
+        let moved = podcast("moved", guids: (0..<200).map { "e\($0)" }).episodes
+        _ = try await store.commitFeedRefresh(
+            feedID: feedID,
+            outcome: .modified(Podcast(requestedURL: URL(string: "https://example.com/big.xml")!,
+                                       effectiveURL: URL(string: "https://example.com/big.xml")!,
+                                       title: "big", episodes: moved), FeedResponseMetadata()),
+            at: start, alertsAuthorized: false
+        )
+        await store.resetWork()
+        let suite = makeIsolatedDefaultsSuite()
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.set("https://sync.example.com", forKey: "gpodder.serverURL")
+        defaults.set("user", forKey: "gpodder.username")
+        defaults.set("phone", forKey: "gpodder.deviceID")
+        let directory = try makeTemporaryDirectory()
+        let actions = (0..<4).map { "e\($0)" }.map { guid in
+            GPodderEpisodeAction(podcast: "https://example.com/big.xml", episode: "https://example.com/moved/\(guid).mp3",
+                                 guid: guid, action: "play", timestamp: 10, position: 12, total: 600)
+        } + ["e4", "unknown"].map { name in
+            GPodderEpisodeAction(podcast: "https://example.com/big.xml", episode: "https://example.com/big/\(name).mp3",
+                                 guid: nil, action: "play", timestamp: 10, position: 12, total: 600)
+        }
+        try JSONEncoder().encode(actions.map { ["action": $0] })
+            .write(to: directory.appendingPathComponent("episode-actions.json"))
+
+        try await store.importLegacySyncState(
+            from: GPodderStateStore(defaultsSuiteName: suite, secrets: InMemorySecrets(), directory: directory)
+        )
+        let work = await store.work()
+        // One scan of both feeds, then one row for each of the five matched actions' sync markers.
+        XCTAssertEqual(work.episodeRowsFetched, 400 + 5)
+        // Aliases are read by key, not all loaded for each action the episode index misses.
+        XCTAssertLessThan(work.rowsFetched - work.episodeRowsFetched, 100)
+    }
+
     /// Launch loads each episode once, and an up-to-date store skips the alias backfill.
     @MainActor
     func testOpeningLoadsEachEpisodeOnce() async throws {

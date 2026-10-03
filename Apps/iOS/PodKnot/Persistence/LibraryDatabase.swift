@@ -511,11 +511,9 @@ actor LibraryDatabase {
         }
         // Only listening that existed here before the merge is local work to upload; state the server
         // just supplied must not be echoed back under this device.
-        var listenedDescriptor = FetchDescriptor<StoredEpisodeRecord>(predicate: #Predicate {
+        let locallyListened = try fetch(FetchDescriptor<StoredEpisodeRecord>(predicate: #Predicate {
             $0.furthestProgress > 0 || $0.playedState == true || $0.lastLocalExplicitAt != nil
-        })
-        listenedDescriptor.propertiesToFetch = [\.stableID]
-        let locallyListened = try fetch(listenedDescriptor, in: context).map(\.stableID)
+        }), in: context).map(\.stableID)
         _ = try applyRemoteActions(
             actions.actions, generation: generation, serverTime: actions.responseServerTime,
             activeEpisodeID: activeEpisodeID
@@ -585,11 +583,13 @@ actor LibraryDatabase {
                     advancing: false
                 )
             }
+            // Nothing below inserts or re-keys episodes, so one index serves every action.
+            let lookup = legacy.episodeActions.isEmpty ? nil : try remoteEpisodeActionLookup()
             for action in legacy.episodeActions {
-                guard let podcastURL = FeedURLNormalizer.normalize(action.podcast),
+                guard let lookup,
+                      let podcastURL = FeedURLNormalizer.normalize(action.podcast),
                       let podcast = try podcastRecord(matching: podcastURL)
                 else { continue }
-                let lookup = try remoteEpisodeActionLookup()
                 guard let episode = remoteEpisodeRecord(for: action, podcast: podcast, lookup: lookup) else {
                     continue
                 }
@@ -617,11 +617,8 @@ actor LibraryDatabase {
 
     private func remoteEpisodeActionLookup() throws -> RemoteEpisodeActionLookup {
         let podcasts = try fetch(FetchDescriptor<StoredPodcastRecord>(), in: context)
-        // Only the lookup keys; matched records load the rest when they are read.
         // swiftlint:disable:next episode_table_scan - indexes every episode once per sync pull
-        var descriptor = FetchDescriptor<StoredEpisodeRecord>()
-        descriptor.propertiesToFetch = [\.stableID, \.feedID, \.enclosureURL]
-        let episodes = try fetch(descriptor, in: context)
+        let episodes = try fetch(FetchDescriptor<StoredEpisodeRecord>(), in: context)
         let recordsByID = Dictionary(uniqueKeysWithValues: episodes.map { ($0.stableID, $0) })
         var podcastsByURL: [String: StoredPodcastRecord] = [:]
         var recordsByFeedAndEnclosure: [String: [String: StoredEpisodeRecord]] = [:]
@@ -663,8 +660,9 @@ actor LibraryDatabase {
             return direct
         }
         let identifier = ["episode", podcast.feedID, enclosureURL.absoluteString].joined(separator: "|")
-        let alias = try? fetch(FetchDescriptor<SchemaV6.StoredURLAliasRecord>(), in: context)
-            .first { $0.stableID == identifier }
+        var descriptor = FetchDescriptor<SchemaV6.StoredURLAliasRecord>(predicate: #Predicate { $0.stableID == identifier })
+        descriptor.fetchLimit = 1
+        let alias = try? fetch(descriptor, in: context).first
         return alias.flatMap { lookup.recordsByID[$0.targetID] }
     }
 
@@ -2267,16 +2265,14 @@ actor LibraryDatabase {
         let key = Self.episodeIDString(id)
         var descriptor = FetchDescriptor<StoredEpisodeRecord>(predicate: #Predicate { $0.stableID == key })
         descriptor.fetchLimit = 1
-        descriptor.propertiesToFetch = [\.episodeDescription]
         return try fetch(descriptor, in: context).first?.episodeDescription
     }
 
     func episodeIDs(in feedID: FeedID, notesContaining text: String) throws -> Set<EpisodeID> {
         let key = feedID.rawValue
-        var descriptor = FetchDescriptor<StoredEpisodeRecord>(
+        let descriptor = FetchDescriptor<StoredEpisodeRecord>(
             predicate: #Predicate { $0.feedID == key && $0.episodeDescription != nil }
         )
-        descriptor.propertiesToFetch = [\.guid, \.episodeDescription]
         return Set(try fetch(descriptor, in: context).compactMap { record in
             record.episodeDescription?.localizedCaseInsensitiveContains(text) == true
                 ? EpisodeID(feedID: feedID, guid: record.guid) : nil

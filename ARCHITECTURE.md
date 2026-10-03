@@ -48,7 +48,7 @@ Libraries reach thousands of episodes, and the player ticks twice a second. Thes
 - Assign a record's field only when the value differs (`Self.assign`). SwiftData treats any assignment as a change, and the save writes the row.
 - Writes patch the snapshot from the records the transaction changed (`patchedSnapshot`). Only open builds it from every record.
 - The database publishes only the slices that differ (`LibrarySnapshotChanges`). The store notifies each slice, the recent pool and each episode separately; don't publish a combined value.
-- The snapshot keeps every episode in memory, so it leaves show notes out. Screens read them with `episodeNotes(id:)` and search a feed's with `episodeIDs(in:notesContaining:)`. Sync scans that only need keys set `propertiesToFetch`.
+- The snapshot keeps every episode in memory, so it leaves show notes out. Screens read them with `episodeNotes(id:)` and search a feed's with `episodeIDs(in:notesContaining:)`. Don't set `FetchDescriptor.propertiesToFetch`: iOS 27 ignores it and iOS 26 runs one full-row query per result.
 - `LibraryWorkTests` checks that each everyday write does the same fetches and saves in a small and a large library, with no rebuild. Add a case there for a new write path.
 
 **Screens**
