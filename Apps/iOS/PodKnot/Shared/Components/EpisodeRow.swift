@@ -323,9 +323,10 @@ struct EpisodeRow: View {
     }
 }
 extension EpisodeRowState {
+    /// Listening progress for the row's bar. A download shows its own progress in the action caption instead.
     var progress: Double? {
         switch self {
-        case .inProgress(let progress), .playing(let progress), .downloading(let progress):
+        case .inProgress(let progress), .playing(let progress):
             progress.isFinite ? min(max(progress, 0), 1) : 0
         default:
             nil
