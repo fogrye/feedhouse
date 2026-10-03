@@ -290,6 +290,55 @@ final class PlaybackControllerTests: XCTestCase {
         XCTAssertEqual(reopened.episode(id: fixture.firstEpisode)?.progress, 75)
     }
 
+    /// The restored stream isn't open yet: the long-pause rewind shows loading, so the mini player offers Pause
+    /// instead of Play until audio starts by itself.
+    @MainActor
+    func testLongPauseRewindAfterRelaunchLoadsUntilPrepared() async throws {
+        let (restored, engine, _, _) = try await restoreAfterLongPause()
+        restored.resumePlayback()
+        XCTAssertEqual(restored.projection.playback.state, .loading)
+        guard case let .seek(_, position: 75, seekGeneration: generation) = engine.commands.last else {
+            return XCTFail("Expected the resume rewind")
+        }
+        // AVPlayer lands the held seek right after preparing; this engine reports playing as soon as it's prepared,
+        // so the seek lands first here.
+        engine.emitSeekCompletion(position: 75, seekGeneration: generation)
+        XCTAssertEqual(engine.commands.last, .play(1))
+        XCTAssertEqual(restored.projection.playback.state, .loading)
+        engine.emitPrepared(duration: 100)
+        XCTAssertEqual(restored.projection.playback.state, .playing)
+        XCTAssertEqual(restored.projection.clock.position, 75)
+    }
+
+    /// Pause, offered while the rewind loads, keeps the episode paused and its pause time for the next rewind.
+    @MainActor
+    func testPausingLongPauseRewindWhileLoadingStaysPaused() async throws {
+        let (restored, engine, store, clock) = try await restoreAfterLongPause()
+        restored.resumePlayback()
+        guard case let .seek(_, position: 75, seekGeneration: generation) = engine.commands.last else {
+            return XCTFail("Expected the resume rewind")
+        }
+        restored.pausePlayback()
+        engine.emitSeekCompletion(position: 75, seekGeneration: generation)
+        engine.emitPrepared(duration: 100)
+        XCTAssertEqual(restored.projection.playback.state, .paused)
+        XCTAssertFalse(engine.commands.contains(.play(1)))
+        try await restored.flushPersistence()
+        XCTAssertEqual(store.session.pausedAt, clock.now)
+    }
+
+    @MainActor
+    func testFailedLongPauseRewindWhileLoadingShowsPaused() async throws {
+        let (restored, engine, _, _) = try await restoreAfterLongPause()
+        restored.resumePlayback()
+        guard case let .seek(_, position: 75, seekGeneration: generation) = engine.commands.last else {
+            return XCTFail("Expected the resume rewind")
+        }
+        engine.emitSeekCompletion(position: 75, seekGeneration: generation, succeeded: false)
+        XCTAssertEqual(restored.projection.playback.state, .paused)
+        XCTAssertEqual(restored.projection.actionError, .seekFailed)
+    }
+
     @MainActor
     func testPausedUserSeekSurvivesRemoteProgressOnResume() async throws {
         let fixture = try await makeFixture()
@@ -1200,6 +1249,30 @@ final class PlaybackControllerTests: XCTestCase {
             activeEpisodeID: activeEpisodeID,
             expectedGeneration: generation
         )
+    }
+
+    /// Plays to 90 s, pauses, and relaunches thirty minutes later onto an engine that hasn't opened the stream.
+    @MainActor
+    private func restoreAfterLongPause() async throws
+        -> (PlaybackController, ManualPlaybackEngine, LibraryStore, ManualClock) {
+        let storeURL = try makeTemporaryDirectory().appendingPathComponent("library.store")
+        let fixture = try await makeFixture(storeURL: storeURL)
+        let clock = ManualClock()
+        let engine = ManualPlaybackEngine()
+        let controller = PlaybackController(library: fixture.store, engine: engine, now: { clock.now })
+        controller.playEpisode(fixture.firstEpisode)
+        engine.emitTime(90)
+        controller.pausePlayback()
+        try await controller.flushPersistence()
+
+        clock.now.addTimeInterval(30 * 60)
+        let reopened = try await LibraryStore.open(storeURL: storeURL)
+        let restoredEngine = ManualPlaybackEngine(
+            automaticallyPrepare: false, automaticallyCompleteSeeks: false, playsOnlyWhenPrepared: true
+        )
+        let restored = PlaybackController(library: reopened, engine: restoredEngine, now: { clock.now })
+        XCTAssertEqual(restored.projection.playback.state, .paused)
+        return (restored, restoredEngine, reopened, clock)
     }
 
     @MainActor

@@ -53,8 +53,9 @@ final class PlaybackController {
     private var failure: PlaybackFailure?
     private var clockRevision: UInt64 = 0
     private var shouldAutoplay = false
-    /// The engine can start the current item at once; until then resuming waits on the network.
-    private var isEngineReady = false
+    /// The item the engine can start at once; resuming any other item waits on the network. Keyed by identity so
+    /// every replaced item starts unready.
+    private var preparedIdentity: PlaybackIdentity?
     private var wasPlayingBeforeInterruption = false
     private var sleepDeadline: Date?
     private var sleepEndIdentity: PlaybackIdentity?
@@ -506,7 +507,6 @@ final class PlaybackController {
         publish()
         guard let identity else { return }
         if !replay {
-            isEngineReady = false
             engine.replaceCurrentItem(
                 with: PlaybackEngineItem(episodeID: source.episodeID, mediaURL: source.mediaURL),
                 identity: identity,
@@ -565,6 +565,9 @@ final class PlaybackController {
                 listeningStatistics.suspendForSeek()
                 let generation = seekState.beginResume()
                 shouldAutoplay = true
+                // One rewind per long pause; pausing before the seek lands starts a new one.
+                pausedAt = nil
+                if preparedIdentity != identity { state = .loading }
                 engine.seek(to: target, identity: identity, seekGeneration: generation)
                 publish()
                 return
@@ -580,7 +583,7 @@ final class PlaybackController {
         } else {
             persist()
         }
-        if !isEngineReady, state == .paused {
+        if preparedIdentity != identity, state == .paused {
             state = .loading
             publish()
         }
@@ -674,7 +677,7 @@ final class PlaybackController {
 
     private func handlePrepared(identity eventIdentity: PlaybackIdentity, duration eventDuration: TimeInterval?) {
         guard isCurrent(eventIdentity) else { return }
-        isEngineReady = true
+        preparedIdentity = eventIdentity
         if let actualDuration = Self.validDuration(eventDuration) {
             observedDuration = actualDuration
             duration = actualDuration
@@ -780,6 +783,7 @@ final class PlaybackController {
         case .resume:
             guard succeeded else {
                 shouldAutoplay = false
+                if state == .loading { state = .paused }
                 reject(.seekFailed)
                 return
             }
@@ -788,7 +792,6 @@ final class PlaybackController {
                 expireSleepTimer()
                 return
             }
-            pausedAt = nil
             persistCheckpoint(.seek)
             publish()
             if shouldAutoplay { engine.play(rate: rate) }
@@ -1069,7 +1072,6 @@ final class PlaybackController {
                     if result.didReachEnd { self.didReachEnd = true }
                     if let deferredReplaySource, let identity = self.identity {
                         self.pendingReplayGeneration = nil
-                        self.isEngineReady = false
                         self.engine.replaceCurrentItem(
                             with: PlaybackEngineItem(
                                 episodeID: deferredReplaySource.episodeID,
