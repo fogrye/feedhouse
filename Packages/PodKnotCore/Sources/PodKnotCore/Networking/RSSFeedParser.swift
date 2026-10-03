@@ -285,7 +285,8 @@ private final class Delegate: NSObject, XMLParserDelegate {
     }
 
     private func updateCurrentItem(element: String, value: String?) {
-        guard var item = currentItem else { return }
+        // An empty element (e.g. `<itunes:summary/>` after `<description>`) never erases what a sibling set.
+        guard var item = currentItem, let value else { return }
         switch element {
         case "title": item.title = value
         case "itunes:author": item.author = value
@@ -302,6 +303,7 @@ private final class Delegate: NSObject, XMLParserDelegate {
     }
 
     private func updateChannel(value: String?, path: [String]) {
+        guard let value else { return }
         switch path {
         case ["rss", "channel", "title"]: channel.title = value
         case ["rss", "channel", "itunes:author"]: channel.author = value
@@ -312,10 +314,9 @@ private final class Delegate: NSObject, XMLParserDelegate {
         case ["rss", "channel", "podcast:guid"]: channel.guid = value
         case ["rss", "channel", "language"]: channel.language = value
         case ["rss", "channel", "image", "url"]:
-            channel.artworkURL = value.flatMap(URL.init(string:))
+            channel.artworkURL = URL(string: value) ?? channel.artworkURL
         case ["rss", "channel", "link"]:
-            if let value,
-               let url = URL(string: value),
+            if let url = URL(string: value),
                let scheme = url.scheme?.lowercased(),
                ["http", "https"].contains(scheme),
                let host = url.host, !host.isEmpty {

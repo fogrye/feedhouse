@@ -88,6 +88,29 @@ final class RSSFeedParserTests: XCTestCase {
         XCTAssertEqual(preferred.author, "iTunes Studio")
     }
 
+    func testEmptyElementsKeepValuesASiblingAlreadySet() throws {
+        // Seen on podbean and simplecast feeds: an empty itunes:summary after a real description.
+        let feed = """
+        <rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>
+          <title>Show</title>
+          <description>Show notes</description><itunes:summary></itunes:summary>
+          <author>Plain Studio</author><itunes:author></itunes:author>
+          <itunes:image href="https://example.com/art.jpg"/><image><url></url></image>
+          <item>
+            <title>One</title>
+            <description><![CDATA[Episode notes]]></description><itunes:summary></itunes:summary>
+            <enclosure url="https://example.com/one.mp3" type="audio/mpeg"/>
+          </item>
+        </channel></rss>
+        """
+        let outcome = RSSFeedParser().parse(Data(feed.utf8), requestedURL: URL(string: "https://example.com/feed")!)
+        guard case .success(let podcast) = outcome else { return XCTFail("Expected valid podcast") }
+        XCTAssertEqual(podcast.description, "Show notes")
+        XCTAssertEqual(podcast.author, "Plain Studio")
+        XCTAssertEqual(podcast.artworkURL, URL(string: "https://example.com/art.jpg"))
+        XCTAssertEqual(podcast.episodes.first?.description, "Episode notes")
+    }
+
     func testNestedAndUnsupportedNamespaceMetadataCannotReplaceOwnedFields() throws {
         let feed = """
         <rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"
