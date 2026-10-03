@@ -95,9 +95,11 @@ actor LibraryDatabase {
         )
         let context = ModelContext(container)
         context.autosaveEnabled = false
+        var openedEpisodes: [StoredEpisodeRecord] = []
         do {
-            // swiftlint:disable:next episode_table_scan - one-time migration at open
+            // swiftlint:disable:next episode_table_scan - migrations and the snapshot, only at open
             let episodes = try fetch(FetchDescriptor<StoredEpisodeRecord>(), in: context)
+            openedEpisodes = episodes
             let markers = try fetch(FetchDescriptor<StoredSyncMarkerRecord>(), in: context)
             let markerTimes = Dictionary(
                 markers.filter { $0.domainRaw == GPodderSyncDomain.playback.rawValue }
@@ -134,8 +136,11 @@ actor LibraryDatabase {
             let episodeByKey = Dictionary(uniqueKeysWithValues: episodes.map { ($0.stableID, $0) })
             let podcastByKey = Dictionary(uniqueKeysWithValues: podcasts.map { ($0.feedID, $0) })
             let deviceByGeneration = Dictionary(uniqueKeysWithValues: accounts.map { ($0.generation, $0.deviceID) })
-            let existingAliases = try fetch(FetchDescriptor<SchemaV6.StoredURLAliasRecord>(), in: context)
-            var aliasIdentifiers = Set(existingAliases.map(\.stableID))
+            // Every write adds its URLs' aliases, so only a store from before aliases existed needs this backfill.
+            var anyAlias = FetchDescriptor<SchemaV6.StoredURLAliasRecord>()
+            anyAlias.fetchLimit = 1
+            let needsAliases = try fetch(anyAlias, in: context).isEmpty
+            var aliasIdentifiers = Set<String>()
             func insertAlias(kind: String, url: String, feedID: String?, target: String) {
                 guard let normalized = FeedURLNormalizer.normalize(url)?.absoluteString else { return }
                 let identifier = [kind, feedID ?? "", normalized].joined(separator: "|")
@@ -149,11 +154,11 @@ actor LibraryDatabase {
                 context.insert(alias)
                 changed = true
             }
-            for podcast in podcasts {
+            for podcast in podcasts where needsAliases {
                 insertAlias(kind: "feed", url: podcast.requestedURL, feedID: nil, target: podcast.feedID)
                 insertAlias(kind: "feed", url: podcast.effectiveURL, feedID: nil, target: podcast.feedID)
             }
-            for episode in episodes {
+            for episode in episodes where needsAliases {
                 insertAlias(
                     kind: "episode", url: episode.enclosureURL,
                     feedID: episode.feedID, target: episode.stableID
@@ -208,7 +213,7 @@ actor LibraryDatabase {
             context.rollback()
             throw error
         }
-        let (initialSnapshot, initialIndex) = try makeSnapshot(context)
+        let (initialSnapshot, initialIndex) = try makeSnapshot(context, episodeRecords: openedEpisodes)
         let initialList = LibraryListProjection.make(initialSnapshot)
         self.container = container
         openedContext = context
@@ -1168,6 +1173,7 @@ actor LibraryDatabase {
             followedOrder: (podcasts.map(\.followedOrder).max() ?? -1) + 1
         )
         context.insert(record)
+        try insertAlias(kind: "feed", url: url, feedID: nil, target: record.feedID)
         return record
     }
 
@@ -1419,13 +1425,13 @@ actor LibraryDatabase {
         }
     }
 
-    private func makeSnapshot(_ context: ModelContext) throws -> (LibrarySnapshot, EpisodeIndex) {
+    private func makeSnapshot(
+        _ context: ModelContext, episodeRecords: [StoredEpisodeRecord]
+    ) throws -> (LibrarySnapshot, EpisodeIndex) {
         #if DEBUG
         work.snapshotRebuilds += 1
         #endif
         let podcastRecords = try fetch(FetchDescriptor<StoredPodcastRecord>(), in: context).filter(\.isSubscribed)
-        // swiftlint:disable:next episode_table_scan - the full build, only at open
-        let episodeRecords = try fetch(FetchDescriptor<StoredEpisodeRecord>(), in: context)
         let playback = try fetch(FetchDescriptor<StoredPlaybackRecord>(), in: context).first
         let (podcasts, feedSchedules) = Self.podcastSlices(podcastRecords)
 
@@ -1588,7 +1594,10 @@ actor LibraryDatabase {
     }
 
     private static func sortedEpisodeRecords(_ records: [StoredEpisodeRecord]) -> [StoredEpisodeRecord] {
-        records.sorted { ($0.feedID, $0.sourceOrder, $0.guid) < ($1.feedID, $1.sourceOrder, $1.guid) }
+        // Read each record's keys once: a SwiftData property read is slow, and the comparator runs n log n times.
+        records.map { (key: ($0.feedID, $0.sourceOrder, $0.guid), record: $0) }
+            .sorted { $0.key < $1.key }
+            .map(\.record)
     }
 
     private static func storedEpisodes(from records: [StoredEpisodeRecord]) -> [StoredEpisode] {

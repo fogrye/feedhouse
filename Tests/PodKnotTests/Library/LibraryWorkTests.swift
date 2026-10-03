@@ -242,4 +242,17 @@ final class LibraryWorkTests: XCTestCase {
             try await store.unfollow(feedID: feedID)
         }
     }
+
+    /// Launch loads each episode once, and an up-to-date store skips the alias backfill.
+    @MainActor
+    func testOpeningLoadsEachEpisodeOnce() async throws {
+        let storeURL = try makeTemporaryDirectory().appendingPathComponent("library.store")
+        let store = try await LibraryStore.open(storeURL: storeURL)
+        _ = try await store.follow(podcast("big", guids: (0..<200).map { "e\($0)" }))
+        let reopened = try await LibraryStore.open(storeURL: storeURL)
+        let work = await reopened.work()
+        XCTAssertEqual(work.episodeRowsFetched, 200)
+        // The 202 aliases aren't loaded: what remains is the podcast, playback and sync rows.
+        XCTAssertLessThan(work.rowsFetched - work.episodeRowsFetched, 10)
+    }
 }
