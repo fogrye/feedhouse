@@ -364,17 +364,20 @@ final class GPodderClientTests: XCTestCase {
         } catch GPodderError.malformedResponse {}
     }
 
-    func testLegacyMinusOnePlaybackIsAbsentAndInvalidNegativeIsRejected() async throws {
+    func testOutOfRangePlaybackValuesAreAbsent() async throws {
         let capabilities: GPodderServerKind = .nextcloud
         GPodderURLProtocol.configure(.customResponse(#"{"actions":[{"podcast":"https://example.com/feed.xml","episode":"https://example.com/e.mp3","action":"play","position":-1,"started":-1,"total":-1}],"timestamp":45}"#))
         let valid = try await makeClient(persistedCapabilities: capabilities).pullEpisodeActions(query: .full)
         XCTAssertNil(valid.actions[0].position)
         XCTAssertNil(valid.actions[0].total)
-        GPodderURLProtocol.configure(.customResponse(#"{"actions":[{"podcast":"https://example.com/feed.xml","episode":"https://example.com/e.mp3","action":"play","position":-2}],"timestamp":45}"#))
-        do {
-            _ = try await makeClient(persistedCapabilities: capabilities).pullEpisodeActions(query: .full)
-            XCTFail("Accepted invalid playback")
-        } catch GPodderError.malformedResponse {}
+        GPodderURLProtocol.configure(.customResponse(#"{"actions":[{"podcast":"https://example.com/feed.xml","episode":"https://example.com/e.mp3","action":"play","position":120,"total":0}],"timestamp":45}"#))
+        let unknownTotal = try await makeClient(persistedCapabilities: capabilities).pullEpisodeActions(query: .full)
+        XCTAssertEqual(unknownTotal.actions[0].position, 120)
+        XCTAssertNil(unknownTotal.actions[0].total)
+        GPodderURLProtocol.configure(.customResponse(#"{"actions":[{"podcast":"https://example.com/feed.xml","episode":"https://example.com/e.mp3","action":"play","position":-2,"started":30}],"timestamp":45}"#))
+        let negative = try await makeClient(persistedCapabilities: capabilities).pullEpisodeActions(query: .full)
+        XCTAssertNil(negative.actions[0].position)
+        XCTAssertEqual(negative.actions[0].started, 30)
     }
     func testAuthenticationServerAndMalformedResponsesAreMapped() async {
         await assertError(.authentication, scenario: .authentication)

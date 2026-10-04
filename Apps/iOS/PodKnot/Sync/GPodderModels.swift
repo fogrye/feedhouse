@@ -76,17 +76,10 @@ struct GPodderEpisodeAction: Codable, Equatable, Identifiable, Sendable {
         from container: KeyedDecodingContainer<CodingKeys>,
         minimumValue: Int = 0
     ) throws -> Int? {
-        guard let value = try container.decodeIfPresent(Int.self, forKey: key) else { return nil }
-        if value == -1 { return nil }
-
-        let validRange = minimumValue...maximumExactlyRepresentableJSONInteger
-        guard validRange.contains(value) else {
-            throw DecodingError.dataCorruptedError(
-                forKey: key,
-                in: container,
-                debugDescription: "Playback value must be within \(validRange)"
-            )
-        }
+        // Servers echo whatever other clients sent (-1 for absent, 0 for an unknown total), so a value out of range
+        // is unknown rather than a reason to reject the whole pull.
+        guard let value = try container.decodeIfPresent(Int.self, forKey: key),
+              (minimumValue...maximumExactlyRepresentableJSONInteger).contains(value) else { return nil }
         return value
     }
 
