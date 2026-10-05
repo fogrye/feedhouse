@@ -132,7 +132,10 @@ final class ContinuousMarqueeLabel: UIView {
     }
 
     private func layoutLabels() {
-        contentView.frame = CGRect(origin: .zero, size: bounds.size)
+        // Not `frame`: a paused title keeps its scroll offset in the transform,
+        // and setting `frame` would fold that offset into the content's origin.
+        contentView.bounds = CGRect(origin: .zero, size: bounds.size)
+        contentView.center = CGPoint(x: bounds.width / 2, y: bounds.height / 2)
         primaryLabel.frame = CGRect(
             x: leadingInset,
             y: 0,
