@@ -80,6 +80,15 @@ final class WatchLocalPlaybackUITests: WatchUITestCase, @unchecked Sendable {
         XCTAssertTrue(app.buttons["watch.episode.play"].waitForExistence(timeout: 10))
     }
 
+    /// Library stays at the top of Home, above however many new episodes there are.
+    @MainActor
+    func testHomeKeepsLibraryAboveEpisodes() {
+        launch()
+        let episode = app.buttons["watch.episode.forest-remembers"]
+        XCTAssertTrue(episode.waitForExistence(timeout: 10))
+        XCTAssertLessThan(app.buttons["watch.library"].frame.minY, episode.frame.minY)
+    }
+
     @MainActor
     func testPlayedAndUnplayedStatePersist() {
         launch()

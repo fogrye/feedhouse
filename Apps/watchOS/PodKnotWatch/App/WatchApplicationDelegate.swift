@@ -11,6 +11,15 @@ final class WatchApplicationDelegate: NSObject, WKApplicationDelegate {
         let tasks = pendingTasks
         pendingTasks.removeAll()
         handleTasks(tasks, with: runtime)
+        scheduleRefresh()
+    }
+
+    /// Every six hours at most; the refresh itself does nothing while the iPhone's catalog is recent.
+    private func scheduleRefresh() {
+        // `@Sendable`: WatchKit may call this off the main actor, and an inherited isolation would trap.
+        WKApplication.shared().scheduleBackgroundRefresh(
+            withPreferredDate: Date().addingTimeInterval(6 * 3600), userInfo: nil
+        ) { @Sendable _ in }
     }
 
     func handle(_ backgroundTasks: Set<WKRefreshBackgroundTask>) {
@@ -37,6 +46,7 @@ final class WatchApplicationDelegate: NSObject, WKApplicationDelegate {
                 Task {
                     try? await runtime.refresh()
                     await runtime.background()
+                    scheduleRefresh()
                     task.setTaskCompletedWithSnapshot(false)
                 }
             } else {

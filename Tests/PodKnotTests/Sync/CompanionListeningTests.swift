@@ -112,6 +112,83 @@ final class CompanionListeningTests: XCTestCase {
         let account = try await reopened.syncAccount()
         XCTAssertNil(account)
     }
+    private func catalogPodcast(episodes: Int) -> Podcast {
+        let url = URL(string: "https://example.com/catalog.xml")!
+        let day = Date(timeIntervalSince1970: 1_700_000_000)
+        return Podcast(requestedURL: url, effectiveURL: url, title: "Catalog", episodes: (0..<episodes).map {
+            Episode(guid: "e\($0)", title: "Episode \($0)", enclosureURL: URL(string: "https://example.com/e\($0).mp3")!,
+                    publicationDate: day.addingTimeInterval(-Double($0) * 86_400), duration: 600)
+        })
+    }
+
+    /// Two libraries, as on the two devices: the watch's played state applies on the iPhone only because the
+    /// catalog gave the watch the iPhone's feed ID.
+    @MainActor
+    func testWatchPlayedStateAppliesOnThePhoneThroughTheCatalog() async throws {
+        let phone = try await LibraryStore.open(inMemory: true)
+        let feedID = try await phone.follow(catalogPodcast(episodes: 25)).feedID
+        let watch = try await LibraryStore.open(inMemory: true)
+        try await watch.importCompanionCatalog(try await phone.companionCatalog(perFeed: 10), activeEpisodeID: nil)
+        XCTAssertEqual(watch.allEpisodes.count, 10)
+
+        let episodeID = EpisodeID(feedID: feedID, guid: "e3")
+        try await watch.setPlayed(episodeID, isPlayed: true)
+        let state = try XCTUnwrap(watch.episode(id: episodeID)?.listening)
+        let applied = try await phone.applyCompanionListening(.init(episodeID: episodeID, state: state)) { nil }
+        XCTAssertTrue(applied)
+        XCTAssertEqual(phone.episode(id: episodeID)?.isPlayed, true)
+
+        let oldest = try XCTUnwrap(watch.allEpisodes.compactMap(\.publicationDate).min())
+        let page = try await phone.companionPage(feedID: feedID, before: oldest, limit: 20)
+        XCTAssertEqual(page.episodeIDs.count, 15)
+        try await watch.importCompanionCatalog(page, activeEpisodeID: nil)
+        XCTAssertEqual(watch.allEpisodes.count, 25)
+        XCTAssertEqual(watch.podcasts.map(\.feedID), [feedID])
+    }
+
+    @MainActor
+    func testCatalogContentIgnoresPlaybackProgressAndACompleteCatalogUnfollowsWhatThePhoneDropped() async throws {
+        let phone = try await LibraryStore.open(inMemory: true)
+        let feedID = try await phone.follow(catalogPodcast(episodes: 3)).feedID
+        let before = try await phone.companionCatalog(perFeed: 10)
+        let episodeID = EpisodeID(feedID: feedID, guid: "e0")
+        _ = try await phone.applyCompanionListening(.init(episodeID: episodeID, state: ListeningState(
+            passID: firstPass, position: 40, furthestPosition: 40, updatedAt: Date()
+        ))) { nil }
+        let after = try await phone.companionCatalog(perFeed: 10)
+        XCTAssertNotEqual(after, before)
+        XCTAssertEqual(after.contentKey, before.contentKey)
+
+        let watch = try await LibraryStore.open(inMemory: true)
+        try await watch.importCompanionCatalog(after, activeEpisodeID: nil)
+        XCTAssertEqual(watch.episode(id: episodeID)?.progress, 40)
+        try await watch.importCompanionCatalog(CompanionCatalog(feeds: [], complete: true), activeEpisodeID: nil)
+        XCTAssertTrue(watch.podcasts.isEmpty)
+    }
+
+    /// An update for a podcast the library doesn't follow can never apply. Only the iPhone waits for an episode
+    /// it doesn't have yet.
+    @MainActor
+    func testInboxDropsUpdatesThatCanNeverApply() async throws {
+        let library = try await LibraryStore.open(inMemory: true)
+        let feedID = try await library.follow(catalogPodcast(episodes: 1)).feedID
+        let state = ListeningState(passID: firstPass, position: 5, furthestPosition: 5, updatedAt: Date())
+        let unknownFeed = CompanionListeningUpdate(episodeID: EpisodeID(feedID: FeedID(rawValue: "gone"), guid: "e0"),
+                                                   state: state)
+        let missingEpisode = CompanionListeningUpdate(episodeID: EpisodeID(feedID: feedID, guid: "later"), state: state)
+        for keepsMissing in [true, false] {
+            let key = "CompanionListeningTests.\(UUID().uuidString)"
+            defer { UserDefaults.standard.removeObject(forKey: key) }
+            let inbox = CompanionListeningInbox(library: library, defaultsKey: key, restoring: false,
+                                                keepsMissingEpisodes: keepsMissing) { nil }
+            inbox.enqueue([unknownFeed, missingEpisode])
+            await inbox.apply()
+            let pending = UserDefaults.standard.data(forKey: key)
+                .flatMap { try? JSONDecoder().decode([CompanionListeningUpdate].self, from: $0) } ?? []
+            XCTAssertEqual(pending, keepsMissing ? [missingEpisode] : [])
+        }
+    }
+
     @MainActor
     func testPhoneCommandAcknowledgesActualSelectionAndRejectsMissingEpisode() async throws {
         let library = try await LibraryStore.open(inMemory: true)

@@ -677,7 +677,8 @@ actor LibraryDatabase {
         requestedURL: URL,
         effectiveURL: URL,
         matching aliases: Set<String>,
-        in podcasts: [StoredPodcastRecord]
+        in podcasts: [StoredPodcastRecord],
+        feedID: String?
     ) -> FollowRecordResult {
         if let existing = podcasts.first(where: {
             aliases.contains($0.requestedURL) || aliases.contains($0.effectiveURL)
@@ -699,7 +700,7 @@ actor LibraryDatabase {
         }
 
         let record = StoredPodcastRecord(
-            feedID: UUID().uuidString.lowercased(),
+            feedID: feedID ?? UUID().uuidString.lowercased(),
             requestedURL: requestedURL.absoluteString,
             effectiveURL: effectiveURL.absoluteString,
             title: podcast.title,
@@ -717,7 +718,9 @@ actor LibraryDatabase {
         )
     }
 
-    func follow(_ podcast: Podcast) throws -> FollowOutcome {
+    /// `feedID` keeps the iPhone's ID for a podcast the watch follows from its catalog. `appending` adds an
+    /// older page of episodes after those already stored instead of reordering the feed around it.
+    func follow(_ podcast: Podcast, feedID: String? = nil, appending: Bool = false) throws -> FollowOutcome {
         guard let requestedURL = FeedURLNormalizer.normalize(podcast.requestedURL),
               let effectiveURL = FeedURLNormalizer.normalize(podcast.effectiveURL)
         else {
@@ -725,8 +728,11 @@ actor LibraryDatabase {
         }
 
         let aliases = Set([requestedURL.absoluteString, effectiveURL.absoluteString])
-        let known = try fetch(FetchDescriptor<SchemaV6.StoredURLAliasRecord>(), in: context)
-            .filter { $0.kindRaw == "feed" && aliases.contains($0.normalizedURL) }
+        let addresses = Array(aliases)
+        // Fetched by predicate: the alias table holds one row per episode as well.
+        let known = try fetch(FetchDescriptor<SchemaV6.StoredURLAliasRecord>(
+            predicate: #Predicate { $0.kindRaw == "feed" && addresses.contains($0.normalizedURL) }
+        ), in: context)
         let aliasTargets = Set(known.map(\.targetID))
         let podcasts = try fetch(FetchDescriptor<StoredPodcastRecord>(), in: context)
         let follow = followRecord(
@@ -735,19 +741,20 @@ actor LibraryDatabase {
             effectiveURL: effectiveURL,
             matching: aliases.union(podcasts.filter { aliasTargets.contains($0.feedID) }
                 .map(\.requestedURL)),
-            in: podcasts
+            in: podcasts,
+            feedID: feedID
         )
         let record = follow.record
-        record.title = podcast.title
-        record.author = podcast.author
-        record.podcastDescription = podcast.description
-        record.artworkURL = podcast.artworkURL?.absoluteString
-        record.websiteURL = podcast.websiteURL?.absoluteString
-        record.categoriesData = try JSONEncoder().encode(podcast.categories)
-        record.copyright = podcast.copyright
+        Self.assign(\.title, podcast.title, to: record)
+        Self.assign(\.author, podcast.author, to: record)
+        Self.assign(\.podcastDescription, podcast.description, to: record)
+        Self.assign(\.artworkURL, podcast.artworkURL?.absoluteString, to: record)
+        Self.assign(\.websiteURL, podcast.websiteURL?.absoluteString, to: record)
+        Self.assign(\.categoriesData, try JSONEncoder().encode(podcast.categories), to: record)
+        Self.assign(\.copyright, podcast.copyright, to: record)
         try insertAlias(kind: "feed", url: requestedURL, feedID: nil, target: record.feedID)
         try insertAlias(kind: "feed", url: effectiveURL, feedID: nil, target: record.feedID)
-        try upsert(podcast.episodes, feedID: record.feedID, language: podcast.language)
+        try upsert(podcast.episodes, feedID: record.feedID, language: podcast.language, appending: appending)
         let syncNeeded: Bool
         if case .followed = follow.outcome {
             syncNeeded = try upsertSyncMarker(domain: .subscriptions, entityID: record.feedID)
@@ -1045,8 +1052,115 @@ actor LibraryDatabase {
         return true
     }
 
+    /// The iPhone's recent window for the watch: each followed podcast's newest episodes, plus the queue, the
+    /// current episode and recently started ones. Each feed is fetched by predicate with a limit.
+    func companionCatalog(perFeed limit: Int) throws -> CompanionCatalog {
+        let podcasts = try fetch(FetchDescriptor<StoredPodcastRecord>(
+            predicate: #Predicate { $0.isSubscribed == true },
+            sortBy: [SortDescriptor(\.followedOrder)]
+        ), in: context)
+        var started = FetchDescriptor<StoredEpisodeRecord>(
+            predicate: #Predicate { $0.progress > 0 },
+            sortBy: [SortDescriptor(\.lastListenedAt, order: .reverse)]
+        )
+        started.fetchLimit = 30
+        var extra = try fetch(started, in: context).filter { $0.playedState != true }
+        extra += try fetch(FetchDescriptor<StoredEpisodeRecord>(
+            predicate: #Predicate { $0.queuePosition != nil }
+        ), in: context)
+        if let current = try fetch(FetchDescriptor<StoredPlaybackRecord>(), in: context).first?.currentEpisodeKey,
+           let record = try episodeRecord(stableID: current) {
+            extra.append(record)
+        }
+        let extraByFeed = Dictionary(grouping: extra, by: \.feedID)
+        let feeds = try podcasts.compactMap { podcast -> CompanionCatalog.Feed? in
+            let key = podcast.feedID
+            var newest = FetchDescriptor<StoredEpisodeRecord>(
+                predicate: #Predicate { $0.feedID == key },
+                sortBy: [SortDescriptor(\.publicationDate, order: .reverse)]
+            )
+            newest.fetchLimit = limit
+            var seen = Set<String>()
+            let records = (try fetch(newest, in: context) + (extraByFeed[key] ?? []))
+                .filter { seen.insert($0.stableID).inserted }
+            return Self.companionFeed(podcast, episodes: records)
+        }
+        return CompanionCatalog(feeds: feeds, complete: true)
+    }
+
+    /// One podcast's episodes older than `date`, for the watch's "Load more".
+    func companionPage(feedID: FeedID, before date: Date, limit: Int) throws -> CompanionCatalog {
+        let key = feedID.rawValue
+        var podcast = FetchDescriptor<StoredPodcastRecord>(predicate: #Predicate { $0.feedID == key })
+        podcast.fetchLimit = 1
+        guard let record = try fetch(podcast, in: context).first else { return CompanionCatalog(feeds: [], complete: false) }
+        let undated = Date.distantPast
+        var older = FetchDescriptor<StoredEpisodeRecord>(
+            predicate: #Predicate { $0.feedID == key && ($0.publicationDate ?? undated) < date },
+            sortBy: [SortDescriptor(\.publicationDate, order: .reverse)]
+        )
+        older.fetchLimit = limit
+        let feed = Self.companionFeed(record, episodes: try fetch(older, in: context))
+        return CompanionCatalog(feeds: feed.map { [$0] } ?? [], complete: false)
+    }
+
+    /// Brings the iPhone's catalog into the watch library under the iPhone's feed IDs. A complete catalog also
+    /// unfollows what the iPhone no longer follows.
+    func importCompanionCatalog(_ catalog: CompanionCatalog, activeEpisodeID: EpisodeID?) throws {
+        for feed in catalog.feeds {
+            _ = try follow(feed.podcast, feedID: feed.feedID.rawValue, appending: !catalog.complete)
+            for (guid, state) in feed.listening {
+                let update = CompanionListeningUpdate(episodeID: EpisodeID(feedID: feed.feedID, guid: guid), state: state)
+                _ = try applyCompanionListening(update, activeEpisodeID: activeEpisodeID)
+            }
+        }
+        guard catalog.complete else { return }
+        let kept = Set(catalog.feeds.map(\.feedID.rawValue))
+        let followed = try fetch(FetchDescriptor<StoredPodcastRecord>(
+            predicate: #Predicate { $0.isSubscribed == true }
+        ), in: context)
+        for record in followed where !kept.contains(record.feedID) {
+            try unfollow(feedID: FeedID(rawValue: record.feedID))
+        }
+    }
+
+    private static func companionFeed(
+        _ podcast: StoredPodcastRecord, episodes records: [StoredEpisodeRecord]
+    ) -> CompanionCatalog.Feed? {
+        guard let requestedURL = URL(string: podcast.requestedURL),
+              let effectiveURL = URL(string: podcast.effectiveURL) else { return nil }
+        let decoder = JSONDecoder()
+        let episodes = records.compactMap { record -> Episode? in
+            guard let enclosureURL = URL(string: record.enclosureURL) else { return nil }
+            return Episode(
+                guid: record.guid, title: record.title, author: record.author,
+                description: record.episodeDescription, enclosureURL: enclosureURL,
+                publicationDate: record.publicationDate, duration: record.duration,
+                artworkURL: record.artworkURL.flatMap(URL.init(string:)),
+                chapters: record.chaptersData.flatMap { try? decoder.decode([Chapter].self, from: $0) } ?? [],
+                transcripts: record.transcriptsData.flatMap { try? decoder.decode([TranscriptLink].self, from: $0) } ?? []
+            )
+        }
+        let listening = records.filter { $0.listeningUpdatedAt != nil }.map { ($0.guid, listeningState($0)) }
+        return CompanionCatalog.Feed(
+            feedID: FeedID(rawValue: podcast.feedID),
+            podcast: Podcast(
+                requestedURL: requestedURL, effectiveURL: effectiveURL, title: podcast.title,
+                author: podcast.author, description: podcast.podcastDescription,
+                artworkURL: podcast.artworkURL.flatMap(URL.init(string:)),
+                websiteURL: podcast.websiteURL.flatMap(URL.init(string:)),
+                categories: podcast.categoriesData.flatMap { try? decoder.decode([PodcastCategory].self, from: $0) } ?? [],
+                copyright: podcast.copyright, declaredGUID: podcast.podcastGUID,
+                language: records.first?.language, episodes: episodes
+            ),
+            listening: Dictionary(listening, uniquingKeysWith: { first, _ in first })
+        )
+    }
+
     @discardableResult
-    private func upsert(_ episodes: [Episode], feedID: String, language: String?) throws -> [StoredEpisodeRecord] {
+    private func upsert(
+        _ episodes: [Episode], feedID: String, language: String?, appending: Bool = false
+    ) throws -> [StoredEpisodeRecord] {
         var records = try fetch(FetchDescriptor<StoredEpisodeRecord>(
             predicate: #Predicate { $0.feedID == feedID }
         ), in: context)
@@ -1059,6 +1173,8 @@ actor LibraryDatabase {
             .map { $0.targetID + "|" + $0.normalizedURL })
         var knownAliases = Set(aliases.map(\.stableID))
         let chapterEncoder = JSONEncoder()
+        // An appended page is older than everything stored, so it numbers after the stored episodes.
+        let appendOrder = appending ? (records.map(\.sourceOrder).max() ?? -1) + 1 + episodes.count : 0
 
         for (sourceOrder, episode) in episodes.enumerated() {
             let episodeID = EpisodeID(feedID: FeedID(rawValue: feedID), guid: episode.guid)
@@ -1092,7 +1208,7 @@ actor LibraryDatabase {
             Self.assign(\.artworkURL, episode.artworkURL?.absoluteString, to: record)
             // Counted from the feed's end, so episodes prepended by a refresh leave the others' order untouched
             // and only the new rows are written.
-            Self.assign(\.sourceOrder, sourceOrder - episodes.count, to: record)
+            Self.assign(\.sourceOrder, sourceOrder - episodes.count + appendOrder, to: record)
             Self.assign(\.chaptersData, try chapterEncoder.encode(episode.chapters), to: record)
             Self.assign(
                 \.transcriptsData,
@@ -1108,6 +1224,7 @@ actor LibraryDatabase {
         // Episodes the feed no longer lists follow its current ones, in the order they already had. The feed's
         // own episodes are numbered below zero, so these never interleave with them, and they keep their
         // numbers from one refresh to the next.
+        if appending { return records }
         let listed = Set(episodes.map { Self.episodeIDString(EpisodeID(feedID: FeedID(rawValue: feedID), guid: $0.guid)) })
         let dropped = existing.values
             .filter { !listed.contains($0.stableID) }

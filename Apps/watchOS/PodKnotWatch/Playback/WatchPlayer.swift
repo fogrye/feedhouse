@@ -364,10 +364,8 @@ final class WatchPlayer {
     }
 
     private func seekEngine(to seconds: TimeInterval) async {
-        let completed = await withCheckedContinuation { continuation in
-            engine.seek(to: CMTime(seconds: seconds, preferredTimescale: 600),
-                        toleranceBefore: .zero, toleranceAfter: .zero) { success in continuation.resume(returning: success) }
-        }
+        let completed = await engine.seek(to: CMTime(seconds: seconds, preferredTimescale: 600),
+                                          toleranceBefore: .zero, toleranceAfter: .zero)
         if completed { hasReadyPosition = true }
     }
 
@@ -435,15 +433,9 @@ final class WatchPlayer {
             return
         }
         #endif
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            session.activate(options: []) { activated, error in
-                if activated {
-                    continuation.resume()
-                } else {
-                    continuation.resume(throwing: error ?? WatchAudioActivationError.unavailable)
-                }
-            }
-        }
+        // The async form: a completion closure written here would inherit main-actor isolation, and
+        // AVAudioSession calls it on its own queue, which traps.
+        guard try await session.activate(options: []) else { throw WatchAudioActivationError.unavailable }
     }
 
 

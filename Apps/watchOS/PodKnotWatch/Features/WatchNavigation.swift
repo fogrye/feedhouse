@@ -4,6 +4,7 @@ import PodKnotCore
 
 enum WatchRoute: Hashable {
     case library
+    case list(WatchEpisodeList)
     case podcast(FeedID)
     case episode(EpisodeID)
     case downloads
@@ -31,26 +32,6 @@ final class WatchNavigation {
             return
         } catch {
             self.error = error.localizedDescription
-        }
-    }
-
-    func unfollow(_ feedID: FeedID, runtime: WatchRuntime) async {
-        await perform {
-            if runtime.player.episodeID?.feedID == feedID {
-                await runtime.player.pause()
-            }
-            let episodes = runtime.library.snapshot.episodes.filter { $0.id.feedID == feedID }
-            for episode in episodes {
-                runtime.downloads.cancel(episode.id)
-                if episode.download != nil {
-                    await runtime.downloads.remove(episode.id)
-                    guard runtime.library.snapshot.downloads[episode.id] == nil else {
-                        throw WatchLibraryError.downloadRemoval
-                    }
-                }
-            }
-            try await runtime.library.unfollow(feedID: feedID)
-            if path.last == .podcast(feedID) { path.removeLast() }
         }
     }
 

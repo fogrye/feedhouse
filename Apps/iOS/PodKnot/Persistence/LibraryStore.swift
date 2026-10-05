@@ -457,6 +457,18 @@ final class LibraryStore {
         }
     }
 
+    func companionCatalog(perFeed limit: Int) async throws -> CompanionCatalog {
+        try await submit { try $0.companionCatalog(perFeed: limit) }.value
+    }
+
+    func companionPage(feedID: FeedID, before date: Date, limit: Int) async throws -> CompanionCatalog {
+        try await submit { try $0.companionPage(feedID: feedID, before: date, limit: limit) }.value
+    }
+
+    func importCompanionCatalog(_ catalog: CompanionCatalog, activeEpisodeID: EpisodeID?) async throws {
+        try await submit { try $0.importCompanionCatalog(catalog, activeEpisodeID: activeEpisodeID) }.value
+    }
+
     func feedRefreshCandidates(
         now: Date, feedIDs: Set<FeedID>? = nil, force: Bool = false
     ) async throws -> [FeedRefreshCandidate] {

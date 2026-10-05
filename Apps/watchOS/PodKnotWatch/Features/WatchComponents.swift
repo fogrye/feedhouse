@@ -29,11 +29,16 @@ enum WatchStyle {
     }
 
     static func remaining(_ seconds: TimeInterval) -> String {
-        "\(Int(ceil(max(0, seconds) / 60))) min left"
+        "\(wholeMinutes(seconds)) min left"
+    }
+
+    /// A stored NaN or infinite time would trap in `Int(_:)`.
+    private static func wholeMinutes(_ seconds: TimeInterval) -> Int {
+        seconds.isFinite ? Int(ceil(max(0, seconds) / 60)) : 0
     }
 
     static func minutes(_ seconds: TimeInterval) -> String {
-        "\(Int(ceil(max(0, seconds) / 60))) min"
+        "\(wholeMinutes(seconds)) min"
     }
 
     static func count(_ value: Int, _ noun: String) -> String {

@@ -9,44 +9,30 @@ struct WatchHomeView: View {
     private var hasSession: Bool {
         companion.session.isReachable ? companion.session.remote?.episodeID != nil : runtime.player.episodeID != nil
     }
-    private var continuing: [StoredEpisode] {
-        runtime.library.snapshot.episodes.filter { !$0.isPlayed && $0.progress > 0 }
-            .sorted { ($0.lastListenedAt ?? .distantPast) > ($1.lastListenedAt ?? .distantPast) }
-    }
-
-    private var releases: [StoredEpisode] {
-        RecentEpisodeRules.newestFirst(runtime.library.snapshot.episodes)
-            .map(\.element).filter { !$0.isPlayed && $0.progress == 0 }
-    }
 
     var body: some View {
+        let episodes = runtime.library.snapshot.episodes
+        let continuing = WatchEpisodeList.continuing.episodes(episodes)
+        let releases = WatchEpisodeList.newReleases.episodes(episodes)
         WatchPage {
-            if runtime.library.snapshot.podcasts.isEmpty {
-                WatchStateMessage(title: "Your podcasts, here", message: "Follow shows on iPhone and they sync here.",
-                                  symbol: "waveform")
-            } else {
-                if !continuing.isEmpty {
-                    WatchSectionHeader("Continue Listening", isFirst: true)
-                    ForEach(continuing.prefix(10), id: \.id) { episodeLink($0) }
-                }
-                if !releases.isEmpty {
-                    WatchSectionHeader("New Releases", isFirst: continuing.isEmpty)
-                    ForEach(releases.prefix(12), id: \.id) { episodeLink($0) }
-                }
-                if continuing.isEmpty && releases.isEmpty {
-                    Text("All caught up").font(WatchFont.meta).foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                }
-            }
-            // Library is a navigation row, not a filled button; Petrol is reserved for playback.
+            // Library comes first so it never sits below a long list of new episodes.
             NavigationLink(value: WatchRoute.library) {
                 WatchIconRow(title: "Library", symbol: "books.vertical.fill")
                     .watchPlatter(singleLine: true)
             }
             .buttonStyle(.watchRow)
-            .padding(.top, 8)
             .accessibilityIdentifier("watch.library")
+            if runtime.library.snapshot.podcasts.isEmpty {
+                WatchStateMessage(title: "Your podcasts, here", message: "Follow shows on iPhone and they sync here.",
+                                  symbol: "waveform")
+            } else if continuing.isEmpty && releases.isEmpty {
+                Text("All caught up").font(WatchFont.meta).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+            } else {
+                section(.continuing, continuing)
+                section(.newReleases, releases)
+            }
         }
         .watchHeader("Home", showsBack: false) {
             if hasSession {
@@ -60,6 +46,23 @@ struct WatchHomeView: View {
         }
     }
 
+    /// A short preview; the whole list is one tap away.
+    @ViewBuilder
+    private func section(_ list: WatchEpisodeList, _ episodes: [StoredEpisode]) -> some View {
+        if !episodes.isEmpty {
+            WatchSectionHeader(list.title)
+            ForEach(episodes.prefix(list.homeLimit), id: \.id) { episodeLink($0) }
+            if episodes.count > list.homeLimit {
+                NavigationLink(value: WatchRoute.list(list)) {
+                    WatchIconRow(title: "All \(episodes.count)", symbol: "list.bullet")
+                        .watchPlatter(singleLine: true)
+                }
+                .buttonStyle(.watchRow)
+                .accessibilityIdentifier("watch.more.\(list.rawValue)")
+            }
+        }
+    }
+
     private func episodeLink(_ episode: StoredEpisode) -> some View {
         NavigationLink(value: WatchRoute.episode(episode.id)) {
             WatchEpisodeRow(episode: episode,
@@ -69,6 +72,45 @@ struct WatchHomeView: View {
         }
         .buttonStyle(.watchRow)
         .accessibilityIdentifier("watch.episode.\(episode.id.guid)")
+    }
+}
+
+/// Home's episode lists, each also shown whole on its own screen.
+enum WatchEpisodeList: String, Hashable {
+    case continuing, newReleases
+
+    var title: String { self == .continuing ? "Continue Listening" : "New Releases" }
+    var homeLimit: Int { self == .continuing ? 3 : 5 }
+
+    func episodes(_ all: [StoredEpisode]) -> [StoredEpisode] {
+        switch self {
+        case .continuing:
+            all.filter { !$0.isPlayed && $0.progress > 0 }
+                .sorted { ($0.lastListenedAt ?? .distantPast) > ($1.lastListenedAt ?? .distantPast) }
+        case .newReleases:
+            RecentEpisodeRules.newestFirst(all).map(\.element).filter { !$0.isPlayed && $0.progress == 0 }
+        }
+    }
+}
+
+struct WatchEpisodeListView: View {
+    let list: WatchEpisodeList
+    let runtime: WatchRuntime
+
+    var body: some View {
+        WatchPage {
+            ForEach(list.episodes(runtime.library.snapshot.episodes).prefix(50), id: \.id) { episode in
+                NavigationLink(value: WatchRoute.episode(episode.id)) {
+                    WatchEpisodeRow(episode: episode,
+                                    podcastTitle: runtime.library.podcast(feedID: episode.id.feedID)?.title ?? "Podcast",
+                                    showsDownloadBadge: false)
+                        .watchPlatter()
+                }
+                .buttonStyle(.watchRow)
+                .accessibilityIdentifier("watch.episode.\(episode.id.guid)")
+            }
+        }
+        .watchHeader(list.title)
     }
 }
 
@@ -94,7 +136,7 @@ struct WatchLibraryView: View {
                 .accessibilityIdentifier("watch.podcast.\(podcast.title)")
             }
             Button {
-                Task { await navigation.perform { try await runtime.refresh() } }
+                Task { await navigation.perform { try await runtime.refresh(force: true) } }
             } label: {
                 WatchIconRow(title: navigation.isWorking ? "Refreshing…" : "Refresh Library", symbol: "arrow.clockwise")
                     .watchPlatter(singleLine: true)
@@ -118,8 +160,8 @@ struct WatchLibraryView: View {
 struct WatchPodcastView: View {
     let feedID: FeedID
     let runtime: WatchRuntime
+    let companion: WatchCompanion
     @Environment(WatchNavigation.self) private var navigation
-    @State private var confirmsUnfollow = false
 
     private var episodes: [StoredEpisode] {
         RecentEpisodeRules.newestFirst(runtime.library.snapshot.episodes)
@@ -146,25 +188,24 @@ struct WatchPodcastView: View {
                 .buttonStyle(.watchRow)
                 .accessibilityIdentifier("watch.episode.\(episode.id.guid)")
             }
+            // The watch holds the iPhone's recent episodes; older ones come from the iPhone a page at a time.
+            if companion.session.isReachable {
+                Button("Load More", systemImage: "arrow.down.circle") {
+                    Task { await navigation.perform { await companion.loadMore(feedID) } }
+                }
+                .buttonStyle(.watchSecondary)
+                .padding(.top, 8)
+                .disabled(navigation.isWorking)
+                .accessibilityIdentifier("watch.loadMore")
+            }
             Button("Refresh Episodes", systemImage: "arrow.clockwise") {
                 Task { await navigation.perform { try await runtime.refresh(feedID: feedID) } }
             }
             .buttonStyle(.watchSecondary)
             .padding(.top, 8)
             .disabled(navigation.isWorking)
-            Button("Unfollow", systemImage: "minus.circle", role: .destructive) { confirmsUnfollow = true }
-                .buttonStyle(.watchDestructive)
-                .padding(.top, 2)
-                .accessibilityIdentifier("watch.unfollow")
-                .disabled(navigation.isWorking)
         }
         .watchHeader()
-        .confirmationDialog("Unfollow this podcast and remove its Watch downloads?", isPresented: $confirmsUnfollow,
-                            titleVisibility: .visible) {
-            Button("Unfollow", role: .destructive) {
-                Task { await navigation.unfollow(feedID, runtime: runtime) }
-            }
-        }
     }
 
     private var podcastTitle: String {
