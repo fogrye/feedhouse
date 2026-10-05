@@ -18,6 +18,9 @@ final class PlayerMorphAnimator: NSObject, UIViewControllerAnimatedTransitioning
     private var cornerStartRadius: CGFloat = 0
     private var cornerEndRadius: CGFloat = 0
     private weak var collapseChromeProxy: UIView?
+    private weak var artworkProxy: UIView?
+    private weak var expandingPlayer: UIView?
+    private var artworkTarget: CGRect = .zero
     private var chromeProxyHosts: [UIViewController] = []
 
     init(direction: Direction, morph: PlayerMorphCoordinator) {
@@ -161,6 +164,11 @@ final class PlayerMorphAnimator: NSObject, UIViewControllerAnimatedTransitioning
             cornerEndRadius: isPresenting ? expandedCornerRadius(in: container) : dockCornerRadius,
             collapseChromeProxy: isPresenting ? nil : compactContentProxy
         )
+        if isPresenting {
+            self.artworkProxy = artworkProxy
+            expandingPlayer = player
+            artworkTarget = frames.expandedArtwork
+        }
         return animator
     }
 
@@ -218,6 +226,7 @@ final class PlayerMorphAnimator: NSObject, UIViewControllerAnimatedTransitioning
         CATransaction.commit()
 
         if direction == .present {
+            retargetExpandingArtwork()
             morph.grabberOpacity = PlayerMorphCoordinator.grabberOpacity(
                 for: clampedProgress
             )
@@ -236,6 +245,30 @@ final class PlayerMorphAnimator: NSObject, UIViewControllerAnimatedTransitioning
         invalidateGrabberProgressTracking()
         propertyAnimator.stopAnimation(false)
         propertyAnimator.finishAnimation(at: .end)
+    }
+
+    /// The player keeps laying out while it expands (show notes and the chapter
+    /// heading arrive late and move the artwork slot), so the proxy follows the
+    /// slot rather than the frame measured when the morph began.
+    private func retargetExpandingArtwork() {
+        guard let propertyAnimator,
+              propertyAnimator.state == .active,
+              !propertyAnimator.isReversed,
+              let artworkProxy,
+              let expandingPlayer,
+              // The player sits at the container origin once presented.
+              let target = morph.expandedArtworkFrame(in: expandingPlayer),
+              max(
+                  abs(target.minX - artworkTarget.minX),
+                  abs(target.minY - artworkTarget.minY),
+                  abs(target.width - artworkTarget.width),
+                  abs(target.height - artworkTarget.height)
+              ) > 0.5
+        else {
+            return
+        }
+        artworkTarget = target
+        propertyAnimator.addAnimations { artworkProxy.frame = target }
     }
 
     private func invalidateGrabberProgressTracking() {
@@ -503,9 +536,8 @@ final class PlayerMorphAnimator: NSObject, UIViewControllerAnimatedTransitioning
         let chrome = MiniPlayerChrome(
             model: model,
             showsArtwork: false,
-            marqueeActive: false,
-            marqueeProgressIdentity: model.artworkKey,
-            marqueeResetToken: 0,
+            // Frozen where the expanded title stopped; the mini resumes from there.
+            marqueePaused: true,
             artwork: AnyView(Color.clear),
             reportsMorphEndpoint: false,
             onOpen: {},

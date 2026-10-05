@@ -211,7 +211,9 @@ private extension NowPlayingView {
                 // away; keep the resting frame so collapsing heads straight back.
                 // Corrections that land mid-collapse retarget the spring.
                 guard viewModel.panel == nil, frame != normalArtworkFrame else { return }
-                if normalArtworkFrame.isEmpty {
+                // Mid-morph the artwork is hidden behind the morph proxy; it
+                // must already rest at the slot when revealed.
+                if normalArtworkFrame.isEmpty || morph.isMorphing {
                     normalArtworkFrame = frame
                 } else {
                     withAnimation(panelAnimation) { normalArtworkFrame = frame }

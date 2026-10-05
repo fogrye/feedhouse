@@ -20,6 +20,8 @@ final class ContinuousMarqueeLabel: UIView {
     private(set) var font = UIFont.preferredFont(forTextStyle: .subheadline)
     private(set) var textColor = UIColor.label
     private(set) var isScrollingEnabled = true
+    /// Holds the title where it is, rather than at rest, while the player morphs.
+    private(set) var isPaused = false
     private(set) var initialDelay: TimeInterval = ContinuousMarqueeMetrics.initialDelay
     private(set) var progressKey = ""
     /// Matches the SwiftUI render-only leading overflow. Keeping the labels
@@ -66,6 +68,7 @@ final class ContinuousMarqueeLabel: UIView {
         font: UIFont,
         textColor: UIColor,
         isScrollingEnabled: Bool,
+        isPaused: Bool,
         initialDelay: TimeInterval,
         progressKey: String,
         leadingInset: CGFloat
@@ -73,6 +76,7 @@ final class ContinuousMarqueeLabel: UIView {
         let typographyChanged = self.text != text || self.font != font
         let colorChanged = self.textColor != textColor
         let animationChanged = self.isScrollingEnabled != isScrollingEnabled
+            || self.isPaused != isPaused
             || self.initialDelay != initialDelay
             || self.progressKey != progressKey
         let insetChanged = self.leadingInset != leadingInset
@@ -81,7 +85,11 @@ final class ContinuousMarqueeLabel: UIView {
         self.text = text
         self.font = font
         self.textColor = textColor
+        if self.progressKey != progressKey {
+            ContinuousMarqueeProgressStore.pause(self.progressKey, owner: self, initialDelay: self.initialDelay)
+        }
         self.isScrollingEnabled = isScrollingEnabled
+        self.isPaused = isPaused
         self.initialDelay = initialDelay
         self.progressKey = progressKey
         self.leadingInset = leadingInset
@@ -141,11 +149,12 @@ final class ContinuousMarqueeLabel: UIView {
 
     private func updateAnimation() {
         contentView.layer.removeAnimation(forKey: "continuousMarquee")
-        contentView.layer.setAffineTransform(.identity)
 
         let shouldScroll = shouldScroll && !progressKey.isEmpty
         duplicateLabel.isHidden = !shouldScroll
         guard shouldScroll else {
+            ContinuousMarqueeProgressStore.pause(progressKey, owner: self, initialDelay: initialDelay)
+            contentView.layer.setAffineTransform(.identity)
             cycleDistance = 0
             cycleDuration = 0
             return
@@ -153,31 +162,32 @@ final class ContinuousMarqueeLabel: UIView {
 
         cycleDistance = ContinuousMarqueeMetrics.cycleDistance(textWidth: textWidth)
         cycleDuration = ContinuousMarqueeMetrics.cycleDuration(textWidth: textWidth)
-        let start = ContinuousMarqueeProgressStore.startTime(for: progressKey)
-        installAnimation(startTime: start)
+        let progress = isPaused
+            ? ContinuousMarqueeProgressStore.pause(progressKey, owner: self, initialDelay: initialDelay)
+            : ContinuousMarqueeProgressStore.run(
+                progressKey,
+                owner: self,
+                cycleDuration: cycleDuration,
+                initialDelay: initialDelay
+            )
+        contentView.layer.setAffineTransform(
+            CGAffineTransform(translationX: -cycleDistance * progress.fraction, y: 0)
+        )
+        if !isPaused { installAnimation(from: progress) }
     }
 
-    private func installAnimation(startTime: CFTimeInterval) {
+    private func installAnimation(from progress: ContinuousMarqueeProgress) {
         guard cycleDistance > 0, cycleDuration > 0 else { return }
-        let mediaNow = CACurrentMediaTime()
-        let localNow = contentView.layer.convertTime(mediaNow, from: nil)
-        let elapsed = max(0, mediaNow - startTime)
+        let localNow = contentView.layer.convertTime(CACurrentMediaTime(), from: nil)
         let animation = CABasicAnimation(keyPath: "transform.translation.x")
         animation.fromValue = 0
         animation.toValue = -cycleDistance
         animation.duration = cycleDuration
         animation.repeatCount = .infinity
         animation.timingFunction = CAMediaTimingFunction(name: .linear)
-
-        if let phase = ContinuousMarqueeMetrics.cyclePhase(
-            elapsed: elapsed,
-            duration: cycleDuration,
-            initialDelay: initialDelay
-        ) {
-            animation.beginTime = localNow - phase
-        } else {
-            animation.beginTime = localNow + initialDelay - elapsed
-        }
+        // Until the delay ends the model transform holds the shared position.
+        animation.beginTime = localNow + progress.delay
+        animation.timeOffset = progress.fraction * cycleDuration
         contentView.layer.add(animation, forKey: "continuousMarquee")
     }
 }
@@ -211,43 +221,94 @@ enum ContinuousMarqueeMetrics {
         TimeInterval(cycleDistance(textWidth: textWidth) / pointsPerSecond)
     }
 
-    static func cyclePhase(
-        elapsed: TimeInterval,
-        duration: TimeInterval,
-        initialDelay: TimeInterval
-    ) -> TimeInterval? {
-        guard elapsed >= initialDelay, duration > 0 else { return nil }
-        let phase = (elapsed - initialDelay).truncatingRemainder(dividingBy: duration)
-        // Floating-point remainder can be infinitesimally below a full cycle.
-        return phase >= duration - 0.000_001 ? 0 : phase
-    }
-
     static func progressKey(itemIdentity: String, title: String, resetToken: Int) -> String {
         "\(itemIdentity)|\(title)|\(resetToken)"
     }
 }
 
+/// How far a title has scrolled, shared by every label with the same progress
+/// key so the mini and expanded player titles hand one position back and forth.
+struct ContinuousMarqueeProgress: Equatable {
+    /// Seconds left before the first cycle starts.
+    var delay: TimeInterval
+    /// The part of a cycle already travelled, in 0..<1.
+    var fraction: Double
+
+    func advanced(by elapsed: TimeInterval, cycleDuration: TimeInterval) -> Self {
+        guard elapsed > delay else { return Self(delay: delay - max(0, elapsed), fraction: fraction) }
+        guard cycleDuration > 0 else { return Self(delay: 0, fraction: fraction) }
+        let travelled = fraction + (elapsed - delay) / cycleDuration
+        return Self(delay: 0, fraction: travelled - travelled.rounded(.down))
+    }
+}
+
+/// One label at a time owns a key and advances it; the rest show it paused.
 @MainActor
 private enum ContinuousMarqueeProgressStore {
+    private struct Entry {
+        var progress: ContinuousMarqueeProgress
+        var anchor: CFTimeInterval
+        var owner: ObjectIdentifier?
+        var cycleDuration: TimeInterval
+        var access: UInt64
+    }
+
     private static let capacity = 64
-    private static var entries: [String: (startTime: CFTimeInterval, access: UInt64)] = [:]
+    private static var entries: [String: Entry] = [:]
     private static var nextAccess: UInt64 = 0
 
-    static func startTime(for key: String) -> CFTimeInterval {
-        nextAccess &+= 1
-        if var entry = entries[key] {
-            entry.access = nextAccess
-            entries[key] = entry
-            return entry.startTime
-        }
+    static func run(
+        _ key: String,
+        owner: AnyObject,
+        cycleDuration: TimeInterval,
+        initialDelay: TimeInterval
+    ) -> ContinuousMarqueeProgress {
+        let now = CACurrentMediaTime()
+        var entry = current(key, at: now, initialDelay: initialDelay)
+        entry.anchor = now
+        entry.owner = ObjectIdentifier(owner)
+        entry.cycleDuration = cycleDuration
+        entries[key] = entry
+        return entry.progress
+    }
 
-        if entries.count >= capacity,
-           let leastRecentKey = entries.min(by: { $0.value.access < $1.value.access })?.key {
-            entries.removeValue(forKey: leastRecentKey)
+    /// Stops `owner` advancing the key, and returns where it is now.
+    @discardableResult
+    static func pause(_ key: String, owner: AnyObject, initialDelay: TimeInterval) -> ContinuousMarqueeProgress {
+        guard !key.isEmpty else { return ContinuousMarqueeProgress(delay: initialDelay, fraction: 0) }
+        let now = CACurrentMediaTime()
+        var entry = current(key, at: now, initialDelay: initialDelay)
+        if entry.owner == ObjectIdentifier(owner) {
+            entry.anchor = now
+            entry.owner = nil
+            entries[key] = entry
         }
-        let start = CACurrentMediaTime()
-        entries[key] = (start, nextAccess)
-        return start
+        return entry.progress
+    }
+
+    private static func current(_ key: String, at now: CFTimeInterval, initialDelay: TimeInterval) -> Entry {
+        nextAccess &+= 1
+        guard var entry = entries[key] else {
+            if entries.count >= capacity,
+               let leastRecentKey = entries.min(by: { $0.value.access < $1.value.access })?.key {
+                entries.removeValue(forKey: leastRecentKey)
+            }
+            let entry = Entry(
+                progress: ContinuousMarqueeProgress(delay: initialDelay, fraction: 0),
+                anchor: now,
+                cycleDuration: 0,
+                access: nextAccess
+            )
+            entries[key] = entry
+            return entry
+        }
+        entry.access = nextAccess
+        if entry.owner != nil {
+            entry.progress = entry.progress.advanced(by: now - entry.anchor, cycleDuration: entry.cycleDuration)
+            entry.anchor = now
+        }
+        entries[key] = entry
+        return entry
     }
 }
 
@@ -266,7 +327,8 @@ private struct ContinuousMarqueeLabelPreview: UIViewRepresentable {
             text: "A long episode title traveling continuously across this narrow player",
             font: .preferredFont(forTextStyle: .headline),
             textColor: .label,
-            isScrollingEnabled: scrolling,
+            isScrollingEnabled: true,
+            isPaused: !scrolling,
             initialDelay: 0.2,
             progressKey: "continuous-label-preview",
             leadingInset: 0

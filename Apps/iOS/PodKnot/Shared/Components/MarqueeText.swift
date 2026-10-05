@@ -8,7 +8,7 @@ struct MarqueeText: View {
     let text: String
     let uiFont: UIFont
     let textColor: UIColor
-    let isActive: Bool
+    let isPaused: Bool
     let initialDelay: TimeInterval
     let viewportStyle: MarqueeViewportStyle
     let progressIdentity: String
@@ -19,7 +19,7 @@ struct MarqueeText: View {
         _ text: String,
         uiFont: UIFont,
         textColor: UIColor = .label,
-        isActive: Bool = true,
+        isPaused: Bool = false,
         initialDelay: TimeInterval = ContinuousMarqueeMetrics.initialDelay,
         viewportStyle: MarqueeViewportStyle = .standard,
         progressIdentity: String = "default",
@@ -28,7 +28,7 @@ struct MarqueeText: View {
         self.text = text
         self.uiFont = uiFont
         self.textColor = textColor
-        self.isActive = isActive
+        self.isPaused = isPaused
         self.initialDelay = initialDelay
         self.viewportStyle = viewportStyle
         self.progressIdentity = progressIdentity
@@ -45,7 +45,8 @@ struct MarqueeText: View {
                 text: text,
                 uiFont: uiFont,
                 textColor: textColor,
-                isScrollingEnabled: isActive && !reduceMotion,
+                isScrollingEnabled: !reduceMotion,
+                isPaused: isPaused,
                 initialDelay: initialDelay,
                 progressKey: ContinuousMarqueeMetrics.progressKey(
                     itemIdentity: progressIdentity,
@@ -81,6 +82,7 @@ private struct ContinuousMarqueeText: UIViewRepresentable {
     let uiFont: UIFont
     let textColor: UIColor
     let isScrollingEnabled: Bool
+    let isPaused: Bool
     let initialDelay: TimeInterval
     let progressKey: String
     let leadingInset: CGFloat
@@ -101,6 +103,7 @@ private struct ContinuousMarqueeText: UIViewRepresentable {
             font: uiFont,
             textColor: textColor,
             isScrollingEnabled: isScrollingEnabled,
+            isPaused: isPaused,
             initialDelay: initialDelay,
             progressKey: progressKey,
             leadingInset: leadingInset
@@ -208,7 +211,7 @@ extension View {
         MarqueeText(
             "A very long episode title about adventures in unexpected places and the people we meet along the way",
             uiFont: .preferredFont(forTextStyle: .headline),
-            isActive: scrolling,
+            isPaused: !scrolling,
             initialDelay: 0.2
         )
         .frame(width: 230)

@@ -18,10 +18,10 @@ struct PlayerTitleBlock: View {
                     ofSize: UIFont.preferredFont(forTextStyle: .title2).pointSize,
                     weight: .semibold
                 ),
-                isActive: morph.chromeVisible
-                    && !morph.isMorphing,
+                isPaused: !morph.chromeVisible || morph.isMorphing,
                 viewportStyle: .expandedPlayer,
-                progressIdentity: progressIdentity("expanded-player", episodeID: episodeID),
+                // Shared with the mini player, which takes over its position.
+                progressIdentity: "player-title:\(prepared.marqueeIdentity)",
                 resetToken: Int(truncatingIfNeeded: prepared.revision)
             )
             .overlay {
@@ -34,10 +34,9 @@ struct PlayerTitleBlock: View {
                 prepared.podcastTitle,
                 uiFont: .preferredFont(forTextStyle: .title3),
                 textColor: .secondaryLabel,
-                isActive: morph.chromeVisible
-                    && !morph.isMorphing,
+                isPaused: !morph.chromeVisible || morph.isMorphing,
                 viewportStyle: .expandedPlayer,
-                progressIdentity: progressIdentity("expanded-player-podcast", episodeID: episodeID),
+                progressIdentity: "player-podcast:\(prepared.marqueeIdentity)",
                 resetToken: Int(truncatingIfNeeded: prepared.revision)
             )
             .overlay {
@@ -47,10 +46,6 @@ struct PlayerTitleBlock: View {
             }
         }
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func progressIdentity(_ prefix: String, episodeID: EpisodeID) -> String {
-        "\(prefix):\(episodeID.feedID.rawValue)|\(episodeID.guid)|\(prepared.identity.itemGeneration)"
     }
 
     private func link(

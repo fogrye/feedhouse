@@ -55,6 +55,7 @@ final class PlayerMorphCoordinator {
 
     private weak var miniRenderView: UIView?
     private weak var expandedArtworkRenderView: UIView?
+    private weak var expandedArtworkProbe: UIView?
 
     init() {}
 
@@ -188,6 +189,7 @@ final class PlayerMorphCoordinator {
                 expandedArtworkRestingFrame = frame
             }
             if let renderView { expandedArtworkRenderView = renderView }
+            if let probe { expandedArtworkProbe = probe }
         }
     }
 
@@ -206,6 +208,14 @@ final class PlayerMorphCoordinator {
         expandedArtworkFrame = frame
         expandedArtworkRestingFrame = frame
         return frame
+    }
+
+    /// The expanded artwork slot in `view`'s coordinates, from model-layer
+    /// frames, so it reads the settled layout even while a morph moves `view`.
+    func expandedArtworkFrame(in view: UIView) -> CGRect? {
+        guard let expandedArtworkProbe, expandedArtworkProbe.window != nil else { return nil }
+        let frame = expandedArtworkProbe.convert(expandedArtworkProbe.bounds, to: view)
+        return frame.isEmpty ? nil : frame
     }
 
     static func grabberOpacity(for fraction: CGFloat) -> CGFloat {

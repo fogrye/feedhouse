@@ -25,8 +25,19 @@ struct MiniPlayerChromeModel: Equatable {
     let controlSymbol: String
     let controlLabel: String
     let artworkKey: String
+    /// The title's marquee key, shared with the expanded player's title.
+    let titleProgressIdentity: String
+    let titleResetToken: Int
     let placement: MiniPlayerChromePlacement
     let primary: Color
+}
+
+extension PreparedSnapshot {
+    /// Identifies the prepared item for marquee progress shared across views.
+    var marqueeIdentity: String {
+        let identity = self.identity
+        return "\(identity.episodeID.feedID.rawValue)|\(identity.episodeID.guid)|\(identity.itemGeneration)"
+    }
 }
 
 struct MiniPlayer: View {
@@ -59,11 +70,7 @@ struct MiniPlayer: View {
             MiniPlayerChrome(
                 model: model,
                 showsArtwork: true,
-                marqueeActive: !morph.miniRenderEndpointHidden,
-                marqueeProgressIdentity: "\(prepared.identity.episodeID.feedID.rawValue)|"
-                    + "\(prepared.identity.episodeID.guid)|"
-                    + "\(prepared.identity.itemGeneration)",
-                marqueeResetToken: Int(truncatingIfNeeded: prepared.revision),
+                marqueePaused: morph.miniRenderEndpointHidden,
                 artwork: AnyView(
                     PreparedArtworkView(
                         prepared: prepared,
@@ -117,6 +124,8 @@ struct MiniPlayer: View {
             controlLabel: miniControlLabel,
             artworkKey: prepared.artworkURL?.absoluteString
                 ?? "\(prepared.identity.itemGeneration)-\(prepared.revision)",
+            titleProgressIdentity: "player-title:\(prepared.marqueeIdentity)",
+            titleResetToken: Int(truncatingIfNeeded: prepared.revision),
             placement: placement,
             primary: primary
         )
@@ -195,9 +204,8 @@ private struct MiniPlayerProgressBar: View {
 struct MiniPlayerChrome: View {
     let model: MiniPlayerChromeModel
     let showsArtwork: Bool
-    let marqueeActive: Bool
-    let marqueeProgressIdentity: String
-    let marqueeResetToken: Int
+    /// Holds the title's scroll position while the player morphs.
+    let marqueePaused: Bool
     let artwork: AnyView
     let reportsMorphEndpoint: Bool
     let onOpen: () -> Void
@@ -222,10 +230,10 @@ struct MiniPlayerChrome: View {
                                 ofSize: UIFont.preferredFont(forTextStyle: .subheadline).pointSize,
                                 weight: .regular
                             ),
-                            isActive: marqueeActive,
+                            isPaused: marqueePaused,
                             viewportStyle: .miniPlayer,
-                            progressIdentity: "mini-player:\(marqueeProgressIdentity)",
-                            resetToken: marqueeResetToken
+                            progressIdentity: model.titleProgressIdentity,
+                            resetToken: model.titleResetToken
                         )
                         .accessibilityHidden(true)
                         .frame(width: inline ? 182 : nil, alignment: .leading)
@@ -343,13 +351,13 @@ struct PreparedArtworkView: View {
                         controlSymbol: playing ? "pause.fill" : "play.fill",
                         controlLabel: playing ? "Pause" : "Play",
                         artworkKey: "preview-artwork",
+                        titleProgressIdentity: "mini-chrome-preview",
+                        titleResetToken: 0,
                         placement: placement,
                         primary: AppTheme.primary
                     ),
                     showsArtwork: true,
-                    marqueeActive: true,
-                    marqueeProgressIdentity: "mini-chrome-preview",
-                    marqueeResetToken: 0,
+                    marqueePaused: false,
                     artwork: AnyView(
                         PreparedArtworkView(prepared: context.prepared, cornerRadius: ArtworkView.cornerRadius(for: 38))
                     ),
