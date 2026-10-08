@@ -150,7 +150,7 @@ struct WatchPlayerView: View {
         .padding(2)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Playback progress")
-        .accessibilityValue(String(Int(position)))
+        .accessibilityValue(String(position.isFinite ? Int(position) : 0))
         .accessibilityIdentifier("watch.player.progress")
         .allowsHitTesting(false)
     }

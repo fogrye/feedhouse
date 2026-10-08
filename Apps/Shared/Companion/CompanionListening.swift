@@ -43,15 +43,20 @@ final class CompanionListeningInbox {
     private let library: LibraryStore
     private let defaultsKey: String
     private let activeEpisode: @MainActor () -> EpisodeID?
+    private let keepsMissingEpisodes: Bool
     private var pending: [CompanionListeningUpdate]
     private var isApplying = false
 
+    /// The iPhone keeps an update for an episode it doesn't have yet: the watch's own feed refresh can get ahead
+    /// of it. The watch drops one, since it holds only the iPhone's window and the catalog brings the state of
+    /// any episode it adds.
     init(
-        library: LibraryStore, defaultsKey: String, restoring: Bool,
+        library: LibraryStore, defaultsKey: String, restoring: Bool, keepsMissingEpisodes: Bool,
         activeEpisode: @escaping @MainActor () -> EpisodeID?
     ) {
         self.library = library
         self.defaultsKey = defaultsKey
+        self.keepsMissingEpisodes = keepsMissingEpisodes
         self.activeEpisode = activeEpisode
         pending = restoring
             ? (UserDefaults.standard.data(forKey: defaultsKey))
@@ -74,17 +79,23 @@ final class CompanionListeningInbox {
         for update in pending.prefix(count) {
             do {
                 let applied = try await library.applyCompanionListening(update, activeEpisode: activeEpisode)
-                if !applied { retained.append(update) }
+                if !applied && keeps(update) { retained.append(update) }
             } catch { retained.append(update) }
         }
         pending = retained + Array(pending.dropFirst(count))
         persist()
     }
 
-    /// Sends every episode's listening state to the paired device, 30 at a time.
-    func export(to session: CompanionSession) {
+    /// An update for a podcast this library doesn't follow can never apply.
+    private func keeps(_ update: CompanionListeningUpdate) -> Bool {
+        guard library.podcast(feedID: update.episodeID.feedID) != nil else { return false }
+        return keepsMissingEpisodes || library.episode(id: update.episodeID) != nil
+    }
+
+    /// Sends the listening state of every episode, or of `only` those, to the paired device, 30 at a time.
+    func export(to session: CompanionSession, only episodeIDs: Set<EpisodeID>? = nil) {
         let states = library.snapshot.episodes.compactMap { episode -> CompanionListeningUpdate? in
-            guard episode.listening.updatedAt != nil else { return nil }
+            guard episode.listening.updatedAt != nil, episodeIDs?.contains(episode.id) ?? true else { return nil }
             return .init(episodeID: episode.id, state: episode.listening)
         }
         for start in stride(from: 0, to: states.count, by: 30) {

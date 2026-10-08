@@ -9,7 +9,10 @@ final class PhoneCompanion {
     private let player: PlayerProxy
     private let controller: PlaybackController
     private let inbox: CompanionListeningInbox
-    private var lastFeeds: [URL] = []
+    /// The content of the catalog the watch last got, and the episodes in it.
+    private var lastCatalog: [Podcast]?
+    private var catalogEpisodeIDs: Set<EpisodeID> = []
+    private var catalogTask: Task<Void, Never>?
     private var lastPublished: CompanionRemoteSnapshot?
     private var lastPublishedAt = Date.distantPast
 
@@ -21,7 +24,8 @@ final class PhoneCompanion {
             !ProcessInfo.processInfo.arguments.contains("--phone-companion-paired-smoke") {
             session = CompanionSession(testFixture: nil)
             inbox = CompanionListeningInbox(
-                library: library, defaultsKey: pendingKey, restoring: false, activeEpisode: activeEpisode
+                library: library, defaultsKey: pendingKey, restoring: false, keepsMissingEpisodes: true,
+                activeEpisode: activeEpisode
             )
             self.library = library
             self.player = player
@@ -34,7 +38,8 @@ final class PhoneCompanion {
         self.player = player
         self.controller = controller
         inbox = CompanionListeningInbox(
-            library: library, defaultsKey: pendingKey, restoring: true, activeEpisode: activeEpisode
+            library: library, defaultsKey: pendingKey, restoring: true, keepsMissingEpisodes: true,
+            activeEpisode: activeEpisode
         )
     }
 
@@ -44,10 +49,11 @@ final class PhoneCompanion {
             guard let self else { return CompanionReply(snapshot: nil, error: "Player unavailable.") }
             return await self.execute(command)
         }
-        session.onActivated = { [weak self] in self?.export() }
+        session.onActivated = { [weak self] isNewSession in self?.export(resend: isNewSession) }
         library.onCompanionListeningChanged = { [weak self] change in
-            guard change.origin != .companion else { return }
-            self?.session.transferListening([.init(episodeID: change.episodeID, state: change.newState)])
+            // The watch holds only the catalog's episodes; others reach it with the catalog that adds them.
+            guard let self, change.origin != .companion, self.catalogEpisodeIDs.contains(change.episodeID) else { return }
+            self.session.transferListening([.init(episodeID: change.episodeID, state: change.newState)])
         }
         session.start()
         controller.onCompanionClock = { [weak self] in self?.publishObserved() }
@@ -95,15 +101,19 @@ final class PhoneCompanion {
         }
     }
 
+    /// Follows, metadata and episode membership; not playback progress, which would rebuild the catalog on
+    /// every checkpoint.
     private func observeLibrary() {
         withObservationTracking {
-            _ = library.snapshot.podcasts
-            _ = library.snapshot.episodes
+            _ = library.podcasts
+            _ = library.recentEpisodeIDs
+            _ = player.queue
+            _ = player.prepared
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.observeLibrary()
-                self.exportFeedsIfChanged()
+                self.exportCatalog()
                 await self.inbox.apply()
             }
         }
@@ -173,6 +183,13 @@ final class PhoneCompanion {
                 return CompanionReply(snapshot: snapshot(), error: "Unsupported playback speed.")
             }
             player.setRate(rate)
+        case .sendCatalog:
+            exportCatalog(immediately: true, resend: true)
+        case .episodes(let feedID, let date, let limit):
+            let page = try? await library.companionPage(feedID: feedID, before: date, limit: max(1, min(limit, 50)))
+            if let page { catalogEpisodeIDs.formUnion(page.episodeIDs) }
+            return CompanionReply(snapshot: snapshot(), error: page == nil ? "iPhone couldn't read the library." : nil,
+                                  page: page)
         }
         publishObserved(force: true)
         if let error = player.actionError {
@@ -181,17 +198,28 @@ final class PhoneCompanion {
         return CompanionReply(snapshot: snapshot(), error: nil)
     }
 
-    private func export() {
+    /// The watch coming back into reach gets only what changed; a new session or install gets everything again.
+    private func export(resend: Bool) {
         session.publish(snapshot())
-        exportFeedsIfChanged(force: true)
-        inbox.export(to: session)
+        exportCatalog(immediately: true, resend: resend)
     }
 
-    private func exportFeedsIfChanged(force: Bool = false) {
-        let feeds = library.snapshot.podcasts.map(\.requestedURL)
-        guard force || feeds != lastFeeds else { return }
-        lastFeeds = feeds
-        session.transferFeeds(feeds)
+    /// Debounced by default: a refresh or a sync changes the library in bursts, and each catalog reads every
+    /// followed feed. The catalog travels only when its content changed, unless `resend`.
+    private func exportCatalog(immediately: Bool = false, resend: Bool = false) {
+        catalogTask?.cancel()
+        catalogTask = Task { [weak self] in
+            if !immediately { try? await Task.sleep(for: .seconds(5)) }
+            guard !Task.isCancelled, let self,
+                  let catalog = try? await self.library.companionCatalog(perFeed: 10) else { return }
+            if resend || catalog.contentKey != self.lastCatalog {
+                self.lastCatalog = catalog.contentKey
+                self.session.transferCatalog(catalog)
+            }
+            // The watch keeps episodes from earlier catalogs and pages, so they stay in the set.
+            self.catalogEpisodeIDs.formUnion(catalog.episodeIDs)
+            if immediately { self.inbox.export(to: self.session, only: self.catalogEpisodeIDs) }
+        }
     }
 
     private func enqueue(_ updates: [CompanionListeningUpdate]) {

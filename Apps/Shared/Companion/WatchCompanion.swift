@@ -8,19 +8,16 @@ final class WatchCompanion {
     let session: CompanionSession
     private let library: LibraryStore
     private let player: WatchPlayer
-    private let rss: RSSClient
     private let inbox: CompanionListeningInbox
-    private var pendingFeeds: Set<URL>
-    private var importing = Set<URL>()
-    private let pendingFeedsKey = "FeedHouse.watch.companion.pendingFeeds"
+    /// When the iPhone last sent its catalog. The watch's own feed refresh waits while it is recent.
+    static let lastCatalogKey = "FeedHouse.watch.companion.lastCatalogAt"
     #if DEBUG
     private let isUITesting: Bool
     #endif
 
-    init(library: LibraryStore, player: WatchPlayer, rss: RSSClient = RSSClient()) {
+    init(library: LibraryStore, player: WatchPlayer) {
         self.library = library
         self.player = player
-        self.rss = rss
         let pendingKey = "FeedHouse.watch.companion.pendingListening"
         let activeEpisode: @MainActor () -> EpisodeID? = { [weak player] in player?.activeEpisodeID }
         #if DEBUG
@@ -46,28 +43,36 @@ final class WatchCompanion {
             } else { fixture = nil }
             session = CompanionSession(testFixture: fixture)
             inbox = CompanionListeningInbox(
-                library: library, defaultsKey: pendingKey, restoring: false, activeEpisode: activeEpisode
+                library: library, defaultsKey: pendingKey, restoring: false, keepsMissingEpisodes: false,
+                activeEpisode: activeEpisode
             )
-            pendingFeeds = []
             return
         }
         #endif
         session = CompanionSession()
         inbox = CompanionListeningInbox(
-            library: library, defaultsKey: pendingKey, restoring: true, activeEpisode: activeEpisode
+            library: library, defaultsKey: pendingKey, restoring: true, keepsMissingEpisodes: false,
+            activeEpisode: activeEpisode
         )
-        pendingFeeds = Set(
-            (UserDefaults.standard.data(forKey: pendingFeedsKey))
-                .flatMap { try? JSONDecoder().decode([URL].self, from: $0) } ?? []
-        )
+    }
+
+    static var catalogIsRecent: Bool {
+        let last = UserDefaults.standard.double(forKey: lastCatalogKey)
+        return Date().timeIntervalSince1970 - last < 6 * 3600
     }
 
     func start() {
         session.onListening = { [weak self] updates in self?.enqueue(updates) }
-        session.onFeeds = { [weak self] feeds in self?.enqueueFeeds(feeds) }
-        session.onActivated = { [weak self] in
+        session.onCatalog = { [weak self] catalog in
+            Task { await self?.importCatalog(catalog) }
+        }
+        session.onActivated = { [weak self] _ in
             guard let self else { return }
             self.inbox.export(to: self.session)
+            // An app update never reports a new install to the iPhone, so a reset library asks for its catalog.
+            if UserDefaults.standard.double(forKey: Self.lastCatalogKey) == 0 && self.session.isReachable {
+                Task { await self.session.requestCatalog() }
+            }
         }
         library.onCompanionListeningChanged = { [weak self] change in
             guard change.origin != .companion else { return }
@@ -76,18 +81,32 @@ final class WatchCompanion {
         session.start()
         observePlayer()
         observeLibrary()
-        Task {
-            await applyPending()
-            await importFeeds()
-        }
+        Task { await applyPending() }
     }
 
     func activate() {
         session.activate()
-        Task {
-            await applyPending()
-            await importFeeds()
+        Task { await applyPending() }
+    }
+
+    /// Older episodes of one podcast from the iPhone, after the oldest the watch has.
+    func loadMore(_ feedID: FeedID) async {
+        let oldest = library.snapshot.episodes.lazy.filter { $0.id.feedID == feedID }
+            .compactMap(\.publicationDate).min() ?? .distantFuture
+        guard let page = await session.page(of: feedID, before: oldest) else { return }
+        await importCatalog(page)
+    }
+
+    private func importCatalog(_ catalog: CompanionCatalog) async {
+        do {
+            try await library.importCompanionCatalog(catalog, activeEpisodeID: player.activeEpisodeID)
+            if catalog.complete {
+                UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.lastCatalogKey)
+            }
+        } catch {
+            session.reportImportFailure(error)
         }
+        await applyPending()
     }
 
     private func observePlayer() {
@@ -124,39 +143,6 @@ final class WatchCompanion {
         if isUITesting { return }
         #endif
         await inbox.apply()
-    }
-
-    private func enqueueFeeds(_ feeds: [URL]) {
-        pendingFeeds.formUnion(feeds)
-        persistPendingFeeds()
-        Task { await importFeeds() }
-    }
-
-    private func persistPendingFeeds() {
-        if pendingFeeds.isEmpty { UserDefaults.standard.removeObject(forKey: pendingFeedsKey) }
-        else { UserDefaults.standard.set(try? JSONEncoder().encode(Array(pendingFeeds)), forKey: pendingFeedsKey) }
-    }
-
-    private func importFeeds() async {
-        #if DEBUG
-        if isUITesting { return }
-        #endif
-        for url in pendingFeeds {
-            if library.podcast(url: url) != nil {
-                pendingFeeds.remove(url)
-                persistPendingFeeds()
-                continue
-            }
-            guard importing.insert(url).inserted else { continue }
-            defer { importing.remove(url) }
-            // The watch fetches the public feed itself; enclosure downloads always stay local.
-            if case .modified(let podcast, _) = try? await rss.fetch(url: url),
-               (try? await library.follow(podcast)) != nil {
-                pendingFeeds.remove(url)
-                persistPendingFeeds()
-                await applyPending()
-            }
-        }
     }
 }
 #endif

@@ -40,6 +40,7 @@ final class WatchRuntime {
             return WatchRuntime(library: library, downloads: downloads, rss: WatchFixtures.rssClient())
         }
         #endif
+        try resetForCatalog()
         let library = try await LibraryStore.open()
         // A watch-only background identifier keeps transfers independent of iPhone transfers.
         let configuration = URLSessionConfiguration.background(
@@ -51,7 +52,26 @@ final class WatchRuntime {
         return WatchRuntime(library: library, downloads: downloads, rss: RSSClient())
     }
 
-    func refresh(feedID: FeedID? = nil) async throws {
+    /// Libraries from before the iPhone's catalog have their own feed IDs, which match nothing on the iPhone.
+    /// Removed once, before the store opens, and rebuilt from the next catalog.
+    private static func resetForCatalog() throws {
+        let key = "FeedHouse.watch.catalogVersion"
+        guard UserDefaults.standard.integer(forKey: key) < 1 else { return }
+        let support = URL.applicationSupportDirectory
+        for name in ["Library.store", "Library.store-shm", "Library.store-wal", "Downloads"] {
+            let url = support.appendingPathComponent(name)
+            if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+        }
+        for stale in ["FeedHouse.watch.companion.pendingListening", "FeedHouse.watch.companion.pendingFeeds"] {
+            UserDefaults.standard.removeObject(forKey: stale)
+        }
+        UserDefaults.standard.set(1, forKey: key)
+    }
+
+    /// On its own the watch checks feeds only while the iPhone hasn't sent a catalog for a while; a refresh the
+    /// listener asks for always runs. It keeps only a feed's newest episodes.
+    func refresh(feedID: FeedID? = nil, force: Bool = false) async throws {
+        guard force || feedID != nil || !WatchCompanion.catalogIsRecent else { return }
         let date = Date()
         let candidates = try await library.feedRefreshCandidates(now: date,
                                                                   feedIDs: feedID.map { [$0] },
@@ -67,7 +87,7 @@ final class WatchRuntime {
                 switch outcome {
                 case .modified(let podcast, let metadata):
                     try await library.commitFeedRefresh(feedID: candidate.feedID,
-                                                        outcome: .modified(podcast, metadata), at: Date(),
+                                                        outcome: .modified(Self.newest(podcast), metadata), at: Date(),
                                                         alertsAuthorized: false)
                 case .notModified(let metadata):
                     try await library.commitFeedRefresh(feedID: candidate.feedID,
@@ -87,6 +107,17 @@ final class WatchRuntime {
                 throw error
             }
         }
+    }
+
+    /// Episodes the feed no longer lists stay stored, so dropping the older ones here never removes any.
+    private static func newest(_ podcast: Podcast) -> Podcast {
+        Podcast(requestedURL: podcast.requestedURL, effectiveURL: podcast.effectiveURL, title: podcast.title,
+                author: podcast.author, description: podcast.description, artworkURL: podcast.artworkURL,
+                websiteURL: podcast.websiteURL, categories: podcast.categories, copyright: podcast.copyright,
+                declaredGUID: podcast.declaredGUID, language: podcast.language,
+                episodes: Array(podcast.episodes
+                    .sorted { ($0.publicationDate ?? .distantPast) > ($1.publicationDate ?? .distantPast) }
+                    .prefix(10)))
     }
 
     func background() async {

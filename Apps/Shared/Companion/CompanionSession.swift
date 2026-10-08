@@ -25,6 +25,10 @@ struct CompanionRemoteSnapshot: Codable, Equatable, Sendable {
 enum CompanionCommand: Codable, Sendable {
     case play, pause, skip(TimeInterval), select(EpisodeID), takeOverIfIdle(EpisodeID, TimeInterval)
     case setRate(Double)
+    /// A page of one podcast's episodes older than the date, for the watch's "Load more".
+    case episodes(FeedID, before: Date, limit: Int)
+    /// The watch has no catalog yet (a fresh or reset library) and asks for one.
+    case sendCatalog
 }
 
 enum CompanionPlaybackRate {
@@ -35,12 +39,12 @@ enum CompanionPlaybackRate {
 struct CompanionReply: Codable {
     let snapshot: CompanionRemoteSnapshot?
     let error: String?
+    var page: CompanionCatalog?
 }
 
 private enum CompanionPacket: Codable {
     case remote(CompanionRemoteSnapshot)
     case listening([CompanionListeningUpdate])
-    case feeds([URL])
 }
 
 @MainActor @Observable
@@ -52,9 +56,11 @@ final class CompanionSession {
     private(set) var transportError: String?
 
     @ObservationIgnored var onListening: (@MainActor ([CompanionListeningUpdate]) -> Void)?
-    @ObservationIgnored var onFeeds: (@MainActor ([URL]) -> Void)?
+    @ObservationIgnored var onCatalog: (@MainActor (CompanionCatalog) -> Void)?
     @ObservationIgnored var onCommand: (@MainActor (CompanionCommand) async -> CompanionReply)?
-    @ObservationIgnored var onActivated: (@MainActor () -> Void)?
+    /// `true` after session activation or a new watch install, when the other side may have nothing yet;
+    /// `false` when the paired device only came back into reach.
+    @ObservationIgnored var onActivated: (@MainActor (_ isNewSession: Bool) -> Void)?
 
     @ObservationIgnored private let connectivity: WCSession?
     @ObservationIgnored private var delegate: CompanionWCDelegate?
@@ -126,19 +132,17 @@ final class CompanionSession {
         } catch { transportError = error.localizedDescription }
     }
 
-    func transferFeeds(_ feeds: [URL]) {
-        for start in stride(from: 0, to: feeds.count, by: 40) {
-            transfer(.feeds(Array(feeds[start..<min(start + 40, feeds.count)])))
-        }
-    }
-
-    private func transfer(_ packet: CompanionPacket) {
+    /// A file transfer has no size limit and queues while the watch is away. Only the newest catalog matters, so
+    /// an undelivered older one is cancelled.
+    func transferCatalog(_ catalog: CompanionCatalog) {
         guard let connectivity, canDeliver else { return }
         do {
-            connectivity.transferUserInfo(["packet": try JSONEncoder().encode(packet)])
-        } catch {
-            transportError = error.localizedDescription
-        }
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent("companion-catalog-\(UUID().uuidString).json")
+            try JSONEncoder().encode(catalog).write(to: url)
+            for transfer in connectivity.outstandingFileTransfers { transfer.cancel() }
+            connectivity.transferFile(url, metadata: nil)
+        } catch { transportError = error.localizedDescription }
     }
 
     func play() async { await send(.play) }
@@ -149,48 +153,57 @@ final class CompanionSession {
     func takeOverIfIdle(_ id: EpisodeID, at position: TimeInterval) async {
         await send(.takeOverIfIdle(id, position))
     }
+    func requestCatalog() async { await send(.sendCatalog) }
+    func page(of feedID: FeedID, before date: Date) async -> CompanionCatalog? {
+        await send(.episodes(feedID, before: date, limit: 20))?.page
+    }
 
-    private func send(_ command: CompanionCommand) async {
+    @discardableResult
+    private func send(_ command: CompanionCommand) async -> CompanionReply? {
         #if DEBUG
         if testFixtureEnabled {
             guard let current = remote else {
                 commandError = "iPhone is not reachable. Open FeedHouse on iPhone to use the remote."
-                return
+                return nil
             }
             let reply = CompanionFixtureCommands.apply(command, to: current)
             commandError = reply.error
             if reply.error == nil { remote = reply.snapshot }
-            return
+            return reply
         }
         #endif
         guard let connectivity, connectivity.activationState == .activated, connectivity.isReachable else {
             commandError = "iPhone is not reachable. Open FeedHouse on iPhone to use the remote."
             isReachable = false
-            return
+            return nil
         }
-        guard !isCommandPending else { return }
+        guard !isCommandPending else { return nil }
         isCommandPending = true
         commandError = nil
         defer { isCommandPending = false }
         do {
             let payload = try JSONEncoder().encode(command)
+            // WatchConnectivity calls both handlers on its own queue: `@Sendable` keeps them from inheriting
+            // main-actor isolation, which would trap there.
             let reply = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data?, Error>) in
-                connectivity.sendMessage(["command": payload], replyHandler: {
-                    continuation.resume(returning: $0["reply"] as? Data)
-                }, errorHandler: {
-                    continuation.resume(throwing: $0)
+                connectivity.sendMessage(["command": payload], replyHandler: { @Sendable message in
+                    continuation.resume(returning: message["reply"] as? Data)
+                }, errorHandler: { @Sendable error in
+                    continuation.resume(throwing: error)
                 })
             }
             guard let data = reply else {
                 commandError = "iPhone returned an invalid response."
-                return
+                return nil
             }
             let acknowledgement = try JSONDecoder().decode(CompanionReply.self, from: data)
             commandError = acknowledgement.error
-            if acknowledgement.error == nil { remote = acknowledgement.snapshot }
+            if acknowledgement.error == nil, let snapshot = acknowledgement.snapshot { remote = snapshot }
+            return acknowledgement
         } catch {
             commandError = error.localizedDescription
             updateReachability()
+            return nil
         }
     }
 
@@ -209,14 +222,14 @@ final class CompanionSession {
     fileprivate func watchStateChanged() {
         let deliverable = canDeliver
         defer { wasDeliverable = deliverable }
-        if deliverable && !wasDeliverable { onActivated?() }
+        if deliverable && !wasDeliverable { onActivated?(true) }
     }
     #endif
 
     fileprivate func updateReachability() {
         let wasReachable = isReachable
         isReachable = connectivity?.activationState == .activated && connectivity?.isReachable == true
-        if isReachable && !wasReachable { onActivated?() }
+        if isReachable && !wasReachable { onActivated?(false) }
     }
 
     fileprivate func activated(error: Error?) {
@@ -226,7 +239,7 @@ final class CompanionSession {
         guard error == nil else { return }
         wasDeliverable = canDeliver
         if let data = connectivity?.receivedApplicationContext["packet"] as? Data { receive(data) }
-        if !isReachable || wasReachable { onActivated?() }
+        if !isReachable || wasReachable { onActivated?(true) }
     }
 
     fileprivate func receive(_ data: Data) {
@@ -234,9 +247,15 @@ final class CompanionSession {
             switch try JSONDecoder().decode(CompanionPacket.self, from: data) {
             case .remote(let snapshot): remote = snapshot
             case .listening(let updates): onListening?(updates)
-            case .feeds(let urls): onFeeds?(urls)
             }
         } catch { transportError = error.localizedDescription }
+    }
+
+    func reportImportFailure(_ error: Error) { transportError = error.localizedDescription }
+
+    fileprivate func receiveCatalog(_ data: Data) {
+        do { onCatalog?(try JSONDecoder().decode(CompanionCatalog.self, from: data)) }
+        catch { transportError = error.localizedDescription }
     }
 
     fileprivate func handle(_ data: Data) async -> Data {
@@ -270,6 +289,16 @@ private final class CompanionWCDelegate: NSObject, WCSessionDelegate {
     func session(_ session: WCSession, didReceiveUserInfo info: [String: Any]) {
         guard let data = info["packet"] as? Data else { return }
         Task { @MainActor [weak owner] in owner?.receive(data) }
+    }
+
+    /// The received file is deleted when this returns, so it is read here, before hopping to the main actor.
+    func session(_ session: WCSession, didReceive file: WCSessionFile) {
+        guard let data = try? Data(contentsOf: file.fileURL) else { return }
+        Task { @MainActor [weak owner] in owner?.receiveCatalog(data) }
+    }
+
+    func session(_ session: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: Error?) {
+        try? FileManager.default.removeItem(at: fileTransfer.file.fileURL)
     }
 
     func session(_ session: WCSession, didReceiveMessage message: [String: Any],
@@ -342,6 +371,10 @@ enum CompanionFixtureCommands {
                 return .init(snapshot: current, error: "Unsupported playback speed.")
             }
             next.rate = requested
+        case .episodes:
+            return CompanionReply(snapshot: current, error: nil, page: CompanionCatalog(feeds: [], complete: false))
+        case .sendCatalog:
+            return CompanionReply(snapshot: current, error: nil)
         }
         return CompanionReply(snapshot: next, error: nil)
     }

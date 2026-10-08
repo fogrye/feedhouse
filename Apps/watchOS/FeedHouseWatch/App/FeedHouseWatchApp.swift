@@ -55,7 +55,7 @@ private final class WatchAppModel {
         defer { isLoading = false }
         do {
             let runtime = try await WatchRuntime.load()
-            let companion = WatchCompanion(library: runtime.library, player: runtime.player, rss: runtime.rss)
+            let companion = WatchCompanion(library: runtime.library, player: runtime.player)
             self.runtime = runtime
             self.companion = companion
             delegate.connect(runtime)
@@ -78,7 +78,8 @@ private struct WatchRootView: View {
                 .navigationDestination(for: WatchRoute.self) { route in
                     switch route {
                     case .library: WatchLibraryView(runtime: runtime)
-                    case .podcast(let feedID): WatchPodcastView(feedID: feedID, runtime: runtime)
+                    case .list(let list): WatchEpisodeListView(list: list, runtime: runtime)
+                    case .podcast(let feedID): WatchPodcastView(feedID: feedID, runtime: runtime, companion: companion)
                     case .episode(let id): WatchEpisodeView(episodeID: id, runtime: runtime, companion: companion)
                     case .downloads: WatchDownloadsView(runtime: runtime)
                     case .player: WatchPlayerView(runtime: runtime, companion: companion)

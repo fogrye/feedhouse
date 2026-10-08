@@ -286,6 +286,45 @@ final class LibraryWorkTests: XCTestCase {
         }
     }
 
+    /// The iPhone reads each followed feed's newest episodes by a limited fetch, never a whole feed.
+    @MainActor
+    func testBuildingTheWatchCatalog() async throws {
+        try await assertWorkIndependentOfLibrarySize { store, _ in
+            await store.resetWork()
+            _ = try await store.companionCatalog(perFeed: 10)
+        }
+    }
+
+    @MainActor
+    func testImportingTheWatchCatalog() async throws {
+        let phone = try await LibraryStore.open(inMemory: true)
+        _ = try await phone.follow(podcast("fresh", guids: (0..<40).map { "f\($0)" }))
+        let catalog = try await phone.companionCatalog(perFeed: 10)
+        // One transaction follows a podcast and unfollows the two the catalog leaves out.
+        try await assertWorkIndependentOfLibrarySize(maxFetchCalls: 30, maxSavedModels: 40) { watch, _ in
+            await watch.resetWork()
+            try await watch.importCompanionCatalog(catalog, activeEpisodeID: nil)
+        }
+    }
+
+    /// The watch keeps the iPhone's feed ID, so episode IDs match on both; an unchanged catalog writes nothing.
+    @MainActor
+    func testWatchCatalogKeepsTheIPhoneFeedIDAndAnUnchangedOneSavesNothing() async throws {
+        let phone = try await LibraryStore.open(inMemory: true)
+        let followed = try await phone.follow(podcast("big", guids: (0..<40).map { "e\($0)" }))
+        let feedID = try XCTUnwrap(followed.newFeedID)
+        let catalog = try await phone.companionCatalog(perFeed: 10)
+        let watch = try await LibraryStore.open(inMemory: true)
+        try await watch.importCompanionCatalog(catalog, activeEpisodeID: nil)
+        XCTAssertEqual(watch.podcasts.map(\.feedID), [feedID])
+        XCTAssertEqual(Set(watch.allEpisodes.map(\.id.guid)), Set((0..<10).map { "e\($0)" }))
+        await watch.resetWork()
+        try await watch.importCompanionCatalog(catalog, activeEpisodeID: nil)
+        let work = await watch.work()
+        XCTAssertEqual(work.savedModels, 0)
+        XCTAssertEqual(work.snapshotRebuilds, 0)
+    }
+
     /// Importing pre-account sync state indexes the episodes once, however many actions it carries.
     @MainActor
     func testLegacyImportReadsEachEpisodeOnce() async throws {
