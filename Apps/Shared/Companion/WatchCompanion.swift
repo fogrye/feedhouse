@@ -1,7 +1,7 @@
 #if os(watchOS)
 import Foundation
 import Observation
-import PodKnotCore
+import FeedHouseCore
 
 @MainActor
 final class WatchCompanion {
@@ -12,7 +12,7 @@ final class WatchCompanion {
     private let inbox: CompanionListeningInbox
     private var pendingFeeds: Set<URL>
     private var importing = Set<URL>()
-    private let pendingFeedsKey = "PodKnot.watch.companion.pendingFeeds"
+    private let pendingFeedsKey = "FeedHouse.watch.companion.pendingFeeds"
     #if DEBUG
     private let isUITesting: Bool
     #endif
@@ -21,7 +21,7 @@ final class WatchCompanion {
         self.library = library
         self.player = player
         self.rss = rss
-        let pendingKey = "PodKnot.watch.companion.pendingListening"
+        let pendingKey = "FeedHouse.watch.companion.pendingListening"
         let activeEpisode: @MainActor () -> EpisodeID? = { [weak player] in player?.activeEpisodeID }
         #if DEBUG
         let arguments = ProcessInfo.processInfo.arguments

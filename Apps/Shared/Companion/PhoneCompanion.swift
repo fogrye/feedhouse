@@ -1,6 +1,6 @@
 #if os(iOS)
 import Foundation
-import PodKnotCore
+import FeedHouseCore
 
 @MainActor
 final class PhoneCompanion {
@@ -14,10 +14,10 @@ final class PhoneCompanion {
     private var lastPublishedAt = Date.distantPast
 
     init(library: LibraryStore, player: PlayerProxy, controller: PlaybackController) {
-        let pendingKey = "PodKnot.phone.companion.pendingListening"
+        let pendingKey = "FeedHouse.phone.companion.pendingListening"
         let activeEpisode: @MainActor () -> EpisodeID? = { [weak controller] in controller?.activeEpisodeID }
         #if DEBUG
-        if ProcessInfo.processInfo.environment["PODKNOT_UI_TESTING"] == "1" &&
+        if ProcessInfo.processInfo.environment["FEEDHOUSE_UI_TESTING"] == "1" &&
             !ProcessInfo.processInfo.arguments.contains("--phone-companion-paired-smoke") {
             session = CompanionSession(testFixture: nil)
             inbox = CompanionListeningInbox(

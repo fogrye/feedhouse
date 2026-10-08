@@ -1,15 +1,15 @@
 included:
-  - Apps/iOS/PodKnot
-  - Apps/watchOS/PodKnotWatch
+  - Apps/iOS/FeedHouse
+  - Apps/watchOS/FeedHouseWatch
   - Apps/Shared/Companion
-  - Packages/PodKnotCore/Sources
-  - Tests/PodKnotTests
-  - Tests/PodKnotUITests
-  - Tests/PodKnotWatchUITests
-  - Packages/PodKnotCore/Tests
+  - Packages/FeedHouseCore/Sources
+  - Tests/FeedHouseTests
+  - Tests/FeedHouseUITests
+  - Tests/FeedHouseWatchUITests
+  - Packages/FeedHouseCore/Tests
 excluded:
   - .build
-  - Packages/PodKnotCore/.build
+  - Packages/FeedHouseCore/.build
 only_rules:
   - duplicate_conditions
   - duplicate_enum_cases

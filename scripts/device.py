@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Build, test, seed and profile PodKnot QA on a physical iPhone, beside the listener's own app.
+"""Build, test, seed and profile FeedHouse QA on a physical iPhone, beside the listener's own app.
 
-QA builds use the bundle ID xyz.kuvshynov.PodKnot.qa (and .qa.watchkitapp), so fixture launches, UI tests
-and experiments never touch xyz.kuvshynov.PodKnot.next's library, settings or keychain. The listener's app is
+QA builds use the bundle ID xyz.kuvshynov.FeedHouse.qa (and .qa.watchkitapp), so fixture launches, UI tests
+and experiments never touch xyz.kuvshynov.FeedHouse's library, settings or keychain. The listener's app is
 only ever read (seed-library). Needs to run outside the agent sandbox (CoreDevice and Instruments use XPC).
 
   build [--release]        build and install QA on the phone (and its watch app)
   test [--release] CLASS[/test] ...
                            run UI tests on the phone against QA: Debug with fixtures, or Release on the real
                            library (RealLibraryPerformanceUITests)
-  seed-library             copy .next's library into QA, for real-scale profiling
+  seed-library             copy the listener's library into QA, for real-scale profiling
   pull                     copy QA's container to artifacts/ (diagnostics log, crash reports, store)
   trace TEMPLATE [SECONDS] launch QA under Instruments, record, list the trace's tables and report it
   report TRACE             hangs, hitches and SwiftUI updates per view; exits 1 over budget (hang >= 250 ms)
@@ -26,12 +26,12 @@ import time
 import xml.etree.ElementTree as ElementTree
 
 ROOT = Path(__file__).resolve().parents[1]
-QA = "xyz.kuvshynov.PodKnot.qa"
-LISTENER = "xyz.kuvshynov.PodKnot.next"
+QA = "xyz.kuvshynov.FeedHouse.qa"
+LISTENER = "xyz.kuvshynov.FeedHouse"
 STORE = "Library/Application Support/Library.store"
 DERIVED = ROOT / ".build/DeviceDerived"
-QA_SETTINGS = [f"PODKNOT_BUNDLE_ID={QA}", "INFOPLIST_KEY_CFBundleDisplayName=PodKnot QA",
-               "PODKNOT_ICLOUD_ENTITLEMENTS="]
+QA_SETTINGS = [f"FEEDHOUSE_BUNDLE_ID={QA}", "INFOPLIST_KEY_CFBundleDisplayName=FeedHouse QA",
+               "FEEDHOUSE_ICLOUD_ENTITLEMENTS="]
 
 
 def run(*args, **kwargs):
@@ -40,9 +40,9 @@ def run(*args, **kwargs):
 
 
 def device():
-    """PODKNOT_DEVICE, else the first paired physical iPhone."""
-    if os.environ.get("PODKNOT_DEVICE"):
-        return os.environ["PODKNOT_DEVICE"]
+    """FEEDHOUSE_DEVICE, else the first paired physical iPhone."""
+    if os.environ.get("FEEDHOUSE_DEVICE"):
+        return os.environ["FEEDHOUSE_DEVICE"]
     with tempfile.NamedTemporaryFile(suffix=".json") as output:
         subprocess.run(["xcrun", "devicectl", "list", "devices", "--json-output", output.name],
                        check=True, capture_output=True)
@@ -51,12 +51,12 @@ def device():
         hardware = entry.get("hardwareProperties", {})
         if hardware.get("platform") == "iOS" and hardware.get("reality") == "physical":
             return hardware["udid"]
-    sys.exit("No paired iPhone; connect one or set PODKNOT_DEVICE")
+    sys.exit("No paired iPhone; connect one or set FEEDHOUSE_DEVICE")
 
 
-def xcodebuild(action, udid, configuration="Debug", extra=(), scheme="PodKnot"):
+def xcodebuild(action, udid, configuration="Debug", extra=(), scheme="FeedHouse"):
     run("xcodegen", "generate", "--quiet")
-    run("xcodebuild", action, "-project", "PodKnot.xcodeproj", "-scheme", scheme,
+    run("xcodebuild", action, "-project", "FeedHouse.xcodeproj", "-scheme", scheme,
         "-configuration", configuration, "-destination", f"id={udid}", "-derivedDataPath", DERIVED,
         "-allowProvisioningUpdates", *QA_SETTINGS, *extra)
 
@@ -76,7 +76,7 @@ def devicectl_json(*args):
 
 
 def qa_pid(udid):
-    """The running QA app's PID. Matched by its install path, never by name: .next's process is also "PodKnot"."""
+    """The running QA app's PID. Matched by its install path, never by name: the listener's process is also "FeedHouse"."""
     apps = devicectl_json("device", "info", "apps", "--device", udid, "--bundle-id", QA)["apps"]
     if not apps:
         sys.exit(f"{QA} isn't installed; run `scripts/device.py build` first")
@@ -126,8 +126,8 @@ def report(trace):
                     for row in sorted(hitches, key=milliseconds, reverse=True)[:10]))
     # The app's own views are what's actionable; SwiftUI's internal layout types dominate the raw count.
     views = Counter(row["view-name"][1] or row["description"][1] for row in updates
-                    if (row["module"][1] or "").startswith("PodKnot"))
-    print(f"SwiftUI updates: {len(updates)}, {sum(views.values())} in PodKnot's views"
+                    if (row["module"][1] or "").startswith("FeedHouse"))
+    print(f"SwiftUI updates: {len(updates)}, {sum(views.values())} in FeedHouse's views"
           + "".join(f"\n  {count:6}  {name}" for name, count in views.most_common(25)))
     over = [row for row in hangs if milliseconds(row) >= 250]
     if over:
@@ -141,21 +141,21 @@ def main():
     if command == "build":
         configuration = "Release" if "--release" in arguments else "Debug"
         xcodebuild("build", udid, configuration)
-        app = DERIVED / f"Build/Products/{configuration}-iphoneos/PodKnot.app"
+        app = DERIVED / f"Build/Products/{configuration}-iphoneos/FeedHouse.app"
         run("xcrun", "devicectl", "device", "install", "app", "--device", udid, app)
     elif command == "test":
-        server = os.environ.get("PODKNOT_REAL_SERVER_URL")
+        server = os.environ.get("FEEDHOUSE_REAL_SERVER_URL")
         key_file = ROOT / "Tests/RealServer/.api-key"
         if server and key_file.exists():
             # xcodebuild hands TEST_RUNNER_<VAR> to the test runner as <VAR>.
-            os.environ["TEST_RUNNER_PODKNOT_REAL_SERVER_URL"] = server
-            os.environ["TEST_RUNNER_PODKNOT_REAL_SERVER_API_KEY"] = key_file.read_text().strip()
+            os.environ["TEST_RUNNER_FEEDHOUSE_REAL_SERVER_URL"] = server
+            os.environ["TEST_RUNNER_FEEDHOUSE_REAL_SERVER_API_KEY"] = key_file.read_text().strip()
         release = "--release" in arguments
         if release:
-            os.environ["TEST_RUNNER_PODKNOT_REAL_LIBRARY"] = "1"
+            os.environ["TEST_RUNNER_FEEDHOUSE_REAL_LIBRARY"] = "1"
         stamp = time.strftime("%Y%m%dT%H%M%S")
-        xcodebuild("test", udid, "Release" if release else "Debug", scheme="PodKnotRelease" if release else "PodKnot",
-                   extra=[*(f"-only-testing:PodKnotUITests/{name}" for name in arguments if name != "--release"),
+        xcodebuild("test", udid, "Release" if release else "Debug", scheme="FeedHouseRelease" if release else "FeedHouse",
+                   extra=[*(f"-only-testing:FeedHouseUITests/{name}" for name in arguments if name != "--release"),
                           "-resultBundlePath", ROOT / f".build/Device/{stamp}.xcresult"])
     elif command == "seed-library":
         # Read-only on the listener's app: copy its store out, then into QA's container.

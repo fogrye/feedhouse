@@ -1,8 +1,8 @@
 /.build/
 /.omp/
-PodKnot.xcodeproj/
-Apps/iOS/PodKnot/Supporting/Info.plist
-Packages/PodKnotCore/.build/
+FeedHouse.xcodeproj/
+Apps/iOS/FeedHouse/Supporting/Info.plist
+Packages/FeedHouseCore/.build/
 Config/Signing.xcconfig
 **/xcuserdata/
 *.xcuserstate

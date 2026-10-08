@@ -1,0 +1,618 @@
+import Foundation
+import Observation
+import FeedHouseCore
+
+protocol GPodderTransport: Sendable {
+    func testConnection() async throws -> GPodderServerKind
+    func pullCurrentSubscriptions() async throws -> GPodderSubscriptionPullResult
+    func pullSubscriptions(since: Int) async throws -> GPodderSubscriptionPullResult
+    func pushSubscriptions(body: Data) async throws -> GPodderSubscriptionPushResult
+    func pullEpisodeActions(query: GPodderEpisodeActionQuery) async throws -> GPodderEpisodeActionPullResult
+    func pushEpisodeActions(body: Data) async throws -> GPodderEpisodeActionPushResult
+}
+extension GPodderClient: GPodderTransport {}
+
+typealias GPodderTransportFactory = @Sendable (
+    GPodderConfiguration, String, GPodderServerKind?
+) -> any GPodderTransport
+typealias GPodderClock = @Sendable () -> Date
+
+@MainActor
+@Observable
+final class GPodderSyncService {
+    @ObservationIgnored private let libraryStore: LibraryStore
+    @ObservationIgnored private let stateStore: GPodderStateStore
+    @ObservationIgnored private let transportFactory: GPodderTransportFactory
+    @ObservationIgnored private let now: GPodderClock
+    @ObservationIgnored private var transport: (any GPodderTransport)?
+    @ObservationIgnored private var capabilities: GPodderServerKind?
+    @ObservationIgnored private var accountGeneration: UUID?
+    @ObservationIgnored private var accountOperation: Task<Void, Never>?
+    @ObservationIgnored private var pump: Task<SyncExchangeOutcome, Never>?
+    @ObservationIgnored private var pumpID: UUID?
+    @ObservationIgnored private var pendingRequests: [SyncExchangeRequest] = []
+    @ObservationIgnored private var generationRevision = 0
+    @ObservationIgnored private let playbackController: PlaybackController
+
+    private(set) var configuration: GPodderConfiguration?
+    private(set) var lastSuccessfulSync: Date?
+    private(set) var isConfigured = false
+    private(set) var isConnecting = false
+    private(set) var isSyncingSubscriptions = false
+    private(set) var isSyncingPlayback = false
+    private(set) var errorMessage: String?
+
+    init(
+        libraryStore: LibraryStore,
+        playbackController: PlaybackController,
+        stateStore: GPodderStateStore = GPodderStateStore(),
+        transportFactory: @escaping GPodderTransportFactory = { configuration, secret, persisted in
+            GPodderClient(configuration: configuration, password: secret, persistedCapabilities: persisted)
+        },
+        now: @escaping GPodderClock = Date.init
+    ) {
+        self.libraryStore = libraryStore
+        self.playbackController = playbackController
+        self.stateStore = stateStore
+        self.transportFactory = transportFactory
+        self.now = now
+    }
+
+#if DEBUG
+    convenience init(
+        fixtureConfiguration: GPodderConfiguration,
+        lastSuccessfulSync: Date,
+        libraryStore: LibraryStore,
+        playbackController: PlaybackController,
+        stateStore: GPodderStateStore
+    ) {
+        self.init(libraryStore: libraryStore, playbackController: playbackController, stateStore: stateStore)
+        configuration = fixtureConfiguration
+        self.lastSuccessfulSync = lastSuccessfulSync
+        isConfigured = true
+    }
+#endif
+
+
+    func restore() async {
+        await serializeAccountOperation { service in
+            do {
+                if try await service.libraryStore.syncAccount() == nil {
+                    try await service.libraryStore.importLegacySyncState(from: service.stateStore)
+                }
+                guard var account = try await service.libraryStore.syncAccount() else {
+                    service.clearAccount()
+                    try await service.stateStore.cleanupCredentials(keeping: nil)
+                    service.errorMessage = nil
+                    return
+                }
+                let config = GPodderConfiguration(
+                    serverURL: account.serverURL, username: account.username, deviceID: account.deviceID
+                )
+                service.configuration = config
+                service.accountGeneration = account.generation
+                service.isConfigured = true
+                service.lastSuccessfulSync = account.lastSuccessfulSync
+                if account.credentialKey == nil,
+                   let staged = try await service.stateStore.migrateLegacyCredential(for: account) {
+                    try await service.libraryStore.setCredentialKey(staged, expectedGeneration: account.generation)
+                    account = try await service.libraryStore.syncAccount() ?? account
+                }
+                let credential = try await service.stateStore.credential(for: account)
+                if let credential {
+                    try? await service.stateStore.finishCredentialMigration(for: account)
+                    let known = account.serverKindRaw.flatMap(GPodderServerKind.init(rawValue:))
+                    service.capabilities = known
+                    service.transport = service.transportFactory(config, credential, known)
+                    service.errorMessage = known == nil ? "Run Full Repair to finish setup" : nil
+                } else {
+                    service.transport = nil
+                    service.capabilities = nil
+                    service.errorMessage = "Sign-in details unavailable"
+                }
+                try await service.stateStore.cleanupCredentials(keeping: account.credentialKey)
+            } catch {
+                // A locked Keychain or interrupted migration cannot erase a durable account.
+                service.errorMessage = service.message(for: error)
+            }
+        }
+    }
+
+    func testConnection(serverURL: URL, username: String, secret: String) async {
+        do {
+            let candidate = try candidateConfiguration(serverURL: serverURL, username: username)
+            _ = try await transportFactory(candidate, Self.normalizedSecret(secret), nil).testConnection()
+            errorMessage = nil
+        } catch {
+            errorMessage = message(for: error)
+        }
+    }
+
+    func connect(serverURL: URL, username: String, secret: String) async {
+        await serializeAccountOperation { service in
+            service.isConnecting = true
+            defer { service.isConnecting = false }
+            var stagedCredential: String?
+            var didCommit = false
+            do {
+                let candidate = try service.candidateConfiguration(
+                    serverURL: serverURL, username: username,
+                    deviceID: await service.stateStore.candidateDeviceID()
+                )
+                let candidateTransport = service.transportFactory(candidate, Self.normalizedSecret(secret), nil)
+                let capability = try await candidateTransport.testConnection()
+                let current = try await candidateTransport.pullCurrentSubscriptions()
+                let subscriptions: GPodderSubscriptionPullResult
+                if capability == .standard {
+                    let delta = try await candidateTransport.pullSubscriptions(since: 0)
+                    subscriptions = Self.merge(current, delta: delta)
+                } else {
+                    subscriptions = current
+                }
+                let actions = try await candidateTransport.pullEpisodeActions(query: .full)
+                let generation = UUID()
+                stagedCredential = try await service.stateStore.stageCredential(
+                    generation: generation, configuration: candidate, secret: Self.normalizedSecret(secret)
+                )
+                await service.cancelSync()
+                let formerKey = try await service.libraryStore.syncAccount()?.credentialKey
+                let account = try await service.libraryStore.commitSyncBaseline(
+                    configuration: candidate, generation: generation,
+                    credentialKey: stagedCredential!, serverKindRaw: capability.rawValue,
+                    actionCursorSupported: actions.serverTimestamp != nil,
+                    subscriptions: subscriptions, actions: actions,
+                    activeEpisodeID: service.playbackController.activeEpisodeID, at: service.now()
+                )
+                didCommit = true
+                service.generationRevision &+= 1
+                service.configuration = candidate
+                service.transport = candidateTransport
+                service.capabilities = capability
+                service.accountGeneration = account.generation
+                service.lastSuccessfulSync = account.lastSuccessfulSync
+                service.isConfigured = true
+                service.errorMessage = nil
+                try? await service.stateStore.finishCredentialMigration(for: account)
+                if let formerKey { try? await service.stateStore.removeCredential(for: formerKey) }
+                try? await service.stateStore.cleanupCredentials(keeping: stagedCredential)
+                await service.syncNow()
+            } catch {
+                if !didCommit, let stagedCredential {
+                    try? await service.stateStore.removeCredential(for: stagedCredential)
+                }
+                service.errorMessage = service.message(for: error)
+            }
+        }
+    }
+
+    func disconnect() async {
+        await serializeAccountOperation { service in
+            await service.cancelSync()
+            do {
+                let oldKey = try await service.libraryStore.syncAccount()?.credentialKey
+                try await service.libraryStore.removeSyncAccount()
+                service.generationRevision &+= 1
+                service.clearAccount()
+                if let oldKey { try? await service.stateStore.removeCredential(for: oldKey) }
+                try? await service.stateStore.cleanupCredentials(keeping: nil)
+                service.errorMessage = nil
+            } catch {
+                service.errorMessage = service.message(for: error)
+            }
+        }
+    }
+
+    func syncNow() async {
+        guard let account = try? await libraryStore.syncAccount() else { return }
+        _ = await exchange(request: SyncExchangeRequest(
+            generation: account.generation, kind: .incremental,
+            dueDomains: [.subscriptions, .playback], deadline: now().addingTimeInterval(60),
+            requestTimeout: 20, manual: true
+        ))
+    }
+
+    func repairNow() async {
+        guard let account = try? await libraryStore.syncAccount() else { return }
+        _ = await exchange(request: SyncExchangeRequest(
+            generation: account.generation, kind: .full,
+            dueDomains: [.subscriptions, .playback], deadline: now().addingTimeInterval(120),
+            requestTimeout: 60, manual: true
+        ))
+    }
+
+    func exchange(request: SyncExchangeRequest) async -> SyncExchangeOutcome {
+        guard isConfigured, request.generation == nil || request.generation == accountGeneration else {
+            return SyncExchangeOutcome(completedDomains: [], didCompleteFullRepair: false)
+        }
+        pendingRequests.append(request)
+        if pump == nil {
+            pumpID = UUID()
+            pump = Task { @MainActor [weak self] in
+                guard let self else {
+                    return SyncExchangeOutcome(completedDomains: [], didCompleteFullRepair: false)
+                }
+                return await self.runPump()
+            }
+        }
+        return await pump!.value
+    }
+
+    func cancelSync() async {
+        pendingRequests.removeAll()
+        let running = pump
+        let id = pumpID
+        running?.cancel()
+        _ = await running?.value
+        if pumpID == id { pump = nil; pumpID = nil }
+        isSyncingSubscriptions = false
+        isSyncingPlayback = false
+    }
+
+    private func runPump() async -> SyncExchangeOutcome {
+        var completed = Set<GPodderSyncDomain>()
+        var repaired = false
+        while !pendingRequests.isEmpty && !Task.isCancelled {
+            let request = pendingRequests.removeFirst()
+            guard let account = try? await libraryStore.syncAccount(),
+                  account.generation == accountGeneration,
+                  request.generation == nil || request.generation == account.generation
+            else { continue }
+            let domains = request.dueDomains
+            let ordered: [GPodderSyncDomain] = account.nextExchangeDomainRaw == GPodderSyncDomain.playback.rawValue
+                ? [.playback, .subscriptions] : [.subscriptions, .playback]
+            try? await libraryStore.advanceExchangeDomain(expectedGeneration: account.generation)
+            var pulled = Set<GPodderSyncDomain>()
+            var imported = Set<GPodderSyncDomain>()
+            for domain in ordered where domains.contains(domain) {
+                guard !Task.isCancelled, now() < request.deadline else { break }
+                if let status = try? await libraryStore.syncDomainStatuses().first(where: { $0.domain == domain }) {
+                    if status.errorCode == "retryAfter", status.retryAt.map({ $0 > now() }) == true {
+                        continue
+                    }
+                    if !request.manual && (status.errorCode == "authentication"
+                        || status.retryAt.map({ $0 > now() }) == true) {
+                        continue
+                    }
+                }
+                do {
+                    if try await pull(domain: domain, request: request, account: account) {
+                        imported.insert(domain)
+                    }
+                    pulled.insert(domain)
+                } catch is CancellationError {
+                    break
+                } catch {
+                    await recordFailure(error, domain: domain, generation: account.generation)
+                }
+            }
+            if request.kind == .full, imported == Set([.subscriptions, .playback]) {
+                do {
+                    try await libraryStore.finishFullRepair(at: now(), expectedGeneration: account.generation)
+                    repaired = true
+                } catch {
+                    errorMessage = message(for: error)
+                }
+            }
+            // Pull both due domains before any bulk upload. A failed pull cannot authorize a push.
+            for domain in ordered where pulled.contains(domain) {
+                guard !Task.isCancelled, now() < request.deadline else { break }
+                do {
+                    try await upload(domain: domain, request: request, account: account)
+                    if imported.contains(domain) {
+                        completed.insert(domain)
+                        try await libraryStore.recordSyncDomainResult(
+                            domain: domain, at: now(), errorCode: nil, errorMessage: nil,
+                            retryAt: nil, expectedGeneration: account.generation
+                        )
+                    }
+                } catch is CancellationError {
+                    break
+                } catch {
+                    await recordFailure(error, domain: domain, generation: account.generation)
+                }
+            }
+            Diagnostics.log(.sync, "\(request.kind)\(request.manual ? " (manual)" : "") exchange: "
+                + "requested \(Self.names(domains)) · imported \(Self.names(imported)) · completed \(Self.names(completed.intersection(domains)))")
+            if let statuses = try? await libraryStore.syncDomainStatuses() {
+                let times = statuses.compactMap(\.lastSuccessfulAt)
+                lastSuccessfulSync = times.count == 2 ? times.min() : nil
+                if statuses.count == 2 && statuses.allSatisfy({ $0.errorCode == nil }) {
+                    errorMessage = nil
+                }
+            }
+        }
+        pump = nil
+        pumpID = nil
+        return SyncExchangeOutcome(completedDomains: completed, didCompleteFullRepair: repaired)
+    }
+
+    private func recordFailure(_ error: Error, domain: GPodderSyncDomain, generation: UUID) async {
+        let failureCount = ((try? await libraryStore.syncDomainStatuses())?
+            .first { $0.domain == domain }?.failureCount ?? 0) + 1
+        let backoff = min(3_600.0, 60.0 * pow(2.0, Double(min(6, failureCount - 1))))
+        let serverRetry: Date?
+        if case .retryAfter(_, let date) = error as? GPodderError {
+            serverRetry = date
+        } else {
+            serverRetry = nil
+        }
+        let isAuthenticationFailure = (error as? GPodderError) == .authentication
+        let retryAt = isAuthenticationFailure ? Date.distantFuture
+            : max(now().addingTimeInterval(backoff), serverRetry ?? .distantPast)
+        try? await libraryStore.recordSyncDomainResult(
+            domain: domain, at: now(),
+            errorCode: isAuthenticationFailure ? "authentication"
+                : (serverRetry == nil ? String(describing: type(of: error)) : "retryAfter"),
+            errorMessage: message(for: error), retryAt: retryAt,
+            expectedGeneration: generation
+        )
+        errorMessage = message(for: error)
+        Diagnostics.log(.sync, "\(domain.rawValue) failed (\(message(for: error))), "
+            + "retry \(retryAt == .distantFuture ? "after sign-in" : retryAt.formatted(date: .omitted, time: .shortened))")
+    }
+
+    private static func names(_ domains: Set<GPodderSyncDomain>) -> String {
+        domains.isEmpty ? "none" : domains.map(\.rawValue).sorted().joined(separator: "+")
+    }
+
+    private func pull(
+        domain: GPodderSyncDomain, request: SyncExchangeRequest, account: SyncAccountSnapshot
+    ) async throws -> Bool {
+        try Task.checkCancellation()
+        guard now() < request.deadline else { throw SyncFailure.timedOut }
+        guard let transport else { throw SyncFailure.protocolRepairNeeded }
+        if capabilities == nil {
+            guard request.kind == .full else { throw SyncFailure.protocolRepairNeeded }
+            let detected = try await limited(deadline: request.deadline, timeout: request.requestTimeout) {
+                try await transport.testConnection()
+            }
+            try await libraryStore.updateSyncAccountCapabilities(
+                serverKindRaw: detected.rawValue,
+                actionCursorSupported: nil,
+                expectedGeneration: account.generation
+            )
+            capabilities = detected
+        }
+        guard let capabilities else { throw SyncFailure.protocolRepairNeeded }
+        let generation = account.generation
+        let full = request.kind == .full
+        let revision = generationRevision
+        var imported = true
+        switch domain {
+        case .subscriptions:
+            isSyncingSubscriptions = true
+            defer { isSyncingSubscriptions = false }
+            let result: GPodderSubscriptionPullResult
+            if full {
+                let snapshot = try await limited(
+                    deadline: request.deadline, timeout: request.requestTimeout
+                ) { try await transport.pullCurrentSubscriptions() }
+                if capabilities == .standard {
+                    let delta = try await limited(
+                        deadline: request.deadline, timeout: request.requestTimeout
+                    ) { try await transport.pullSubscriptions(since: 0) }
+                    result = Self.merge(snapshot, delta: delta)
+                } else {
+                    result = snapshot
+                }
+            } else {
+                result = try await limited(deadline: request.deadline, timeout: request.requestTimeout) {
+                    try await transport.pullSubscriptions(since: max(0, account.subscriptionCursor - 1))
+                }
+            }
+            try validate(generation: generation, revision: revision)
+            _ = try await libraryStore.commitRemoteSubscriptions(
+                additions: result.add.compactMap(URL.init(string:)),
+                removals: result.remove.compactMap(URL.init(string:)),
+                cursor: result.timestamp, pulledAt: now(), isFullPull: full,
+                expectedGeneration: generation
+            )
+        case .playback:
+            try await playbackController.flushPersistence()
+            isSyncingPlayback = true
+            defer { isSyncingPlayback = false }
+            let query: GPodderEpisodeActionQuery = full ? .full
+                : .incremental(since: max(0, account.actionCursor - 1))
+            if !full, account.actionCursorSupported == false {
+                // A cursorless server can upload locally, but import awaits powered repair.
+                imported = false
+                break
+            }
+            let result = try await limited(deadline: request.deadline, timeout: request.requestTimeout) {
+                try await transport.pullEpisodeActions(query: query)
+            }
+            try validate(generation: generation, revision: revision)
+            try await libraryStore.commitRemoteEpisodeActions(
+                result.actions, cursor: result.serverTimestamp,
+                responseServerTime: result.responseServerTime, pulledAt: now(),
+                isFullPull: full, activeEpisodeID: playbackController.activeEpisodeID,
+                expectedGeneration: generation
+            )
+        }
+        return imported
+    }
+
+    private func upload(
+        domain: GPodderSyncDomain, request: SyncExchangeRequest, account: SyncAccountSnapshot
+    ) async throws {
+        try Task.checkCancellation()
+        guard now() < request.deadline else { throw SyncFailure.timedOut }
+        guard let transport, let capabilities else { throw SyncFailure.protocolRepairNeeded }
+        switch domain {
+        case .subscriptions: isSyncingSubscriptions = true
+        case .playback: isSyncingPlayback = true
+        }
+        defer {
+            switch domain {
+            case .subscriptions: isSyncingSubscriptions = false
+            case .playback: isSyncingPlayback = false
+            }
+        }
+        let generation = account.generation
+        let full = request.kind == .full
+        let revision = generationRevision
+        if domain == .playback { try await playbackController.flushPersistence() }
+        let batches = try await libraryStore.syncBatches(expectedGeneration: generation)
+        let uncertain = batches.filter { $0.domain == domain && $0.state == .uncertain }
+        if !uncertain.isEmpty && (capabilities == .nextcloud || account.actionCursorSupported == false)
+            && !full {
+            throw SyncFailure.fullRepairRequired
+        }
+        for batch in uncertain {
+            try validate(generation: generation, revision: revision)
+            if let surviving = try await libraryStore.reconcileSyncBatch(
+                batchID: batch.id, expectedGeneration: generation
+            ) {
+                try await send(
+                    surviving, through: transport, domain: domain,
+                    request: request, generation: generation, revision: revision
+                )
+            }
+        }
+        let limit = full ? Int.max : 2
+        for _ in 0..<limit {
+            try validate(generation: generation, revision: revision)
+            guard now() < request.deadline else { break }
+            guard let batch = try await libraryStore.captureSyncBatch(
+                domain: domain, limit: 100, expectedGeneration: generation
+            ) else { break }
+            try await send(
+                batch, through: transport, domain: domain,
+                request: request, generation: generation, revision: revision
+            )
+        }
+    }
+
+    private func send(
+        _ batch: SyncCapturedBatch,
+        through transport: any GPodderTransport,
+        domain: GPodderSyncDomain,
+        request: SyncExchangeRequest,
+        generation: UUID,
+        revision: Int
+    ) async throws {
+        guard !Task.isCancelled else {
+            try await libraryStore.releaseSyncBatch(batchID: batch.id, expectedGeneration: generation)
+            throw CancellationError()
+        }
+        guard now() < request.deadline else {
+            try await libraryStore.releaseSyncBatch(batchID: batch.id, expectedGeneration: generation)
+            throw SyncFailure.timedOut
+        }
+        do {
+            let rewrites: [GPodderURLRewrite]
+            switch domain {
+            case .subscriptions:
+                let result = try await limited(deadline: request.deadline, timeout: request.requestTimeout) {
+                    try await transport.pushSubscriptions(body: batch.body)
+                }
+                rewrites = result.rewrites
+            case .playback:
+                let result = try await limited(deadline: request.deadline, timeout: request.requestTimeout) {
+                    try await transport.pushEpisodeActions(body: batch.body)
+                }
+                rewrites = result.rewrites
+            }
+            try validate(generation: generation, revision: revision)
+            let rewriteMap = Dictionary(
+                rewrites.map { ($0.oldURL, $0.newURL) }, uniquingKeysWith: { _, new in new }
+            )
+            try await libraryStore.acknowledgeSyncBatch(
+                batchID: batch.id, rewrites: rewriteMap, expectedGeneration: generation
+            )
+        } catch {
+            try? await libraryStore.markSyncBatchUncertain(
+                batchID: batch.id, expectedGeneration: generation
+            )
+            throw error
+        }
+    }
+
+    private func limited<Value: Sendable>(
+        deadline: Date, timeout: TimeInterval,
+        operation: @escaping @Sendable () async throws -> Value
+    ) async throws -> Value {
+        let available = min(timeout, deadline.timeIntervalSince(now()))
+        try Task.checkCancellation()
+        guard available > 0 else { throw SyncFailure.timedOut }
+        return try await withThrowingTaskGroup(of: Value.self) { group in
+            group.addTask { try await operation() }
+            group.addTask {
+                try await Task.sleep(for: .seconds(available))
+                throw SyncFailure.timedOut
+            }
+            defer { group.cancelAll() }
+            guard let value = try await group.next() else { throw CancellationError() }
+            return value
+        }
+    }
+
+    private func validate(generation: UUID, revision: Int) throws {
+        try Task.checkCancellation()
+        guard generation == accountGeneration, revision == generationRevision else {
+            throw CancellationError()
+        }
+    }
+
+    private func serializeAccountOperation(_ operation: @escaping @MainActor (GPodderSyncService) async -> Void) async {
+        let predecessor = accountOperation
+        let task = Task { @MainActor [weak self] in
+            await predecessor?.value
+            guard let self else { return }
+            await operation(self)
+        }
+        accountOperation = task
+        await task.value
+    }
+
+    private static func merge(
+        _ snapshot: GPodderSubscriptionPullResult, delta: GPodderSubscriptionPullResult
+    ) -> GPodderSubscriptionPullResult {
+        var urls = Set(snapshot.add)
+        urls.formUnion(delta.add)
+        urls.subtract(delta.remove)
+        return GPodderSubscriptionPullResult(add: urls.sorted(), remove: [], timestamp: delta.timestamp)
+    }
+
+    private func candidateConfiguration(
+        serverURL: URL, username: String, deviceID: String? = nil
+    ) throws -> GPodderConfiguration {
+        let username = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !username.isEmpty, let url = FeedURLNormalizer.normalize(serverURL),
+              url.user == nil, url.password == nil else { throw GPodderError.invalidServerURL }
+        return GPodderConfiguration(
+            serverURL: url, username: username, deviceID: deviceID ?? UUID().uuidString.lowercased()
+        )
+    }
+
+    private func clearAccount() {
+        configuration = nil
+        accountGeneration = nil
+        transport = nil
+        capabilities = nil
+        lastSuccessfulSync = nil
+        isConfigured = false
+    }
+
+    private static func normalizedSecret(_ secret: String) -> String {
+        secret.trimmingCharacters(in: .newlines)
+    }
+
+    private func message(for error: Error) -> String {
+        (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+    }
+}
+
+private enum SyncFailure: LocalizedError {
+    case timedOut
+    case protocolRepairNeeded
+    case fullRepairRequired
+
+    var errorDescription: String? {
+        switch self {
+        case .timedOut: "Server didn’t respond in time"
+        case .protocolRepairNeeded: "Run Full Repair to finish setup"
+        case .fullRepairRequired: "Some changes need Full Repair to upload"
+        }
+    }
+}

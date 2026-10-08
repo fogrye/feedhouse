@@ -1,5 +1,5 @@
 import Foundation
-import PodKnotCore
+import FeedHouseCore
 
 struct CompanionListeningUpdate: Codable, Equatable, Sendable {
     let episodeID: EpisodeID

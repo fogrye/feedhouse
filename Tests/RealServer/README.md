@@ -9,10 +9,10 @@ docker compose -f Tests/RealServer/compose.yml up -d
 Open http://127.0.0.1:8080, create the initial admin account, then create an API key under **Account → API Keys**. The default `standard` role is sufficient. The test uses that key to create and delete a fresh sync login; don't use the web-admin password as the app's sync password.
 
 ```sh
-PODKNOT_REAL_SERVER_API_KEY='gp_...' python3 Tests/RealServer/run.py
+FEEDHOUSE_REAL_SERVER_API_KEY='gp_...' python3 Tests/RealServer/run.py
 ```
 
-The runner builds the app and runs only `RealGPodderServerUITests` against this real server. It selects a booted iPhone Simulator. Override with `PODKNOT_TEST_DESTINATION` or `PODKNOT_REAL_SERVER_URL` if needed. The local HTTP URL works with the Debug Simulator build, not a physical iPhone.
+The runner builds the app and runs only `RealGPodderServerUITests` against this real server. It selects a booted iPhone Simulator. Override with `FEEDHOUSE_TEST_DESTINATION` or `FEEDHOUSE_REAL_SERVER_URL` if needed. The local HTTP URL works with the Debug Simulator build, not a physical iPhone.
 
 The app connects by merging the server's subscriptions and listening history with local state; there is no
 server-wins option. After connecting, **Sync Now** exchanges incremental changes, while **Full Repair**

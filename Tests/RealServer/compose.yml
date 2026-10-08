@@ -1,4 +1,4 @@
-name: podknot-real-server-tests
+name: feedhouse-real-server-tests
 services:
   gopodder:
     image: ghcr.io/cbrgm/gopodder@sha256:24912e326d96de48abc5929391ab626f73eb6b7157930a3fec55f3a522b833ec

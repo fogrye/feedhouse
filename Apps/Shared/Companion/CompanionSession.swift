@@ -1,6 +1,6 @@
 import Foundation
 import Observation
-import PodKnotCore
+import FeedHouseCore
 import WatchConnectivity
 
 struct CompanionQueueItem: Codable, Equatable, Sendable {
@@ -154,7 +154,7 @@ final class CompanionSession {
         #if DEBUG
         if testFixtureEnabled {
             guard let current = remote else {
-                commandError = "iPhone is not reachable. Open PodKnot on iPhone to use the remote."
+                commandError = "iPhone is not reachable. Open FeedHouse on iPhone to use the remote."
                 return
             }
             let reply = CompanionFixtureCommands.apply(command, to: current)
@@ -164,7 +164,7 @@ final class CompanionSession {
         }
         #endif
         guard let connectivity, connectivity.activationState == .activated, connectivity.isReachable else {
-            commandError = "iPhone is not reachable. Open PodKnot on iPhone to use the remote."
+            commandError = "iPhone is not reachable. Open FeedHouse on iPhone to use the remote."
             isReachable = false
             return
         }

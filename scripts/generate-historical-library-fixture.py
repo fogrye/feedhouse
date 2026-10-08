@@ -11,8 +11,8 @@ import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 REVISION = "8af6020d"
-SOURCE = "Apps/iOS/PodKnot/Library/LibraryModels.swift"
-DESTINATION = ROOT / "Tests/PodKnotTests/Fixtures/baseline-v5.store"
+SOURCE = "Apps/iOS/FeedHouse/Library/LibraryModels.swift"
+DESTINATION = ROOT / "Tests/FeedHouseTests/Fixtures/baseline-v5.store"
 
 historical = subprocess.check_output(
     ["git", "show", f"{REVISION}:{SOURCE}"], cwd=ROOT, text=True

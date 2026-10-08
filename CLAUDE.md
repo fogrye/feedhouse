@@ -1,4 +1,4 @@
-# PodKnot
+# FeedHouse
 
 Architecture, ownership and the reasons behind these rules: `ARCHITECTURE.md`.
 
@@ -16,8 +16,8 @@ This Mac has little free disk, and several sessions often run at once. Sessions 
 ## Before committing
 
 1. `swiftlint lint --strict --config .swiftlint.yml` passes. Don't silence `library_fetch`, `episode_table_scan` or `view_all_episodes` without a written reason on the `disable:next` line.
-2. Changed `Persistence/`: run `PodKnotTests/LibraryWorkTests` and `PodKnotTests/LibraryStoreIntegrationTests`. A new write path gets a case in `LibraryWorkTests`.
-3. Changed a screen: build and run its `PodKnotUITests` scenario. `python3 scripts/validate.py --checks lint unit` covers the rest.
+2. Changed `Persistence/`: run `FeedHouseTests/LibraryWorkTests` and `FeedHouseTests/LibraryStoreIntegrationTests`. A new write path gets a case in `LibraryWorkTests`.
+3. Changed a screen: build and run its `FeedHouseUITests` scenario. `python3 scripts/validate.py --checks lint unit` covers the rest.
 4. Check the diff against these rules (details in `ARCHITECTURE.md`, Performance rules):
    - Episodes are fetched by key or predicate, never by loading the episode table.
    - Record fields are written only when the value differs.

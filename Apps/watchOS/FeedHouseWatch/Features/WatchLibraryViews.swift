@@ -1,0 +1,238 @@
+import SwiftUI
+import FeedHouseCore
+
+struct WatchHomeView: View {
+    let runtime: WatchRuntime
+    let companion: WatchCompanion
+
+    /// Now Playing appears only while a session is loaded on the device that would play.
+    private var hasSession: Bool {
+        companion.session.isReachable ? companion.session.remote?.episodeID != nil : runtime.player.episodeID != nil
+    }
+    private var continuing: [StoredEpisode] {
+        runtime.library.snapshot.episodes.filter { !$0.isPlayed && $0.progress > 0 }
+            .sorted { ($0.lastListenedAt ?? .distantPast) > ($1.lastListenedAt ?? .distantPast) }
+    }
+
+    private var releases: [StoredEpisode] {
+        RecentEpisodeRules.newestFirst(runtime.library.snapshot.episodes)
+            .map(\.element).filter { !$0.isPlayed && $0.progress == 0 }
+    }
+
+    var body: some View {
+        WatchPage {
+            if runtime.library.snapshot.podcasts.isEmpty {
+                WatchStateMessage(title: "Your podcasts, here", message: "Follow shows on iPhone and they sync here.",
+                                  symbol: "waveform")
+            } else {
+                if !continuing.isEmpty {
+                    WatchSectionHeader("Continue Listening", isFirst: true)
+                    ForEach(continuing.prefix(10), id: \.id) { episodeLink($0) }
+                }
+                if !releases.isEmpty {
+                    WatchSectionHeader("New Releases", isFirst: continuing.isEmpty)
+                    ForEach(releases.prefix(12), id: \.id) { episodeLink($0) }
+                }
+                if continuing.isEmpty && releases.isEmpty {
+                    Text("All caught up").font(WatchFont.meta).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                }
+            }
+            // Library is a navigation row, not a filled button; Petrol is reserved for playback.
+            NavigationLink(value: WatchRoute.library) {
+                WatchIconRow(title: "Library", symbol: "books.vertical.fill")
+                    .watchPlatter(singleLine: true)
+            }
+            .buttonStyle(.watchRow)
+            .padding(.top, 8)
+            .accessibilityIdentifier("watch.library")
+        }
+        .watchHeader("Home", showsBack: false) {
+            if hasSession {
+                NavigationLink(value: WatchRoute.player) {
+                    WatchGlassIcon(symbol: "waveform", tint: WatchStyle.accent)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Now Playing")
+                .accessibilityIdentifier("watch.nowPlaying")
+            }
+        }
+    }
+
+    private func episodeLink(_ episode: StoredEpisode) -> some View {
+        NavigationLink(value: WatchRoute.episode(episode.id)) {
+            WatchEpisodeRow(episode: episode,
+                            podcastTitle: runtime.library.podcast(feedID: episode.id.feedID)?.title ?? "Podcast",
+                            showsDownloadBadge: false)
+                .watchPlatter()
+        }
+        .buttonStyle(.watchRow)
+        .accessibilityIdentifier("watch.episode.\(episode.id.guid)")
+    }
+}
+
+struct WatchLibraryView: View {
+    let runtime: WatchRuntime
+    @Environment(WatchNavigation.self) private var navigation
+
+    var body: some View {
+        WatchPage {
+            NavigationLink(value: WatchRoute.downloads) {
+                WatchTitleRow(title: "On Watch",
+                              subtitle: "\(WatchStyle.count(runtime.library.snapshot.downloads.count, "episode")), offline")
+                    .watchPlatter()
+            }
+            .buttonStyle(.watchRow)
+            .accessibilityIdentifier("watch.downloads")
+            ForEach(runtime.library.libraryList.podcasts, id: \.feedID) { podcast in
+                NavigationLink(value: WatchRoute.podcast(podcast.feedID)) {
+                    WatchTitleRow(title: podcast.title, subtitle: subtitle(for: podcast.feedID))
+                        .watchPlatter()
+                }
+                .buttonStyle(.watchRow)
+                .accessibilityIdentifier("watch.podcast.\(podcast.title)")
+            }
+            Button {
+                Task { await navigation.perform { try await runtime.refresh() } }
+            } label: {
+                WatchIconRow(title: navigation.isWorking ? "Refreshing…" : "Refresh Library", symbol: "arrow.clockwise")
+                    .watchPlatter(singleLine: true)
+            }
+            .buttonStyle(.watchRow)
+            .disabled(navigation.isWorking)
+            .accessibilityIdentifier("watch.refresh")
+        }
+        .watchHeader("Library")
+    }
+
+    /// "New" follows the iPhone rule: unplayed episodes newer than the last one listened to.
+    private func subtitle(for feedID: FeedID) -> String {
+        let new = runtime.library.libraryList.recentUnplayedCountByFeed[feedID] ?? 0
+        if new > 0 { return WatchStyle.count(new, "new episode") }
+        let unplayed = runtime.library.snapshot.episodes.filter { $0.id.feedID == feedID && !$0.isPlayed }.count
+        return unplayed == 0 ? "All caught up" : WatchStyle.count(unplayed, "unplayed episode")
+    }
+}
+
+struct WatchPodcastView: View {
+    let feedID: FeedID
+    let runtime: WatchRuntime
+    @Environment(WatchNavigation.self) private var navigation
+    @State private var confirmsUnfollow = false
+
+    private var episodes: [StoredEpisode] {
+        RecentEpisodeRules.newestFirst(runtime.library.snapshot.episodes)
+            .map(\.element).filter { $0.id.feedID == feedID }
+    }
+
+    var body: some View {
+        let newIDs = newEpisodes
+        WatchPage {
+            // The name lives in the content header so it never truncates in the navigation bar.
+            WatchContentHeader(eyebrow: "Podcast", title: podcastTitle, meta: meta(new: newIDs.count))
+                .padding(.bottom, 4)
+            if episodes.isEmpty {
+                Text("No episodes yet. Refresh to check the feed.")
+                    .font(WatchFont.meta).foregroundStyle(.secondary)
+                    .watchTextInset()
+            }
+            ForEach(episodes, id: \.id) { episode in
+                NavigationLink(value: WatchRoute.episode(episode.id)) {
+                    WatchEpisodeRow(episode: episode, podcastTitle: podcastTitle, showsPodcast: false,
+                                    isNew: newIDs.contains(episode.id))
+                        .watchPlatter()
+                }
+                .buttonStyle(.watchRow)
+                .accessibilityIdentifier("watch.episode.\(episode.id.guid)")
+            }
+            Button("Refresh Episodes", systemImage: "arrow.clockwise") {
+                Task { await navigation.perform { try await runtime.refresh(feedID: feedID) } }
+            }
+            .buttonStyle(.watchSecondary)
+            .padding(.top, 8)
+            .disabled(navigation.isWorking)
+            Button("Unfollow", systemImage: "minus.circle", role: .destructive) { confirmsUnfollow = true }
+                .buttonStyle(.watchDestructive)
+                .padding(.top, 2)
+                .accessibilityIdentifier("watch.unfollow")
+                .disabled(navigation.isWorking)
+        }
+        .watchHeader()
+        .confirmationDialog("Unfollow this podcast and remove its Watch downloads?", isPresented: $confirmsUnfollow,
+                            titleVisibility: .visible) {
+            Button("Unfollow", role: .destructive) {
+                Task { await navigation.unfollow(feedID, runtime: runtime) }
+            }
+        }
+    }
+
+    private var podcastTitle: String {
+        runtime.library.podcast(feedID: feedID)?.title ?? "Podcast"
+    }
+
+    private var newEpisodes: Set<EpisodeID> {
+        let snapshot = runtime.library.snapshot
+        return Set(RecentEpisodeRules.newEpisodes(snapshot.episodes, excluding: snapshot.scheduledEpisodeIDs)
+            .lazy.filter { $0.id.feedID == feedID }.map(\.id))
+    }
+
+    private func meta(new: Int) -> String {
+        let total = WatchStyle.count(episodes.count, "episode")
+        if new > 0 { return "\(total) · \(new) new" }
+        let unplayed = episodes.filter { !$0.isPlayed }.count
+        return unplayed == 0 ? total : "\(total) · \(unplayed) unplayed"
+    }
+}
+
+struct WatchDownloadsView: View {
+    let runtime: WatchRuntime
+
+    private var episodes: [StoredEpisode] {
+        runtime.library.snapshot.episodes.filter {
+            $0.download != nil || runtime.downloads.items[$0.id] != nil
+        }
+    }
+
+    var body: some View {
+        WatchPage {
+            if episodes.isEmpty {
+                WatchStateMessage(title: "Nothing downloaded",
+                                  message: "Download an episode from your library before going offline.",
+                                  symbol: "arrow.down.circle.fill")
+            }
+            ForEach(episodes, id: \.id) { episode in
+                let state = runtime.downloads.items[episode.id]?.state
+                NavigationLink(value: WatchRoute.episode(episode.id)) {
+                    // Every row here is on the Watch, so the badge would be redundant.
+                    WatchEpisodeRow(episode: episode,
+                                    podcastTitle: runtime.library.podcast(feedID: episode.id.feedID)?.title ?? "Podcast",
+                                    showsDownloadBadge: false,
+                                    status: state?.watchRowStatus)
+                        .watchPlatter()
+                }
+                .buttonStyle(.watchRow)
+                .accessibilityIdentifier("watch.episode.\(episode.id.guid)")
+                // Attention color plus an explicit message, never color alone; Retry stays secondary.
+                if case .failed = state {
+                    Button("Retry Download", systemImage: "arrow.down.circle.fill") {
+                        runtime.downloads.start(episode)
+                    }
+                    .buttonStyle(.watchSecondary)
+                    .padding(.top, 2)
+                    .accessibilityIdentifier("watch.download.retry.\(episode.id.guid)")
+                }
+            }
+            if !episodes.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(ByteCountFormatter.string(fromByteCount: runtime.downloads.storageSummary.downloadedBytes, countStyle: .file)) on Watch")
+                    Text("Downloaded episodes play without iPhone, Wi-Fi or cellular.")
+                }
+                .font(WatchFont.meta).foregroundStyle(.secondary)
+                .watchTextInset()
+                .padding(.top, 8)
+            }
+        }
+        .watchHeader("On Watch")
+    }
+}

@@ -23,7 +23,7 @@ UI_SCENARIOS = [
 ]
 
 # Test classes are grouped by scope folder (App, Library, Playback, …) in both iPhone test targets.
-SCOPED_TARGETS = ["PodKnotTests", "PodKnotUITests"]
+SCOPED_TARGETS = ["FeedHouseTests", "FeedHouseUITests"]
 # Run on request: a real server, the slow accessibility sweep (G9), real-library performance on a phone (G4).
 OPT_IN_UI_CLASSES = {"RealGPodderServerUITests", "AccessibilityAuditUITests", "RealLibraryPerformanceUITests"}
 
@@ -43,21 +43,21 @@ def scoped_classes(target, names):
 # Source folders → the test scope that exercises them. Anything unmatched (shared components, project
 # files, test support) runs every scope.
 CHANGE_SCOPES = [
-    ("Apps/iOS/PodKnot/Features/Player/", "Playback"), ("Apps/iOS/PodKnot/Features/Queue/", "Playback"),
-    ("Apps/iOS/PodKnot/Playback/", "Playback"),
-    ("Apps/iOS/PodKnot/Features/Home/", "Library"), ("Apps/iOS/PodKnot/Features/Library/", "Library"),
-    ("Apps/iOS/PodKnot/Features/PodcastDetail/", "Library"), ("Apps/iOS/PodKnot/Features/EpisodeDetail/", "Library"),
-    ("Apps/iOS/PodKnot/Features/Studio/", "Library"), ("Apps/iOS/PodKnot/Features/History/", "Library"),
-    ("Apps/iOS/PodKnot/Features/Transcript/", "Library"), ("Apps/iOS/PodKnot/Persistence/", "Library"),
-    ("Apps/iOS/PodKnot/Backup/", "Library"), ("Apps/iOS/PodKnot/Transcripts/", "Library"),
-    ("Apps/iOS/PodKnot/Features/AddPodcast/", "Discovery"),
-    ("Apps/iOS/PodKnot/Features/Downloads/", "Downloads"), ("Apps/iOS/PodKnot/Downloads/", "Downloads"),
-    ("Apps/iOS/PodKnot/Features/Settings/", "Settings"),
-    ("Apps/iOS/PodKnot/Sync/", "Sync"), ("Apps/Shared/", "Sync"),
-    ("Apps/iOS/PodKnot/Services/", "Services"),
-    ("Apps/iOS/PodKnot/App/", "App"), ("Apps/iOS/PodKnot/Features/Diagnostics/", "App"),
+    ("Apps/iOS/FeedHouse/Features/Player/", "Playback"), ("Apps/iOS/FeedHouse/Features/Queue/", "Playback"),
+    ("Apps/iOS/FeedHouse/Playback/", "Playback"),
+    ("Apps/iOS/FeedHouse/Features/Home/", "Library"), ("Apps/iOS/FeedHouse/Features/Library/", "Library"),
+    ("Apps/iOS/FeedHouse/Features/PodcastDetail/", "Library"), ("Apps/iOS/FeedHouse/Features/EpisodeDetail/", "Library"),
+    ("Apps/iOS/FeedHouse/Features/Studio/", "Library"), ("Apps/iOS/FeedHouse/Features/History/", "Library"),
+    ("Apps/iOS/FeedHouse/Features/Transcript/", "Library"), ("Apps/iOS/FeedHouse/Persistence/", "Library"),
+    ("Apps/iOS/FeedHouse/Backup/", "Library"), ("Apps/iOS/FeedHouse/Transcripts/", "Library"),
+    ("Apps/iOS/FeedHouse/Features/AddPodcast/", "Discovery"),
+    ("Apps/iOS/FeedHouse/Features/Downloads/", "Downloads"), ("Apps/iOS/FeedHouse/Downloads/", "Downloads"),
+    ("Apps/iOS/FeedHouse/Features/Settings/", "Settings"),
+    ("Apps/iOS/FeedHouse/Sync/", "Sync"), ("Apps/Shared/", "Sync"),
+    ("Apps/iOS/FeedHouse/Services/", "Services"),
+    ("Apps/iOS/FeedHouse/App/", "App"), ("Apps/iOS/FeedHouse/Features/Diagnostics/", "App"),
 ]
-NO_IOS_TESTS = ("Apps/watchOS/", "Tests/PodKnotWatchUITests/", "Tests/RealServer/", "Packages/", "scripts/",
+NO_IOS_TESTS = ("Apps/watchOS/", "Tests/FeedHouseWatchUITests/", "Tests/RealServer/", "Packages/", "scripts/",
                 ".github/", "Config/")
 
 
@@ -77,11 +77,11 @@ def changed_checks(base):
     for path in changed_files(base):
         if path.endswith(".md"):
             continue
-        if path.startswith("Packages/PodKnotCore/"):
+        if path.startswith("Packages/FeedHouseCore/"):
             checks.add("core")
-        if path.startswith(("Apps/watchOS/", "Apps/Shared/", "Tests/PodKnotWatchUITests/")):
+        if path.startswith(("Apps/watchOS/", "Apps/Shared/", "Tests/FeedHouseWatchUITests/")):
             checks.add("watch")
-        if path.startswith(NO_IOS_TESTS) and not path.startswith("Packages/PodKnotCore/Sources/"):
+        if path.startswith(NO_IOS_TESTS) and not path.startswith("Packages/FeedHouseCore/Sources/"):
             continue
         checks.update({"unit", "ui"})
         test_scope = next((path.split("/")[2] for target in SCOPED_TARGETS
@@ -101,7 +101,7 @@ def run(*args, timeout=900):
 
 
 def destination(platform="iOS"):
-    setting = "PODKNOT_WATCH_TEST_DESTINATION" if platform == "watchOS" else "PODKNOT_TEST_DESTINATION"
+    setting = "FEEDHOUSE_WATCH_TEST_DESTINATION" if platform == "watchOS" else "FEEDHOUSE_TEST_DESTINATION"
     configured = os.environ.get(setting)
     if configured:
         return configured
@@ -164,11 +164,11 @@ def main():
     if options.scope and "--checks" not in sys.argv and not options.changed:
         options.checks = ["unit", "ui"]
     checks = set(options.checks)
-    unit_tests = ["PodKnotTests"]
-    ui_tests = [f"PodKnotUITests/{scenario}" for scenario in UI_SCENARIOS]
+    unit_tests = ["FeedHouseTests"]
+    ui_tests = [f"FeedHouseUITests/{scenario}" for scenario in UI_SCENARIOS]
     if options.scope:
-        unit_tests = [f"PodKnotTests/{name}" for name in scoped_classes("PodKnotTests", options.scope)]
-        ui_tests = [f"PodKnotUITests/{name}" for name in scoped_classes("PodKnotUITests", options.scope)]
+        unit_tests = [f"FeedHouseTests/{name}" for name in scoped_classes("FeedHouseTests", options.scope)]
+        ui_tests = [f"FeedHouseUITests/{name}" for name in scoped_classes("FeedHouseUITests", options.scope)]
         if not unit_tests:
             checks.discard("unit")
         if not ui_tests:
@@ -176,7 +176,7 @@ def main():
     if "lint" in checks:
         run("swiftlint", "lint", "--strict", "--config", ROOT / ".swiftlint.yml")
     if "core" in checks:
-        run("swift", "test", "--package-path", "Packages/PodKnotCore")
+        run("swift", "test", "--package-path", "Packages/FeedHouseCore")
     if not checks.intersection({"unit", "ui", "watch", "release", "tsan"}):
         return
 
@@ -188,7 +188,7 @@ def main():
     results = ROOT / ".build/Validation" / stamp
     results.mkdir(parents=True)
     derived = ROOT / ".build/ValidationDerived"
-    common = ["-project", "PodKnot.xcodeproj", "-scheme", "PodKnot",
+    common = ["-project", "FeedHouse.xcodeproj", "-scheme", "FeedHouse",
               "-derivedDataPath", derived, "CODE_SIGNING_ALLOWED=NO"]
     if checks.intersection({"unit", "ui", "tsan"}):
         target = destination()
@@ -198,7 +198,7 @@ def main():
         # Scoped UI runs use cloned simulators in parallel; each launch resets its own fixture state. The
         # seven smoke scenarios stay serial: they take minutes anyway, and the sync smoke test's timed upload
         # is sensitive to a loaded machine.
-        workers = os.environ.get("PODKNOT_UI_TEST_WORKERS", "3" if options.scope else "1")
+        workers = os.environ.get("FEEDHOUSE_UI_TEST_WORKERS", "3" if options.scope else "1")
         ui_testing = [*testing[:2], "-parallel-testing-enabled", "YES" if workers != "1" else "NO",
                       "-parallel-testing-worker-count", workers, *testing[4:]]
         if "unit" in checks:
@@ -219,7 +219,7 @@ def main():
                 timeout=1800)
             check_runtime_warnings(results / "TSan.xcresult")
     if "watch" in checks:
-        run("xcodebuild", "test", "-project", "PodKnot.xcodeproj", "-scheme", "PodKnotWatch",
+        run("xcodebuild", "test", "-project", "FeedHouse.xcodeproj", "-scheme", "FeedHouseWatch",
             "-derivedDataPath", derived, "CODE_SIGNING_ALLOWED=NO",
             "-destination", destination("watchOS"), "-parallel-testing-enabled", "NO",
             "-collect-test-diagnostics", "never", "-test-timeouts-enabled", "YES",

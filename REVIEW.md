@@ -33,7 +33,7 @@ Each gate is marked **exists** (run it as written) or **to build** (a plan: unti
 | G8 real feeds probe | exists (`ZZRealFeedsProbe`, opt-in) |
 | G9 accessibility and appearance | exists for light mode (`AccessibilityAuditUITests`, report only); dark needs `xcrun simctl ui <udid> appearance dark` before the run |
 
-**On the phone, use the QA build** (`scripts/device.py`, bundle ID `xyz.kuvshynov.PodKnot.qa`): it has its own container, settings and keychain, so fixtures and experiments can't touch the listener's `.next` app. Anything that writes to `.next` (installing over it, UI tests against it) needs a container backup (`xcrun devicectl device copy from --device <id> --domain-type appDataContainer --domain-identifier xyz.kuvshynov.PodKnot.next --source / --destination artifacts/iphone-dump-<stamp>`) and the user's go-ahead first. Fixture launches reset real settings (see Device setup).
+**On the phone, use the QA build** (`scripts/device.py`, bundle ID `xyz.kuvshynov.FeedHouse.qa`): it has its own container, settings and keychain, so fixtures and experiments can't touch the listener's app (`xyz.kuvshynov.FeedHouse`). Anything that writes to the listener's app (installing over it, UI tests against it) needs a container backup (`xcrun devicectl device copy from --device <id> --domain-type appDataContainer --domain-identifier xyz.kuvshynov.FeedHouse --source / --destination artifacts/iphone-dump-<stamp>`) and the user's go-ahead first. Fixture launches reset real settings (see Device setup).
 
 ### G1 · Automated checks (every change)
 
@@ -49,8 +49,8 @@ Picks lint, core, unit and the scoped UI classes from the diff. Plus `CLAUDE.md`
 ### G2 · Drive what changed (any change a person can see or touch)
 
 1. **Map the diff to features** with the inventory below. A shared component (`Shared/Components`, `EpisodeRow`, `PlaybackDock`, `PlayerProxy`, `PlaybackProjections`) touches every feature that uses it — grep its call sites.
-2. **Drive every interaction listed for those features** in the running app: simulator through the iOS Simulator tool (tap, swipe, long-press, drag, type, screenshot), in each state that applies — empty, populated, large (`--podknot-many-episodes`, `--podknot-history-stress`), playing, buffering, offline.
-3. **Compare screenshots with the design** in Sketch (*PodKnot Design System*), light and dark, default and XXXL text. (Not yet tried through the Sketch tools; the first review that does confirms it works or replaces this step.)
+2. **Drive every interaction listed for those features** in the running app: simulator through the iOS Simulator tool (tap, swipe, long-press, drag, type, screenshot), in each state that applies — empty, populated, large (`--feedhouse-many-episodes`, `--feedhouse-history-stress`), playing, buffering, offline.
+3. **Compare screenshots with the design** in Sketch (*FeedHouse Design System*), light and dark, default and XXXL text. (Not yet tried through the Sketch tools; the first review that does confirms it works or replaces this step.)
 4. **Say what was driven and what wasn't.** "Built and tests pass" is not a review result.
 
 Refactors that "only move code" get the full G2 for every feature they touch — `8db094d` was a refactor.
@@ -66,26 +66,26 @@ Refactors that "only move code" get the full G2 for every feature they touch —
 - `[interrupted]` / `[resume]` an unfinished interrupted episode goes to the top of Up Next and resumes where it stopped
 - `[relaunch]` current episode, queue order and position survive (exact after a background save, ±120 s after a kill)
 
-A failure prints the seed, step, invariant, the action list and a shrunk minimal sequence. Default: 20 seeds × 60 steps (~20 s) in every unit run. More: `TEST_RUNNER_PODKNOT_SEQUENCE_SEEDS=500`, `TEST_RUNNER_PODKNOT_SEQUENCE_STEPS=100`, or one seed with `TEST_RUNNER_PODKNOT_SEQUENCE_SEED=17`. Add an action here when a new write path or player entry point appears.
+A failure prints the seed, step, invariant, the action list and a shrunk minimal sequence. Default: 20 seeds × 60 steps (~20 s) in every unit run. More: `TEST_RUNNER_FEEDHOUSE_SEQUENCE_SEEDS=500`, `TEST_RUNNER_FEEDHOUSE_SEQUENCE_STEPS=100`, or one seed with `TEST_RUNNER_FEEDHOUSE_SEQUENCE_SEED=17`. Add an action here when a new write path or player entry point appears.
 
 First runs (31,200+ steps) found three bugs, fixed in `9d6abf1` and kept as regression tests: Up Next saved with nothing playing showed empty after relaunch; a played-but-scrubbed-back episode interrupted with Queue Interrupted Episode on was dropped from Up Next; an interrupted episode resumed from Up Next relaunched at its stored progress instead of where it played.
 
 ### G4 · Scale, redraws, Instruments (lists, playback-adjacent views, persistence)
 
-- **Build and data:** `scripts/device.py build --release`, then `scripts/device.py seed-library` (copies `.next`'s store into QA, read-only on `.next`). Real scale, no risk to the listener's app. Debug and simulator timings mislead. Release excludes `UITestFixtureCatalog.swift`, so the stress fixtures and the XCUITest fixture harness don't exist in this build: drive the scenario by hand, or later by a UI test written without fixtures. The copied library never leaves `.build/` and `artifacts/` (both git-ignored).
+- **Build and data:** `scripts/device.py build --release`, then `scripts/device.py seed-library` (copies the listener's store into QA, read-only on the listener's app). Real scale, no risk to the listener's app. Debug and simulator timings mislead. Release excludes `UITestFixtureCatalog.swift`, so the stress fixtures and the XCUITest fixture harness don't exist in this build: drive the scenario by hand, or later by a UI test written without fixtures. The copied library never leaves `.build/` and `artifacts/` (both git-ignored).
 - **Automated:** `scripts/device.py test --release RealLibraryPerformanceUITests` drives Release QA on the seeded library with XCTest's own metrics: cold launch (`XCTApplicationLaunchMetric`), scroll hitches on Library, a podcast's full episode list and History (`scrollDecelerationMetric`), and memory across that journey, 3 iterations each. Nobody has to hold the phone.
-- **Traces:** `scripts/device.py trace SwiftUI 150` launches QA under Instruments (phone on a cable) and prints hangs, hitches and SwiftUI updates per PodKnot view; `scripts/device.py report <trace>` re-reads one. It exits 1 on any hang of 250 ms or more. Someone has to use the app during the recording; check the report's CPU activity before trusting an empty result.
+- **Traces:** `scripts/device.py trace SwiftUI 150` launches QA under Instruments (phone on a cable) and prints hangs, hitches and SwiftUI updates per FeedHouse view; `scripts/device.py report <trace>` re-reads one. It exits 1 on any hang of 250 ms or more. Someone has to use the app during the recording; check the report's CPU activity before trusting an empty result.
 - **Disk:** an App Launch or System Trace recording writes gigabytes to `$TMPDIR` while it saves (a 15 s launch trace filled the last 16 GB of this Mac). Keep 20 GB free and record launches for 5–8 s.
-- **Budgets:** no hang of 250 ms or more; scroll hitch time under 5 ms/s; first frame within about 400 ms on the real library; zero PodKnot view updates per second behind the player while idle playback ticks; memory flat across iterations.
+- **Budgets:** no hang of 250 ms or more; scroll hitch time under 5 ms/s; first frame within about 400 ms on the real library; zero FeedHouse view updates per second behind the player while idle playback ticks; memory flat across iterations.
 - **First real-library results (iPhone 16 Pro, 3 iterations):** cold launch to a responsive first frame 0.36 s average (0.41, 0.41, 0.26: at the budget); peak memory 89 MB, steady across iterations; History scrolls at 85 fps with no hitches; Library at 99 fps with one 8 ms hitch in two of three runs (3.4 ms/s average, 5.6 at worst: at the budget). The launch trace showed 0 hangs and one 63 ms hitch at 1.7 s ("potentially expensive app update"). Not yet measured: a podcast's full episode list (the test doesn't find a Library row to open; its rows carry no accessibility identifier, so give them one).
-- **Redraws:** the SwiftUI updates `device.py report` prints per PodKnot view; for a single view, a temporary `Self._printChanges()` while playing and while editing the library (Debug, simulator, fixtures are fine for counts).
+- **Redraws:** the SwiftUI updates `device.py report` prints per FeedHouse view; for a single view, a temporary `Self._printChanges()` while playing and while editing the library (Debug, simulator, fixtures are fine for counts).
 
 ### G5 · Lifecycle on the device (playback, sync, downloads, maintenance, background)
 
 On the iPhone with the QA build, reading the unified log (G6) and `scripts/device.py pull` (Diagnostics list, crash reports):
 
 - background → foreground; swipe-kill → relaunch; reboot → relaunch (restoration, checkpoints)
-- BG tasks on demand: pause in lldb, then `e -l objc -- (void)[[BGTaskScheduler sharedScheduler] _simulateLaunchForTaskWithIdentifier:@"xyz.kuvshynov.PodKnot.qa.sync"]` (also `.sync-repair`, `.transcribe`)
+- BG tasks on demand: pause in lldb, then `e -l objc -- (void)[[BGTaskScheduler sharedScheduler] _simulateLaunchForTaskWithIdentifier:@"xyz.kuvshynov.FeedHouse.qa.sync"]` (also `.sync-repair`, `.transcribe`)
 - audio: lock screen and Control Center controls, AirPods in/out, AirPlay, phone call or Siri interruption, another app taking audio, sleep timer across lock
 - network: airplane mode mid-stream and mid-download, Wi-Fi ↔ cellular, Low Power Mode, storage full
 - watch: paired, phone reachable/unreachable, wrist-down playback, reconnection handoff (`ARCHITECTURE.md` lists what simulators can't prove)
@@ -94,21 +94,21 @@ On the iPhone with the QA build, reading the unified log (G6) and `scripts/devic
 
 Every `Diagnostics.log` entry also goes to the unified log (subsystem = the app's bundle ID, category = the Diagnostics category; `sync` entries private, the rest public). Playback state changes, queue changes, rejected player actions, playback failures and download state changes log one `notice` line each (categories `playback`, `downloads`; `notice`, because `info` isn't kept in a collected archive), unified log only. Debug builds launched by Xcode or XCTest show private values; Release builds show `<private>`. Episode identifiers, file paths, transport messages and any message containing a URL are private. Read them with:
 
-- simulator: `xcrun simctl spawn <udid> log stream --level info --predicate 'subsystem BEGINSWITH "xyz.kuvshynov.PodKnot"'`
-- phone: Console.app with the iPhone selected, `scripts/device.py trace Logging 120` (cable), or `sudo /usr/bin/log collect --device-udid <udid> --last 5m` then `log show … --predicate 'subsystem == "xyz.kuvshynov.PodKnot.qa"'` (zsh's builtin `log` shadows `/usr/bin/log`)
+- simulator: `xcrun simctl spawn <udid> log stream --level info --predicate 'subsystem BEGINSWITH "xyz.kuvshynov.FeedHouse"'`
+- phone: Console.app with the iPhone selected, `scripts/device.py trace Logging 120` (cable), or `sudo /usr/bin/log collect --device-udid <udid> --last 5m` then `log show … --predicate 'subsystem == "xyz.kuvshynov.FeedHouse.qa"'` (zsh's builtin `log` shadows `/usr/bin/log`)
 
 Add a line where a state machine changes state; never log credentials, server URLs or account names publicly.
 
 ### G7 · Real server (sync)
 
-- simulator: `PODKNOT_REAL_SERVER_API_KEY=$(cat Tests/RealServer/.api-key) python3 Tests/RealServer/run.py` (goPodder from `compose.yml` on 127.0.0.1, disposable login per run)
-- phone: the same goPodder over HTTPS through `tailscale serve` (below): `PODKNOT_REAL_SERVER_URL=https://<mac>.<tailnet>.ts.net python3 scripts/device.py test RealGPodderServerUITests`
+- simulator: `FEEDHOUSE_REAL_SERVER_API_KEY=$(cat Tests/RealServer/.api-key) python3 Tests/RealServer/run.py` (goPodder from `compose.yml` on 127.0.0.1, disposable login per run)
+- phone: the same goPodder over HTTPS through `tailscale serve` (below): `FEEDHOUSE_REAL_SERVER_URL=https://<mac>.<tailnet>.ts.net python3 scripts/device.py test RealGPodderServerUITests`
 - scenarios: first connect onto an existing library; play on simulator → sync → resume on phone; offline edits on both sides → reconnect; server 5xx/timeout → backoff and recovery; Full Repair; password changed and account deleted on the server
 
 ### G8 · Real feeds (RSS parsing, ingestion)
 
 ```sh
-PODKNOT_REAL_FEEDS=1 swift test --package-path Packages/PodKnotCore --scratch-path .build/core-build --filter ZZRealFeedsProbe
+FEEDHOUSE_REAL_FEEDS=1 swift test --package-path Packages/FeedHouseCore --scratch-path .build/core-build --filter ZZRealFeedsProbe
 ```
 
 Fetches the feeds listed in `.build/RealFeeds/feeds.txt` (the listener's subscriptions; extract them from a library copy, never commit them) plus Apple's US top-100 chart, saves each raw feed under `.build/RealFeeds/raw/`, parses it with the real parser, and compares what the XML declares with what was parsed: items, dates, durations, enclosures, GUIDs, titles, notes, chapters, channel title/author/artwork/description. It writes a JSON summary per run and fails when a parsed count drops while the raw count didn't, against the previous run. Needs network (run outside the sandbox); 1–7 minutes. A mismatch is either a parser bug or a new feed shape; either way the raw file becomes a fixture.
@@ -119,7 +119,7 @@ First run (113 feeds, ~56,800 items) found one bug: an empty `<itunes:summary>` 
 
 ```sh
 xcrun simctl ui <udid> appearance light   # or dark: XCUIDevice.appearance doesn't reach the app
-xcodebuild test -project PodKnot.xcodeproj -scheme PodKnot -destination 'platform=iOS Simulator,id=<udid>' CODE_SIGNING_ALLOWED=NO -only-testing:PodKnotUITests/AccessibilityAuditUITests -resultBundlePath .build/a11y.xcresult
+xcodebuild test -project FeedHouse.xcodeproj -scheme FeedHouse -destination 'platform=iOS Simulator,id=<udid>' CODE_SIGNING_ALLOWED=NO -only-testing:FeedHouseUITests/AccessibilityAuditUITests -resultBundlePath .build/a11y.xcresult
 ```
 
 Visits 16 screens at the default size and at AX5 (verified: the podcast title measures 33 pt vs 69 pt), runs `performAccessibilityAudit` on each, and attaches a screenshot per screen plus a grouped report. Audit issues are reported, not failed, until the backlog is triaged; an unreachable screen fails. A mode whose appearance didn't apply (measured on Home) is skipped with a hint. Look at the screenshots: the audit misses overlapping rows.
@@ -132,10 +132,10 @@ First run (light): 98 issues at the default size, 60 at AX5. AX5 breaks row layo
 |---|---|
 | anything | G1, plus an independent `/code-review` of the diff |
 | a screen, component, gesture, animation | + G2 |
-| `Persistence/`, `Playback/`, queue or listening rules, `PodKnotCore/Rules` | + G3 |
+| `Persistence/`, `Playback/`, queue or listening rules, `FeedHouseCore/Rules` | + G3 |
 | a list, a playback-adjacent view, a write path | + G4 |
 | `App/` lifecycle, `Sync/`, `Downloads/`, `Backup/`, companion, BG tasks | + G5, G6 (G7 for `Sync/`) |
-| `PodKnotCore/Networking` | + G8 |
+| `FeedHouseCore/Networking` | + G8 |
 | any screen, before a TestFlight build | + G9 and the platform checklist |
 | concurrency (`Task`, actors, `@MainActor`, `nonisolated`, delegates) | + `--checks tsan` |
 | a TestFlight build | every gate on the phone and watch with the real library |
@@ -195,11 +195,11 @@ What a good iOS podcast app does, beyond its own features. Each item names how i
 
 ## Device setup
 
-- **QA build:** `python3 scripts/device.py build` (Debug, fixtures available) or `build --release`. Bundle IDs `xyz.kuvshynov.PodKnot.qa` and `.qa.watchkitapp`, display name "PodKnot QA", no iCloud. Installing it also installs the QA watch app, which needs Developer Mode on the watch.
+- **QA build:** `python3 scripts/device.py build` (Debug, fixtures available) or `build --release`. Bundle IDs `xyz.kuvshynov.FeedHouse.qa` and `.qa.watchkitapp`, display name "FeedHouse QA", no iCloud. Installing it also installs the QA watch app, which needs Developer Mode on the watch.
 - **First QA build must run from the user's own Terminal** (or Xcode): `xcodebuild` started by an agent can't reach the Xcode account, so it can't create the QA provisioning profiles. After that, agents can rebuild with the cached profiles.
 - `devicectl`, `xctrace` and `simctl` need to run outside the agent sandbox (CoreDevice and CoreSimulator XPC).
 - Instruments needs the phone **on a cable**. Over Wi-Fi, `xctrace` lists it online but `--launch` times out "waiting for device to boot" and `--attach` can't see its processes, while `devicectl` builds, installs, launches and copies files fine.
-- **Fixture launches wipe real settings.** With `PODKNOT_RESET_STATE`, `UITestFixtureCatalog.makeLibraryStore` removes ~15 `UserDefaults.standard` keys (default speed, duration style, download and notification preferences, iCloud Backup switch, recent searches). Harmless in the simulator and in QA; never run fixtures against `.next`.
+- **Fixture launches wipe real settings.** With `FEEDHOUSE_RESET_STATE`, `UITestFixtureCatalog.makeLibraryStore` removes ~15 `UserDefaults.standard` keys (default speed, duration style, download and notification preferences, iCloud Backup switch, recent searches). Harmless in the simulator and in QA; never run fixtures against the listener's app.
 - **goPodder:** `docker compose -f Tests/RealServer/compose.yml up -d` (here on the `podknot` Colima profile: `docker --context colima-podknot …`). Test admin credentials are in `Tests/RealServer/.admin`, the API key in `Tests/RealServer/.api-key`; both git-ignored, never pasted anywhere.
 - **goPodder for the phone** needs HTTPS (the app allows plain HTTP to loopback only, in Debug). `tailscale serve --bg --https=443 http://127.0.0.1:8080` (the CLI is `/Applications/Tailscale.app/Contents/MacOS/Tailscale`) serves it at `https://<mac>.<tailnet>.ts.net` to the tailnet only, with a real certificate; `tailscale serve --https=443 off` stops it. The phone needs Tailscale connected.
 - The phone's library is the best performance and migration fixture. It lives in `.build/` or `artifacts/` (both git-ignored); never commit or upload it.
