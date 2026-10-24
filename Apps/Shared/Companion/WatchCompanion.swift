@@ -177,9 +177,9 @@ final class WatchCompanion {
     }
 
     /// Holds a WatchConnectivity background task open until the content it was woken for has arrived and been
-    /// imported.
+    /// imported; the application delegate completes the task after 10 s regardless.
     func finishBackgroundDelivery() async {
-        let deadline = ContinuousClock.now + .seconds(15)
+        let deadline = ContinuousClock.now + .seconds(6)
         while session.hasContentPending, ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(200))
         }

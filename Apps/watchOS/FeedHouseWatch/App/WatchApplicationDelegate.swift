@@ -53,37 +53,60 @@ final class WatchApplicationDelegate: NSObject, WKApplicationDelegate {
                 task.setTaskCompleted(restoredDefaultState: true,
                                       estimatedSnapshotExpiration: .distantFuture, userInfo: nil)
             } else if task is WKWatchConnectivityRefreshBackgroundTask {
-                Task {
+                complete([task]) { [model] in
                     await model.load()
                     await model.companion?.finishBackgroundDelivery()
-                    task.setTaskCompletedWithSnapshot(false)
                 }
             } else if task is WKApplicationRefreshBackgroundTask {
-                Task {
+                complete([task]) { [model] in
                     await model.load()
                     if let runtime = model.runtime {
                         try? await runtime.refresh()
                         await runtime.background()
                     }
-                    scheduleRefresh()
-                    task.setTaskCompletedWithSnapshot(false)
                 }
+                scheduleRefresh()
             } else {
                 task.setTaskCompletedWithSnapshot(false)
             }
         }
         if !urlTasks.isEmpty {
-            let tasks = urlTasks
-            Task {
+            complete(urlTasks) { [model] in
                 await model.load()
-                let complete = { for task in tasks { task.setTaskCompletedWithSnapshot(false) } }
-                if let runtime = model.runtime {
-                    runtime.downloads.completeBackgroundEvents(complete)
-                } else {
-                    complete()
+                guard let runtime = model.runtime else { return }
+                await withCheckedContinuation { continuation in
+                    runtime.downloads.completeBackgroundEvents { continuation.resume() }
                 }
             }
         }
+    }
+
+    /// watchOS kills a background launch that holds its task past 15 s (crash reports from build 1:
+    /// "CSLHandleBackgroundWCSessionAction watchdog transgression … 15.00 seconds"). The tasks complete when the
+    /// work finishes or after 10 s, whichever is first; unfinished work carries on while the app still runs.
+    private func complete(_ tasks: [WKRefreshBackgroundTask], work: @escaping @MainActor () async -> Void) {
+        let once = BackgroundTaskCompletion(tasks)
+        Task {
+            try? await Task.sleep(for: .seconds(10))
+            once.complete()
+        }
+        Task {
+            await work()
+            once.complete()
+        }
+    }
+}
+
+@MainActor
+private final class BackgroundTaskCompletion {
+    private var tasks: [WKRefreshBackgroundTask]?
+
+    init(_ tasks: [WKRefreshBackgroundTask]) { self.tasks = tasks }
+
+    func complete() {
+        guard let tasks else { return }
+        self.tasks = nil
+        for task in tasks { task.setTaskCompletedWithSnapshot(false) }
     }
 }
 
