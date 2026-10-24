@@ -58,16 +58,40 @@ final class CompanionListeningInbox {
         self.defaultsKey = defaultsKey
         self.keepsMissingEpisodes = keepsMissingEpisodes
         self.activeEpisode = activeEpisode
-        pending = restoring
+        let restored = restoring
             ? (UserDefaults.standard.data(forKey: defaultsKey))
                 .flatMap { try? JSONDecoder().decode([CompanionListeningUpdate].self, from: $0) } ?? []
             : []
+        pending = []
+        pending = Self.newestPerEpisode(restored.filter(keeps))
+        if restoring { persist() }
     }
 
+    /// Drops updates that can never apply and keeps one per episode, so a backlog of paired-device transfers
+    /// can't grow the stored inbox past what user defaults accept (watch build 2 aborted in `persist()`
+    /// writing thousands of queued updates).
     func enqueue(_ updates: [CompanionListeningUpdate]) {
-        // Keep both pass boundaries and later seeks in their delivery order.
-        for update in updates where !pending.contains(update) { pending.append(update) }
+        let kept = updates.filter(keeps)
+        guard !kept.isEmpty else { return }
+        pending += kept
+        // `apply` replaces the prefix it read, so entries only move while it isn't running.
+        if !isApplying { pending = Self.newestPerEpisode(pending) }
         persist()
+    }
+
+    /// The merge refuses anything older than what it already applied, so each episode's newest update carries
+    /// everything the older ones would; arrival order is otherwise kept.
+    private static func newestPerEpisode(_ updates: [CompanionListeningUpdate]) -> [CompanionListeningUpdate] {
+        var newest: [EpisodeID: Int] = [:]
+        for (index, update) in updates.enumerated() {
+            if let current = newest[update.episodeID],
+               (updates[current].state.updatedAt ?? .distantPast) > (update.state.updatedAt ?? .distantPast) {
+                continue
+            }
+            newest[update.episodeID] = index
+        }
+        let kept = Set(newest.values)
+        return updates.enumerated().filter { kept.contains($0.offset) }.map(\.element)
     }
 
     func apply() async {
@@ -82,7 +106,7 @@ final class CompanionListeningInbox {
                 if !applied && keeps(update) { retained.append(update) }
             } catch { retained.append(update) }
         }
-        pending = retained + Array(pending.dropFirst(count))
+        pending = Self.newestPerEpisode(retained + Array(pending.dropFirst(count)))
         persist()
     }
 

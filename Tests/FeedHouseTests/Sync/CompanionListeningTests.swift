@@ -189,6 +189,30 @@ final class CompanionListeningTests: XCTestCase {
         }
     }
 
+    /// Watch build 2 aborted storing a backlog of thousands of queued transfers in user defaults. A backlog keeps
+    /// only each episode's newest update, before anything applies.
+    @MainActor
+    func testInboxKeepsOnlyTheNewestUpdatePerEpisode() async throws {
+        let library = try await LibraryStore.open(inMemory: true)
+        let feedID = try await library.follow(catalogPodcast(episodes: 2)).feedID
+        let start = Date()
+        func update(_ guid: String, _ second: Double) -> CompanionListeningUpdate {
+            .init(episodeID: EpisodeID(feedID: feedID, guid: guid), state: ListeningState(
+                passID: firstPass, position: second, furthestPosition: second,
+                updatedAt: start.addingTimeInterval(second)
+            ))
+        }
+        let key = "CompanionListeningTests.\(UUID().uuidString)"
+        defer { UserDefaults.standard.removeObject(forKey: key) }
+        let inbox = CompanionListeningInbox(library: library, defaultsKey: key, restoring: false,
+                                            keepsMissingEpisodes: false) { nil }
+        inbox.enqueue((1...3_000).map { update("e\($0 % 2)", Double($0)) })
+        inbox.enqueue([update("e0", 10)])
+        let pending = UserDefaults.standard.data(forKey: key)
+            .flatMap { try? JSONDecoder().decode([CompanionListeningUpdate].self, from: $0) } ?? []
+        XCTAssertEqual(pending, [update("e1", 2_999), update("e0", 3_000)])
+    }
+
     @MainActor
     func testPhoneCommandAcknowledgesActualSelectionAndRejectsMissingEpisode() async throws {
         let library = try await LibraryStore.open(inMemory: true)
