@@ -12,6 +12,8 @@ final class PhoneCompanion {
     /// The content of the catalog the watch last got, and the episodes in it.
     private var lastCatalog: [Podcast]?
     private var catalogEpisodeIDs: Set<EpisodeID> = []
+    /// The pages the watch is pulling, under the generation page 0 returned.
+    private var servedCatalog: (generation: UUID, createdAt: Date, pages: [[CompanionCatalog.Feed]])?
     private var catalogTask: Task<Void, Never>?
     private var lastPublished: CompanionRemoteSnapshot?
     private var lastPublishedAt = Date.distantPast
@@ -173,29 +175,76 @@ final class PhoneCompanion {
                 return CompanionReply(snapshot: snapshot(), error: "Episode is not in the iPhone library.")
             }
             player.playEpisode(id, startingAt: position)
+            if let failure = await confirmStarted(id) { return failure }
         case .select(let id):
             guard library.episode(id: id) != nil else {
                 return CompanionReply(snapshot: snapshot(), error: "Episode is not in the iPhone library.")
             }
             player.playEpisode(id)
+            if let failure = await confirmStarted(id) { return failure }
         case .setRate(let rate):
             guard CompanionPlaybackRate.isValid(rate) else {
                 return CompanionReply(snapshot: snapshot(), error: "Unsupported playback speed.")
             }
             player.setRate(rate)
-        case .sendCatalog:
-            exportCatalog(immediately: true, resend: true)
+        case .listening(let updates):
+            inbox.enqueue(updates)
+            await inbox.apply()
+            return CompanionReply(snapshot: nil, error: nil)
+        case .catalogPage(let generation, let index):
+            return await catalogPage(generation: generation, index: index)
         case .episodes(let feedID, let date, let limit):
-            let page = try? await library.companionPage(feedID: feedID, before: date, limit: max(1, min(limit, 50)))
-            if let page { catalogEpisodeIDs.formUnion(page.episodeIDs) }
-            return CompanionReply(snapshot: snapshot(), error: page == nil ? "iPhone couldn't read the library." : nil,
-                                  page: page)
+            guard let page = try? await library.companionPage(feedID: feedID, before: date, limit: max(1, min(limit, 50)))
+            else { return CompanionReply(snapshot: nil, error: "iPhone couldn't read the library.") }
+            // A page that is too large for one message loses its descriptions rather than failing.
+            let fitted = CompanionCatalog(feeds: CompanionCatalog.pages(page.feeds)[0], complete: false)
+            catalogEpisodeIDs.formUnion(fitted.episodeIDs)
+            return CompanionReply(snapshot: nil, error: nil, page: fitted)
         }
         publishObserved(force: true)
         if let error = player.actionError {
             return CompanionReply(snapshot: snapshot(), error: String(describing: error))
         }
         return CompanionReply(snapshot: snapshot(), error: nil)
+    }
+
+    /// Nil once the iPhone's player is starting `id`; otherwise the error that sends the watch to local playback.
+    private func confirmStarted(_ id: EpisodeID) async -> CompanionReply? {
+        for _ in 0..<60 {
+            if let error = player.actionError {
+                return CompanionReply(snapshot: snapshot(), error: String(describing: error))
+            }
+            let playback = controller.projection.playback
+            if playback.identity?.episodeID == id {
+                switch playback.state {
+                case .loading, .buffering, .playing: return nil
+                case .idle, .paused, .failed: break
+                }
+            }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return CompanionReply(snapshot: snapshot(), error: "iPhone couldn't start playback.")
+    }
+
+    /// Page 0 builds the catalog and keeps its pages for the later ones; a newer catalog replaces the older.
+    private func catalogPage(generation: UUID?, index: Int) async -> CompanionReply {
+        if generation == nil {
+            guard index == 0, let catalog = try? await library.companionCatalog(perFeed: 10) else {
+                return CompanionReply(snapshot: nil, error: "iPhone couldn't read the library.")
+            }
+            let generation = UUID()
+            servedCatalog = (generation, catalog.createdAt, CompanionCatalog.pages(catalog.feeds))
+            catalogEpisodeIDs.formUnion(catalog.episodeIDs)
+        }
+        guard let served = servedCatalog, generation == nil || served.generation == generation,
+              served.pages.indices.contains(index) else {
+            return CompanionReply(snapshot: nil, error: "The iPhone catalog changed; sync again.")
+        }
+        let page = CompanionCatalogPage(
+            generation: served.generation, index: index, count: served.pages.count,
+            createdAt: served.createdAt, feeds: served.pages[index]
+        )
+        return CompanionReply(snapshot: nil, error: nil, catalogPage: page)
     }
 
     /// The watch coming back into reach gets only what changed; a new session or install gets everything again.
@@ -212,9 +261,9 @@ final class PhoneCompanion {
             if !immediately { try? await Task.sleep(for: .seconds(5)) }
             guard !Task.isCancelled, let self,
                   let catalog = try? await self.library.companionCatalog(perFeed: 10) else { return }
-            if resend || catalog.contentKey != self.lastCatalog {
+            // Only a queued transfer counts as sent; otherwise the next change or activation retries.
+            if resend || catalog.contentKey != self.lastCatalog, self.session.transferCatalog(catalog) {
                 self.lastCatalog = catalog.contentKey
-                self.session.transferCatalog(catalog)
             }
             // The watch keeps episodes from earlier catalogs and pages, so they stay in the set.
             self.catalogEpisodeIDs.formUnion(catalog.episodeIDs)

@@ -1136,6 +1136,45 @@ actor LibraryDatabase {
         }
     }
 
+    /// Removes stored episodes outside `window`, except ones with a download, the current episode, queued ones,
+    /// `activeEpisodeID` and ones started and not played. Local storage only: nothing is queued for the server.
+    func pruneEpisodes(keeping window: Set<EpisodeID>, activeEpisodeID: EpisodeID?) throws -> Int {
+        // The published snapshot lists every stored episode, so the candidates come from memory and each feed
+        // is fetched by predicate, never by scanning the episode table.
+        var candidates: [FeedID: Set<String>] = [:]
+        for episode in snapshot.episodes where !window.contains(episode.id) && episode.id != activeEpisodeID {
+            candidates[episode.id.feedID, default: []].insert(Self.episodeIDString(episode.id))
+        }
+        guard !candidates.isEmpty else { return 0 }
+        let current = try fetch(FetchDescriptor<StoredPlaybackRecord>(), in: context).first?.currentEpisodeKey
+        var removed: [String: Set<String>] = [:]
+        for (feedID, keys) in candidates {
+            let feed = feedID.rawValue
+            for record in try fetch(FetchDescriptor<StoredEpisodeRecord>(
+                predicate: #Predicate { $0.feedID == feed }
+            ), in: context)
+            where keys.contains(record.stableID) && record.downloadRelativePath == nil
+                && record.queuePosition == nil && record.stableID != current
+                && !(record.progress > 0 && record.playedState != true) {
+                removed[feed, default: []].insert(record.stableID)
+                context.delete(record)
+            }
+        }
+        guard !removed.isEmpty else { return 0 }
+        for (feed, keys) in removed {
+            for alias in try fetch(FetchDescriptor<SchemaV6.StoredURLAliasRecord>(
+                predicate: #Predicate { $0.feedID == feed }
+            ), in: context) where alias.kindRaw == "episode" && keys.contains(alias.targetID) {
+                context.delete(alias)
+            }
+        }
+        try saveAndPublish()
+        return removed.values.reduce(0) { $0 + $1.count }
+    }
+
+    /// The watch shows a plain-text description, so show notes travel without markup, chapters and transcripts.
+    private static let companionDescriptionLimit = 1_500
+
     private static func companionFeed(
         _ podcast: StoredPodcastRecord, episodes records: [StoredEpisodeRecord]
     ) -> CompanionCatalog.Feed? {
@@ -1146,11 +1185,10 @@ actor LibraryDatabase {
             guard let enclosureURL = URL(string: record.enclosureURL) else { return nil }
             return Episode(
                 guid: record.guid, title: record.title, author: record.author,
-                description: record.episodeDescription, enclosureURL: enclosureURL,
+                description: CompanionCatalog.plainText(record.episodeDescription, limit: Self.companionDescriptionLimit),
+                enclosureURL: enclosureURL,
                 publicationDate: record.publicationDate, duration: record.duration,
-                artworkURL: record.artworkURL.flatMap(URL.init(string:)),
-                chapters: record.chaptersData.flatMap { try? decoder.decode([Chapter].self, from: $0) } ?? [],
-                transcripts: record.transcriptsData.flatMap { try? decoder.decode([TranscriptLink].self, from: $0) } ?? []
+                artworkURL: record.artworkURL.flatMap(URL.init(string:))
             )
         }
         let listening = records.filter { $0.listeningUpdatedAt != nil }.map { ($0.guid, listeningState($0)) }
@@ -1158,7 +1196,8 @@ actor LibraryDatabase {
             feedID: FeedID(rawValue: podcast.feedID),
             podcast: Podcast(
                 requestedURL: requestedURL, effectiveURL: effectiveURL, title: podcast.title,
-                author: podcast.author, description: podcast.podcastDescription,
+                author: podcast.author,
+                description: CompanionCatalog.plainText(podcast.podcastDescription, limit: Self.companionDescriptionLimit),
                 artworkURL: podcast.artworkURL.flatMap(URL.init(string:)),
                 websiteURL: podcast.websiteURL.flatMap(URL.init(string:)),
                 categories: podcast.categoriesData.flatMap { try? decoder.decode([PodcastCategory].self, from: $0) } ?? [],

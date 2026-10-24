@@ -15,11 +15,113 @@ struct CompanionCatalog: Codable, Equatable, Sendable {
     let feeds: [Feed]
     /// A complete catalog replaces the watch's follows; a page from "Load more" only adds episodes.
     let complete: Bool
+    /// When the iPhone cut this catalog.
+    let createdAt: Date
+
+    init(feeds: [Feed], complete: Bool, createdAt: Date = Date()) {
+        self.feeds = feeds
+        self.complete = complete
+        self.createdAt = createdAt
+    }
 
     /// What the watch stores, without listening state, so a playback checkpoint doesn't resend the catalog.
     var contentKey: [Podcast] { feeds.map(\.podcast) }
 
     var episodeIDs: Set<EpisodeID> {
         Set(feeds.flatMap { feed in feed.podcast.episodes.map { EpisodeID(feedID: feed.feedID, guid: $0.guid) } })
+    }
+}
+
+/// One page of the iPhone's complete catalog, as the watch pulls it over a message reply.
+struct CompanionCatalogPage: Codable, Equatable, Sendable {
+    /// Identifies the catalog this page belongs to; later pages of a different generation are refused.
+    let generation: UUID
+    let index: Int
+    /// Total pages, at least 1: an empty library is one page with no feeds.
+    let count: Int
+    /// The `createdAt` of the catalog this page's generation was cut from.
+    let createdAt: Date
+    let feeds: [CompanionCatalog.Feed]
+}
+
+extension CompanionCatalog {
+    /// Bytes of JSON-encoded feeds allowed in one message reply; WatchConnectivity rejects messages near 64 KB.
+    static let messageBudget = 40_000
+
+    /// Splits feeds, in order, into pages whose encoded feeds fit `budget`. A feed larger than the budget on its
+    /// own goes alone on a page with its episode descriptions emptied (and the podcast description too if it is
+    /// still too large). Always returns at least one page.
+    static func pages(_ feeds: [Feed], budget: Int = messageBudget) -> [[Feed]] {
+        let encoder = JSONEncoder()
+        func size(_ feed: Feed) -> Int { (try? encoder.encode(feed).count) ?? Int.max }
+        var pages: [[Feed]] = []
+        var current: [Feed] = []
+        // A JSON array is its elements, a comma between each pair and the brackets.
+        var currentSize = 2
+        func flush() {
+            guard !current.isEmpty else { return }
+            pages.append(current)
+            current = []
+            currentSize = 2
+        }
+        for feed in feeds {
+            var fitted = feed
+            var feedSize = size(fitted)
+            if feedSize > budget {
+                fitted = fitted.withoutDescriptions(includingPodcast: false)
+                feedSize = size(fitted)
+                if feedSize > budget {
+                    fitted = fitted.withoutDescriptions(includingPodcast: true)
+                    feedSize = size(fitted)
+                }
+                flush()
+                pages.append([fitted])
+                continue
+            }
+            if currentSize + (current.isEmpty ? 0 : 1) + feedSize > budget { flush() }
+            currentSize += (current.isEmpty ? 0 : 1) + feedSize
+            current.append(fitted)
+        }
+        flush()
+        return pages.isEmpty ? [[]] : pages
+    }
+
+    /// Show notes as the watch displays them: line breaks for block tags, tags stripped, entities decoded,
+    /// trimmed and cut to `limit` characters. Nil when nothing is left.
+    static func plainText(_ source: String?, limit: Int) -> String? {
+        guard let source else { return nil }
+        let paragraphs = source.replacingOccurrences(of: #"(?i)<(?:br\s*/?|/p|/div|/li|/h[1-6])\s*>"#,
+                                                     with: "\n", options: .regularExpression)
+        let text = RSSFeedText.decodeHTMLEntities(RSSFeedText.strippingTags(paragraphs))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let cut = String(text.prefix(limit)).trimmingCharacters(in: .whitespacesAndNewlines)
+        return cut.isEmpty ? nil : cut
+    }
+}
+
+private extension CompanionCatalog.Feed {
+    /// Every episode description emptied, and the podcast's own too when `includingPodcast`.
+    func withoutDescriptions(includingPodcast: Bool) -> CompanionCatalog.Feed {
+        CompanionCatalog.Feed(
+            feedID: feedID, podcast: podcast.withoutDescriptions(includingPodcast: includingPodcast),
+            listening: listening
+        )
+    }
+}
+
+private extension Podcast {
+    func withoutDescriptions(includingPodcast: Bool) -> Podcast {
+        Podcast(
+            requestedURL: requestedURL, effectiveURL: effectiveURL, title: title, author: author,
+            description: includingPodcast ? nil : description, artworkURL: artworkURL, websiteURL: websiteURL,
+            categories: categories, copyright: copyright, declaredGUID: declaredGUID, language: language,
+            episodes: episodes.map {
+                Episode(
+                    guid: $0.guid, title: $0.title, author: $0.author, description: nil,
+                    enclosureURL: $0.enclosureURL, publicationDate: $0.publicationDate, duration: $0.duration,
+                    artworkURL: $0.artworkURL, chapters: $0.chapters, transcripts: $0.transcripts
+                )
+            }
+        )
     }
 }

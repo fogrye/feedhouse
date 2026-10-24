@@ -26,6 +26,8 @@ final class WatchPlayer {
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var requestedEpisodeID: EpisodeID?
     @ObservationIgnored private var hasReadyPosition = false
+    /// Seek target requested before the item was ready; re-applied at `.readyToPlay` until a seek lands.
+    @ObservationIgnored private var pendingSeek: TimeInterval?
     @ObservationIgnored private var lastCheckpointPosition: TimeInterval = 0
     @ObservationIgnored private var lastCheckpointAt = Date.distantPast
     #if DEBUG
@@ -120,7 +122,7 @@ final class WatchPlayer {
         if isLoading && (requestedEpisodeID == id || (requestedEpisodeID == nil && episodeID == id)) {
             return
         }
-        if !isLoading, episodeID == id, engine.currentItem != nil, selection != nil, !episode.isPlayed,
+        if !isLoading, episodeID == id, canReuseCurrentItem(localURL: localURL), selection != nil, !episode.isPlayed,
            library.snapshot.didReachEnd == false {
             if !isPlaying { await resume() }
             return
@@ -145,9 +147,11 @@ final class WatchPlayer {
         engine.pause()
         selection = nil
         isPlaying = false
+        let isSameEpisode = episodeID == id
         episodeID = id
         requestedEpisodeID = nil
-        let savedPosition = episode.isPlayed ? 0 : episode.progress
+        // The same episode reinstalls at the live position (a download replacing a stream, a failed item).
+        let savedPosition = episode.isPlayed ? 0 : (isSameEpisode ? position : episode.progress)
         position = savedPosition
         duration = episode.duration ?? 0
         isStreaming = localURL == nil
@@ -188,6 +192,13 @@ final class WatchPlayer {
         await checkpoint(reason: .pause)
         updateNowPlaying()
     }
+
+    /// A failed item, a stream once a download exists, and a local item whose file is gone are not resumable.
+    private func canReuseCurrentItem(localURL: URL?) -> Bool {
+        guard let item = engine.currentItem, item.status != .failed else { return false }
+        return isStreaming == (localURL == nil)
+    }
+
     private func rejectUnavailable(_ id: EpisodeID, message: String? = nil, issue: Issue? = nil) {
         if requestedEpisodeID == id || (episodeID == id && isLoading) {
             generation &+= 1
@@ -274,12 +285,14 @@ final class WatchPlayer {
         guard !isPlaying && !isLoading else { return }
         position = change.newState.position
         hasReadyPosition = false
+        pendingSeek = position
         if let item = engine.currentItem {
             engine.seek(to: CMTime(seconds: position, preferredTimescale: 600),
                         toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak item] succeeded in
                 Task { @MainActor [weak self, weak item] in
                     guard let self, let item, self.engine.currentItem === item else { return }
                     self.hasReadyPosition = succeeded
+                    if succeeded { self.pendingSeek = nil }
                 }
             }
         }
@@ -289,7 +302,7 @@ final class WatchPlayer {
 
 
     private func resume() async {
-        guard engine.currentItem != nil else {
+        guard let item = engine.currentItem, item.status != .failed else {
             if let episodeID { await play(episodeID) }
             return
         }
@@ -317,6 +330,7 @@ final class WatchPlayer {
 
     private func install(url: URL, at start: TimeInterval) {
         hasReadyPosition = false
+        pendingSeek = start > 0 ? start : nil
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         statusObserver = nil
         let item = AVPlayerItem(url: url)
@@ -342,6 +356,11 @@ final class WatchPlayer {
                     }
                     await self.checkpoint(reason: .pause)
                 } else if item.status == .readyToPlay {
+                    // A seek issued before the item was ready may have been dropped; land it before playback moves on.
+                    if !self.hasReadyPosition, let target = self.pendingSeek {
+                        await self.seekEngine(to: target)
+                        guard self.engine.currentItem === item else { return }
+                    }
                     let measured = item.duration.seconds
                     if measured.isFinite && measured > 0 {
                         self.duration = measured
@@ -356,6 +375,7 @@ final class WatchPlayer {
                 Task { @MainActor [weak self, weak item] in
                     guard let self, let item, self.engine.currentItem === item else { return }
                     self.hasReadyPosition = succeeded
+                    if succeeded { self.pendingSeek = nil }
                 }
             }
         } else {
@@ -364,9 +384,13 @@ final class WatchPlayer {
     }
 
     private func seekEngine(to seconds: TimeInterval) async {
+        pendingSeek = seconds
         let completed = await engine.seek(to: CMTime(seconds: seconds, preferredTimescale: 600),
                                           toleranceBefore: .zero, toleranceAfter: .zero)
-        if completed { hasReadyPosition = true }
+        if completed {
+            hasReadyPosition = true
+            if pendingSeek == seconds { pendingSeek = nil }
+        }
     }
 
     private func receiveTime(_ time: CMTime) {
@@ -405,7 +429,8 @@ final class WatchPlayer {
 
     private static func isOffline(_ error: Error?) -> Bool {
         let offline: Set<URLError.Code> = [.notConnectedToInternet, .networkConnectionLost, .dataNotAllowed,
-                                           .internationalRoamingOff, .cannotConnectToHost, .timedOut]
+                                           .internationalRoamingOff, .cannotConnectToHost, .timedOut,
+                                           .cannotFindHost, .dnsLookupFailed, .secureConnectionFailed]
         var candidate = error as NSError?
         while let current = candidate {
             if current.domain == NSURLErrorDomain, offline.contains(URLError.Code(rawValue: current.code)) { return true }
@@ -447,6 +472,10 @@ final class WatchPlayer {
         }))
         commandTargets.append((commands.pauseCommand, commands.pauseCommand.addTarget { [weak self] _ in
             Task { @MainActor [weak self] in await self?.pause() }
+            return .success
+        }))
+        commandTargets.append((commands.togglePlayPauseCommand, commands.togglePlayPauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in await self?.toggle() }
             return .success
         }))
         commandTargets.append((commands.skipForwardCommand, commands.skipForwardCommand.addTarget { [weak self] _ in

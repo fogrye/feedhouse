@@ -152,8 +152,15 @@ struct WatchUpNextView: View {
                     Button {
                         Task {
                             await runtime.player.pause()
-                            await companion.session.select(item.episodeID)
-                            guard companion.session.commandError == nil else { return }
+                            let accepted = await companion.session.select(item.episodeID)
+                            if !accepted {
+                                // Another command is in flight; nothing to do.
+                                guard companion.session.commandError != nil else { return }
+                                // The phone can't take it; fall back to the Watch.
+                                companion.session.clearCommandError()
+                                await runtime.player.play(item.episodeID)
+                                guard runtime.player.issue == nil, runtime.player.error == nil else { return }
+                            }
                             returnToPlayer()
                         }
                     } label: {

@@ -70,17 +70,21 @@ struct WatchEpisodeView: View {
         Button {
             Task {
                 if companion.session.isReachable {
-                    // Never start both players. Leave the watch paused if the phone rejects selection.
+                    // Never start both players; if the phone can't take it, fall back to the Watch.
                     await runtime.player.pause()
-                    await companion.session.select(episode.id)
+                    let accepted = await companion.session.select(episode.id)
                     guard navigation.path.last == .episode(episode.id) else { return }
-                    if companion.session.commandError == nil { navigation.path.append(.player) }
-                    else { navigation.error = companion.session.commandError }
-                } else {
-                    await runtime.player.play(episode.id)
-                    guard navigation.path.last == .episode(episode.id) else { return }
-                    if runtime.player.error == nil && runtime.player.issue == nil { navigation.path.append(.player) }
+                    if accepted {
+                        navigation.path.append(.player)
+                        return
+                    }
+                    // Another command is in flight; nothing to do.
+                    guard companion.session.commandError != nil else { return }
+                    companion.session.clearCommandError()
                 }
+                await runtime.player.play(episode.id)
+                guard navigation.path.last == .episode(episode.id) else { return }
+                if runtime.player.error == nil && runtime.player.issue == nil { navigation.path.append(.player) }
             }
         } label: {
             Label("Play", systemImage: "play.fill")

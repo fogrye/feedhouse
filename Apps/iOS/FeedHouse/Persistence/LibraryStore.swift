@@ -473,6 +473,13 @@ final class LibraryStore {
         try await submit { try $0.importCompanionCatalog(catalog, activeEpisodeID: activeEpisodeID) }.value
     }
 
+    /// Removes stored episodes outside `window`, except ones that are downloaded (or downloading), the current
+    /// episode, queued in Up Next, `activeEpisodeID`, or started and not played. Returns how many were removed.
+    @discardableResult
+    func pruneEpisodes(keeping window: Set<EpisodeID>, activeEpisodeID: EpisodeID?) async throws -> Int {
+        try await submit { try $0.pruneEpisodes(keeping: window, activeEpisodeID: activeEpisodeID) }.value
+    }
+
     func feedRefreshCandidates(
         now: Date, feedIDs: Set<FeedID>? = nil, force: Bool = false
     ) async throws -> [FeedRefreshCandidate] {

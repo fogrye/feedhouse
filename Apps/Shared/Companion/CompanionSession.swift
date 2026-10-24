@@ -25,10 +25,14 @@ struct CompanionRemoteSnapshot: Codable, Equatable, Sendable {
 enum CompanionCommand: Codable, Sendable {
     case play, pause, skip(TimeInterval), select(EpisodeID), takeOverIfIdle(EpisodeID, TimeInterval)
     case setRate(Double)
-    /// A page of one podcast's episodes older than the date, for the watch's "Load more".
+    /// Load More: one podcast's episodes older than the date. The reply fits `CompanionCatalog.messageBudget`.
     case episodes(FeedID, before: Date, limit: Int)
-    /// The watch has no catalog yet (a fresh or reset library) and asks for one.
-    case sendCatalog
+    /// The watch's own listening changes, sent while the iPhone is reachable. The iPhone applies them like
+    /// received user-info transfers before replying.
+    case listening([CompanionListeningUpdate])
+    /// One page of the iPhone's complete catalog. A nil generation builds a new catalog and returns page 0;
+    /// later pages pass page 0's generation. An unknown or stale generation is an error reply.
+    case catalogPage(generation: UUID?, index: Int)
 }
 
 enum CompanionPlaybackRate {
@@ -40,6 +44,7 @@ struct CompanionReply: Codable {
     let snapshot: CompanionRemoteSnapshot?
     let error: String?
     var page: CompanionCatalog?
+    var catalogPage: CompanionCatalogPage?
 }
 
 private enum CompanionPacket: Codable {
@@ -49,23 +54,48 @@ private enum CompanionPacket: Codable {
 
 @MainActor @Observable
 final class CompanionSession {
+    /// How long the Watch waits for the iPhone's answer to a playback command before it falls back to local
+    /// playback. It exceeds `commandAcceptance` plus the iPhone's start confirmation, so an accepted command is
+    /// always answered first.
+    static let commandTimeout: TimeInterval = 10
+    /// How old a playback command may be when the iPhone receives it. Older commands, those from the future
+    /// beyond clock skew, and those without a send time are refused unrun.
+    static let commandAcceptance: TimeInterval = 4
+    private static let commandClockSkew: TimeInterval = 5
+    /// Sync and paging replies are bulky, so background requests wait longer than a command.
+    private static let requestTimeout: TimeInterval = 20
+
     private(set) var remote: CompanionRemoteSnapshot?
     private(set) var isReachable = false
     private(set) var isCommandPending = false
     private(set) var commandError: String?
     private(set) var transportError: String?
 
-    @ObservationIgnored var onListening: (@MainActor ([CompanionListeningUpdate]) -> Void)?
-    @ObservationIgnored var onCatalog: (@MainActor (CompanionCatalog) -> Void)?
+    /// Content that arrives before its handler is assigned is kept and delivered on assignment.
+    @ObservationIgnored var onListening: (@MainActor ([CompanionListeningUpdate]) -> Void)? {
+        didSet { deliverPendingListening() }
+    }
+    @ObservationIgnored var onCatalog: (@MainActor (CompanionCatalog) -> Void)? {
+        didSet { deliverPendingCatalog() }
+    }
     @ObservationIgnored var onCommand: (@MainActor (CompanionCommand) async -> CompanionReply)?
     /// `true` after session activation or a new watch install, when the other side may have nothing yet;
     /// `false` when the paired device only came back into reach.
-    @ObservationIgnored var onActivated: (@MainActor (_ isNewSession: Bool) -> Void)?
+    @ObservationIgnored var onActivated: (@MainActor (_ isNewSession: Bool) -> Void)? {
+        didSet { deliverPendingActivation() }
+    }
 
     @ObservationIgnored private let connectivity: WCSession?
     @ObservationIgnored private var delegate: CompanionWCDelegate?
     @ObservationIgnored private var pendingListeningTransfers: [EpisodeID: WCSessionUserInfoTransfer] = [:]
     @ObservationIgnored private var wasDeliverable = false
+    /// Set by a timeout or WatchConnectivity error while the counterpart still looks reachable; cleared when
+    /// it answers, reports itself reachable, or the app becomes active again.
+    @ObservationIgnored private var counterpartFailed = false
+    @ObservationIgnored private var pendingListening: [CompanionListeningUpdate] = []
+    @ObservationIgnored private var pendingCatalog: CompanionCatalog?
+    /// Nil when no activation is waiting; otherwise whether any waiting one was for a new session.
+    @ObservationIgnored private var pendingActivation: Bool?
     #if DEBUG
     @ObservationIgnored private var testFixtureEnabled = false
     #endif
@@ -106,6 +136,7 @@ final class CompanionSession {
         if testFixtureEnabled { return }
         #endif
         guard let connectivity else { return }
+        counterpartFailed = false
         if connectivity.activationState != .activated { connectivity.activate() }
         updateReachability()
     }
@@ -133,78 +164,143 @@ final class CompanionSession {
     }
 
     /// A file transfer has no size limit and queues while the watch is away. Only the newest catalog matters, so
-    /// an undelivered older one is cancelled.
-    func transferCatalog(_ catalog: CompanionCatalog) {
-        guard let connectivity, canDeliver else { return }
+    /// an undelivered older one is cancelled. True only when a transfer was queued.
+    @discardableResult
+    func transferCatalog(_ catalog: CompanionCatalog) -> Bool {
+        guard let connectivity, canDeliver else { return false }
         do {
             let url = FileManager.default.temporaryDirectory
                 .appendingPathComponent("companion-catalog-\(UUID().uuidString).json")
             try JSONEncoder().encode(catalog).write(to: url)
             for transfer in connectivity.outstandingFileTransfers { transfer.cancel() }
             connectivity.transferFile(url, metadata: nil)
-        } catch { transportError = error.localizedDescription }
+            return true
+        } catch {
+            transportError = error.localizedDescription
+            return false
+        }
     }
 
-    func play() async { await send(.play) }
-    func pause() async { await send(.pause) }
-    func skip(_ seconds: TimeInterval) async { await send(.skip(seconds)) }
-    func select(_ id: EpisodeID) async { await send(.select(id)) }
-    func setRate(_ rate: Double) async { await send(.setRate(rate)) }
-    func takeOverIfIdle(_ id: EpisodeID, at position: TimeInterval) async {
+    /// Whether the system holds content for this device that has not been delivered yet.
+    var hasContentPending: Bool { connectivity?.hasContentPending ?? false }
+
+    /// True when the iPhone answered without error. False with `commandError` set when the command failed;
+    /// false without one when it was dropped because another command was in flight.
+    @discardableResult func play() async -> Bool { await send(.play) }
+    @discardableResult func pause() async -> Bool { await send(.pause) }
+    @discardableResult func skip(_ seconds: TimeInterval) async -> Bool { await send(.skip(seconds)) }
+    @discardableResult func select(_ id: EpisodeID) async -> Bool { await send(.select(id)) }
+    @discardableResult func setRate(_ rate: Double) async -> Bool { await send(.setRate(rate)) }
+    @discardableResult func takeOverIfIdle(_ id: EpisodeID, at position: TimeInterval) async -> Bool {
         await send(.takeOverIfIdle(id, position))
     }
-    func requestCatalog() async { await send(.sendCatalog) }
     func page(of feedID: FeedID, before date: Date) async -> CompanionCatalog? {
-        await send(.episodes(feedID, before: date, limit: 20))?.page
+        await request(.episodes(feedID, before: date, limit: 20))?.page
+    }
+    /// True when the iPhone acknowledged and applied the changes.
+    func sendListening(_ updates: [CompanionListeningUpdate]) async -> Bool {
+        await request(.listening(updates)) != nil
+    }
+    func catalogPage(generation: UUID?, index: Int) async -> CompanionCatalogPage? {
+        await request(.catalogPage(generation: generation, index: index))?.catalogPage
     }
 
-    @discardableResult
-    private func send(_ command: CompanionCommand) async -> CompanionReply? {
+    private func send(_ command: CompanionCommand) async -> Bool {
         #if DEBUG
         if testFixtureEnabled {
             guard let current = remote else {
                 commandError = "iPhone is not reachable. Open FeedHouse on iPhone to use the remote."
-                return nil
+                return false
             }
             let reply = CompanionFixtureCommands.apply(command, to: current)
             commandError = reply.error
             if reply.error == nil { remote = reply.snapshot }
-            return reply
+            return reply.error == nil
         }
         #endif
         guard let connectivity, connectivity.activationState == .activated, connectivity.isReachable else {
             commandError = "iPhone is not reachable. Open FeedHouse on iPhone to use the remote."
             isReachable = false
-            return nil
+            return false
         }
-        guard !isCommandPending else { return nil }
+        guard !isCommandPending else { return false }
         isCommandPending = true
         commandError = nil
         defer { isCommandPending = false }
         do {
-            let payload = try JSONEncoder().encode(command)
-            // WatchConnectivity calls both handlers on its own queue: `@Sendable` keeps them from inheriting
-            // main-actor isolation, which would trap there.
-            let reply = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data?, Error>) in
-                connectivity.sendMessage(["command": payload], replyHandler: { @Sendable message in
-                    continuation.resume(returning: message["reply"] as? Data)
-                }, errorHandler: { @Sendable error in
-                    continuation.resume(throwing: error)
-                })
-            }
-            guard let data = reply else {
+            guard let data = try await transport(command, timeout: Self.commandTimeout) else {
                 commandError = "iPhone returned an invalid response."
-                return nil
+                return false
             }
             let acknowledgement = try JSONDecoder().decode(CompanionReply.self, from: data)
             commandError = acknowledgement.error
-            if acknowledgement.error == nil, let snapshot = acknowledgement.snapshot { remote = snapshot }
-            return acknowledgement
+            guard acknowledgement.error == nil else { return false }
+            if let snapshot = acknowledgement.snapshot { remote = snapshot }
+            return true
         } catch {
             commandError = error.localizedDescription
+            return false
+        }
+    }
+
+    /// Sync and paging traffic: it neither blocks nor is blocked by a Play/Pause command and never surfaces as
+    /// `commandError`. Nil when unreachable, on any transport or decoding failure, or when the reply is an error.
+    private func request(_ command: CompanionCommand) async -> CompanionReply? {
+        #if DEBUG
+        if testFixtureEnabled {
+            guard let current = remote else { return nil }
+            let reply = CompanionFixtureCommands.apply(command, to: current)
+            return reply.error == nil ? reply : nil
+        }
+        #endif
+        guard let connectivity, connectivity.activationState == .activated, connectivity.isReachable else {
             updateReachability()
             return nil
         }
+        do {
+            guard let data = try await transport(command, timeout: Self.requestTimeout) else { return nil }
+            let reply = try JSONDecoder().decode(CompanionReply.self, from: data)
+            return reply.error == nil ? reply : nil
+        } catch {
+            return nil
+        }
+    }
+
+    /// Sends a command stamped with its send time and awaits the reply. Throws on a WatchConnectivity error or
+    /// when nothing arrives within `timeout`; either marks the counterpart failed.
+    private func transport(_ command: CompanionCommand, timeout: TimeInterval) async throws -> Data? {
+        guard let connectivity else { return nil }
+        let payload = try JSONEncoder().encode(command)
+        let message: [String: Any] = ["command": payload, "sentAt": Date().timeIntervalSince1970]
+        let reply: Data?
+        do {
+            // WatchConnectivity calls both handlers on its own queue, possibly long after the timeout resumed
+            // the caller: `@Sendable` keeps them from inheriting main-actor isolation, which would trap there,
+            // and the one-shot ignores whichever of reply, error and timeout comes second.
+            reply = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data?, Error>) in
+                let pending = CompanionPendingReply(continuation)
+                connectivity.sendMessage(message, replyHandler: { @Sendable [weak self] response in
+                    pending.resume(with: .success(response["reply"] as? Data))
+                    // Also after the timeout gave up: a late answer still proves the counterpart is back.
+                    Task { @MainActor [weak self] in self?.counterpartAnswered() }
+                }, errorHandler: { @Sendable error in
+                    pending.resume(with: .failure(error))
+                })
+                pending.expire(after: timeout)
+            }
+        } catch {
+            counterpartFailed = true
+            updateReachability()
+            throw error
+        }
+        counterpartAnswered()
+        return reply
+    }
+
+    private func counterpartAnswered() {
+        guard counterpartFailed else { return }
+        counterpartFailed = false
+        updateReachability()
     }
 
     /// Sending without an installed counterpart fails and logs on every attempt, including background clock ticks.
@@ -222,45 +318,97 @@ final class CompanionSession {
     fileprivate func watchStateChanged() {
         let deliverable = canDeliver
         defer { wasDeliverable = deliverable }
-        if deliverable && !wasDeliverable { onActivated?(true) }
+        if deliverable && !wasDeliverable { announceActivation(isNewSession: true) }
     }
     #endif
 
-    fileprivate func updateReachability() {
+    /// The counterpart reporting itself reachable earns it another chance after an earlier failure.
+    fileprivate func reachabilityChanged() {
+        if connectivity?.isReachable == true { counterpartFailed = false }
+        updateReachability()
+    }
+
+    /// `announcing: false` records a reachability change without the "came back into reach" activation, for
+    /// callers that announce the transition themselves.
+    fileprivate func updateReachability(announcing: Bool = true) {
         let wasReachable = isReachable
         isReachable = connectivity?.activationState == .activated && connectivity?.isReachable == true
-        if isReachable && !wasReachable { onActivated?(false) }
+            && !counterpartFailed
+        if announcing && isReachable && !wasReachable { announceActivation(isNewSession: false) }
     }
 
     fileprivate func activated(error: Error?) {
         transportError = error?.localizedDescription
-        let wasReachable = isReachable
-        updateReachability()
+        updateReachability(announcing: false)
         guard error == nil else { return }
         wasDeliverable = canDeliver
         if let data = connectivity?.receivedApplicationContext["packet"] as? Data { receive(data) }
-        if !isReachable || wasReachable { onActivated?(true) }
+        announceActivation(isNewSession: true)
+    }
+
+    private func announceActivation(isNewSession: Bool) {
+        if let onActivated {
+            onActivated(isNewSession)
+        } else {
+            pendingActivation = (pendingActivation ?? false) || isNewSession
+        }
+    }
+
+    private func deliverPendingActivation() {
+        guard let onActivated, let isNewSession = pendingActivation else { return }
+        pendingActivation = nil
+        onActivated(isNewSession)
+    }
+
+    private func deliverPendingListening() {
+        guard let onListening, !pendingListening.isEmpty else { return }
+        let updates = pendingListening
+        pendingListening = []
+        onListening(updates)
+    }
+
+    private func deliverPendingCatalog() {
+        guard let onCatalog, let catalog = pendingCatalog else { return }
+        pendingCatalog = nil
+        onCatalog(catalog)
     }
 
     fileprivate func receive(_ data: Data) {
         do {
             switch try JSONDecoder().decode(CompanionPacket.self, from: data) {
             case .remote(let snapshot): remote = snapshot
-            case .listening(let updates): onListening?(updates)
+            case .listening(let updates):
+                pendingListening += updates
+                deliverPendingListening()
             }
         } catch { transportError = error.localizedDescription }
     }
 
     func reportImportFailure(_ error: Error) { transportError = error.localizedDescription }
 
+    /// The watch played locally instead, so the iPhone's refusal is no longer the listener's problem.
+    func clearCommandError() { commandError = nil }
+
     fileprivate func receiveCatalog(_ data: Data) {
-        do { onCatalog?(try JSONDecoder().decode(CompanionCatalog.self, from: data)) }
-        catch { transportError = error.localizedDescription }
+        do {
+            pendingCatalog = try JSONDecoder().decode(CompanionCatalog.self, from: data)
+            deliverPendingCatalog()
+        } catch { transportError = error.localizedDescription }
     }
 
-    fileprivate func handle(_ data: Data) async -> Data {
+    private func isAcceptable(_ sentAt: TimeInterval?) -> Bool {
+        guard let sentAt else { return false }
+        let age = Date().timeIntervalSince1970 - sentAt
+        return age <= Self.commandAcceptance && age >= -Self.commandClockSkew
+    }
+
+    /// Playback commands outside `commandAcceptance`, or without a send time, are refused unrun.
+    fileprivate func handle(_ data: Data, sentAt: TimeInterval?) async -> Data {
         do {
             let command = try JSONDecoder().decode(CompanionCommand.self, from: data)
+            if command.expires, !isAcceptable(sentAt) {
+                return try JSONEncoder().encode(CompanionReply(snapshot: nil, error: "The Watch's request expired."))
+            }
             let reply = await onCommand?(command) ?? CompanionReply(snapshot: nil, error: "Remote playback is unavailable.")
             return try JSONEncoder().encode(reply)
         } catch {
@@ -278,7 +426,7 @@ private final class CompanionWCDelegate: NSObject, WCSessionDelegate {
     }
 
     func sessionReachabilityDidChange(_ session: WCSession) {
-        Task { @MainActor [weak owner] in owner?.updateReachability() }
+        Task { @MainActor [weak owner] in owner?.reachabilityChanged() }
     }
 
     func session(_ session: WCSession, didReceiveApplicationContext context: [String: Any]) {
@@ -307,9 +455,10 @@ private final class CompanionWCDelegate: NSObject, WCSessionDelegate {
             replyHandler(["reply": Data()])
             return
         }
+        let sentAt = message["sentAt"] as? TimeInterval
         let reply = CompanionReplyDelivery(replyHandler)
         Task { @MainActor [weak owner] in
-            let result = await owner?.handle(data) ?? Data()
+            let result = await owner?.handle(data, sentAt: sentAt) ?? Data()
             reply.send(result)
         }
     }
@@ -338,6 +487,53 @@ private final class CompanionReplyDelivery: @unchecked Sendable {
             return reply
         }
         reply?(["reply": data])
+    }
+}
+
+/// Resumes the awaiting caller exactly once. The WatchConnectivity reply and error handlers and the timeout
+/// race for it; the losers, which may fire much later, do nothing.
+private final class CompanionPendingReply: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Data?, Error>?
+    private var timeout: Task<Void, Never>?
+
+    init(_ continuation: CheckedContinuation<Data?, Error>) { self.continuation = continuation }
+
+    func resume(with result: Result<Data?, Error>) {
+        let (pendingContinuation, pendingTimeout) = lock.withLock {
+            let taken = (self.continuation, self.timeout)
+            self.continuation = nil
+            self.timeout = nil
+            return taken
+        }
+        pendingTimeout?.cancel()
+        pendingContinuation?.resume(with: result)
+    }
+
+    func expire(after seconds: TimeInterval) {
+        let task = Task { [self] in
+            do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+            resume(with: .failure(CompanionTransportError.timedOut))
+        }
+        lock.withLock {
+            if continuation == nil { task.cancel() } else { timeout = task }
+        }
+    }
+}
+
+private enum CompanionTransportError: LocalizedError {
+    case timedOut
+
+    var errorDescription: String? { "iPhone didn't answer." }
+}
+
+private extension CompanionCommand {
+    /// Playback commands act on the listener's player; a late delivery must not run them.
+    var expires: Bool {
+        switch self {
+        case .play, .pause, .skip, .select, .takeOverIfIdle, .setRate: true
+        case .episodes, .listening, .catalogPage: false
+        }
     }
 }
 
@@ -373,8 +569,11 @@ enum CompanionFixtureCommands {
             next.rate = requested
         case .episodes:
             return CompanionReply(snapshot: current, error: nil, page: CompanionCatalog(feeds: [], complete: false))
-        case .sendCatalog:
+        case .listening:
             return CompanionReply(snapshot: current, error: nil)
+        case .catalogPage:
+            let page = CompanionCatalogPage(generation: UUID(), index: 0, count: 1, createdAt: Date(), feeds: [])
+            return CompanionReply(snapshot: current, error: nil, catalogPage: page)
         }
         return CompanionReply(snapshot: next, error: nil)
     }

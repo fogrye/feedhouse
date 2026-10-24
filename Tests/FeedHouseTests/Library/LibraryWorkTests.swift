@@ -325,6 +325,58 @@ final class LibraryWorkTests: XCTestCase {
         XCTAssertEqual(work.snapshotRebuilds, 0)
     }
 
+    /// Pruning removes what fell out of the window but keeps every episode the listener still needs, and what
+    /// the store publishes agrees with what a reopened store loads.
+    @MainActor
+    func testPruningKeepsTheWindowAndProtectedEpisodesAndASecondPruneSavesNothing() async throws {
+        let storeURL = try makeTemporaryDirectory().appendingPathComponent("library.store")
+        let store = try await LibraryStore.open(storeURL: storeURL)
+        let followed = try await store.follow(podcast("big", guids: (0..<12).map { "e\($0)" }))
+        let feedID = try XCTUnwrap(followed.newFeedID)
+        let other = try await store.follow(podcast("other", guids: (0..<5).map { "o\($0)" }))
+        let otherID = try XCTUnwrap(other.newFeedID)
+        func id(_ guid: String) -> EpisodeID { EpisodeID(feedID: feedID, guid: guid) }
+        // e3 is downloaded, e4 current, e5 queued, e6 active, e7 started and not played, e8 played.
+        try await store.recordDownload(episodeID: id("e3"), relativePath: "d/e3", byteCount: 1)
+        let started = try await store.selectPlaybackEpisode(id("e7"))
+        try await store.enqueuePlaybackCheckpoint(PlaybackCheckpoint(
+            token: try XCTUnwrap(started).token, position: 30, mediaDuration: 600, occurredAt: start, reason: .pause
+        ), metadata: noMetadata).value
+        try await store.setPlayed(id("e8"), isPlayed: true)
+        _ = try await store.selectPlaybackEpisode(id("e4"))
+        try await store.setQueue([id("e5")])
+
+        let window: Set<EpisodeID> = [id("e0"), id("e1"), id("e2"), EpisodeID(feedID: otherID, guid: "o0")]
+        let removed = try await store.pruneEpisodes(keeping: window, activeEpisodeID: id("e6"))
+
+        let kept = Set(["e0", "e1", "e2", "e3", "e4", "e5", "e6", "e7"].map(id))
+            .union([EpisodeID(feedID: otherID, guid: "o0")])
+        XCTAssertEqual(removed, 12 + 5 - kept.count)
+        XCTAssertEqual(Set(store.allEpisodes.map(\.id)), kept)
+        XCTAssertEqual(Set(store.snapshot.episodes.map(\.id)), kept)
+        XCTAssertNil(store.episode(id: id("e8")))
+        XCTAssertNil(store.episode(id: EpisodeID(feedID: otherID, guid: "o1")))
+        XCTAssertNotNil(store.episode(id: id("e7")))
+        XCTAssertEqual(store.session.current, id("e4"))
+        XCTAssertEqual(store.session.queue, [id("e5")])
+        XCTAssertEqual(store.downloads.keys.sorted { $0.guid < $1.guid }, [id("e3")])
+
+        await store.flushPersistence()
+        let reopened = try await LibraryStore.open(storeURL: storeURL)
+        XCTAssertEqual(Set(reopened.allEpisodes.map(\.id)), kept)
+        XCTAssertEqual(reopened.allEpisodes.map(\.id), store.allEpisodes.map(\.id))
+        XCTAssertEqual(reopened.session.current, id("e4"))
+
+        let revision = store.snapshotRevision
+        await store.resetWork()
+        let again = try await store.pruneEpisodes(keeping: window, activeEpisodeID: id("e6"))
+        let work = await store.work()
+        XCTAssertEqual(again, 0)
+        XCTAssertEqual(work.savedModels, 0)
+        XCTAssertEqual(work.snapshotRebuilds, 0)
+        XCTAssertEqual(store.snapshotRevision, revision)
+    }
+
     /// Importing pre-account sync state indexes the episodes once, however many actions it carries.
     @MainActor
     func testLegacyImportReadsEachEpisodeOnce() async throws {

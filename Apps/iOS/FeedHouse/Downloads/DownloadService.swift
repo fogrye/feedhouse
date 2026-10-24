@@ -16,7 +16,7 @@ final class DownloadService {
     @ObservationIgnored let delegate: DownloadSessionDelegate
     @ObservationIgnored private var tasks: [EpisodeID: URLSessionDownloadTask] = [:]
     @ObservationIgnored private var generations: [EpisodeID: UInt64] = [:]
-    @ObservationIgnored private var backgroundEventsCompletion: (() -> Void)?
+    @ObservationIgnored private var backgroundEventsCompletions: [() -> Void] = []
     @ObservationIgnored private var backgroundEventsFinished = false
     @ObservationIgnored private var episodeOperations: [EpisodeID: (sequence: UInt64, task: Task<Void, Never>)] = [:]
     @ObservationIgnored private var operationSequence: UInt64 = 0
@@ -232,7 +232,7 @@ final class DownloadService {
     }
 
     func completeBackgroundEvents(_ completion: @escaping () -> Void) {
-        backgroundEventsCompletion = completion
+        backgroundEventsCompletions.append(completion)
         completeBackgroundEventsIfReady()
     }
 
@@ -486,12 +486,15 @@ final class DownloadService {
     }
 
     private func completeBackgroundEventsIfReady() {
-        guard backgroundEventsFinished, let completion = backgroundEventsCompletion else {
+        guard backgroundEventsFinished, !backgroundEventsCompletions.isEmpty else {
             return
         }
+        let completions = backgroundEventsCompletions
         backgroundEventsFinished = false
-        backgroundEventsCompletion = nil
-        completion()
+        backgroundEventsCompletions = []
+        for completion in completions {
+            completion()
+        }
     }
 
     private func reconcileStoredDownloads() {

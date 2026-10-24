@@ -320,6 +320,53 @@ final class RSSFeedParserTests: XCTestCase {
         XCTAssertNil(episode.artworkURL)
     }
 
+    func testEpisodeLimitKeepsFirstEpisodesAndChannelMetadata() throws {
+        let result = RSSFeedParser(episodeLimit: 2).parse(
+            Data(Self.fiveItemFeed.utf8),
+            requestedURL: URL(string: "https://example.com/feed.xml")!
+        )
+
+        guard case .success(let podcast) = result else { return XCTFail("Expected a capped parse to succeed") }
+        XCTAssertEqual(podcast.title, "Capped Show")
+        XCTAssertEqual(podcast.artworkURL, URL(string: "https://example.com/art.jpg"))
+        XCTAssertEqual(podcast.episodes.map(\.title), ["Episode 1", "Episode 2"])
+    }
+
+    func testWithoutEpisodeLimitParserReturnsEveryEpisode() {
+        let result = RSSFeedParser().parse(
+            Data(Self.fiveItemFeed.utf8),
+            requestedURL: URL(string: "https://example.com/feed.xml")!
+        )
+
+        guard case .success(let podcast) = result else { return XCTFail("Expected success") }
+        XCTAssertEqual(podcast.episodes.count, 5)
+    }
+
+    func testEpisodeLimitAboveItemCountReturnsEveryEpisode() {
+        let result = RSSFeedParser(episodeLimit: 50).parse(
+            Data(Self.fiveItemFeed.utf8),
+            requestedURL: URL(string: "https://example.com/feed.xml")!
+        )
+
+        guard case .success(let podcast) = result else { return XCTFail("Expected success") }
+        XCTAssertEqual(podcast.episodes.count, 5)
+    }
+
+    private static let fiveItemFeed: String = {
+        let items = (1...5).map { index in
+            """
+            <item><title>Episode \(index)</title><guid>ep-\(index)</guid>
+            <enclosure url="https://example.com/\(index).mp3" type="audio/mpeg" length="1"/></item>
+            """
+        }.joined(separator: "\n")
+        return """
+        <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>
+        <title>Capped Show</title><itunes:image href="https://example.com/art.jpg"/>
+        \(items)
+        </channel></rss>
+        """
+    }()
+
     func testParserRejectsMalformedXML() {
         XCTAssertEqual(
             RSSFeedParser().parse(Data("<rss><channel>".utf8), requestedURL: URL(string: "https://example.com/feed.xml")!),

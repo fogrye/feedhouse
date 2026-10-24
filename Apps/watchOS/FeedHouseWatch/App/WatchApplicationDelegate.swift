@@ -1,16 +1,34 @@
 import Foundation
+import Observation
 import WatchKit
 
 @MainActor
 final class WatchApplicationDelegate: NSObject, WKApplicationDelegate {
-    private weak var runtime: WatchRuntime?
-    private var pendingTasks: [WKRefreshBackgroundTask] = []
+    /// Owned here, not by the scene, so background launches can load the library without a UI.
+    let model: WatchAppModel
+    /// Created at launch and activated before the library opens, so WatchConnectivity content that woke the app
+    /// is buffered from the start. Nil in UI-test fixture runs, which never touch WatchConnectivity.
+    private let session: CompanionSession?
 
-    func connect(_ runtime: WatchRuntime) {
-        self.runtime = runtime
-        let tasks = pendingTasks
-        pendingTasks.removeAll()
-        handleTasks(tasks, with: runtime)
+    override init() {
+        #if DEBUG
+        if WatchFixtures.scenario != nil {
+            session = nil
+            model = WatchAppModel { WatchCompanion(uiTestingLibrary: $0.library, player: $0.player) }
+            super.init()
+            return
+        }
+        #endif
+        let session = CompanionSession()
+        self.session = session
+        model = WatchAppModel {
+            WatchCompanion(library: $0.library, player: $0.player, downloads: $0.downloads, session: session)
+        }
+        super.init()
+    }
+
+    func applicationDidFinishLaunching() {
+        session?.start()
         scheduleRefresh()
     }
 
@@ -23,16 +41,8 @@ final class WatchApplicationDelegate: NSObject, WKApplicationDelegate {
     }
 
     func handle(_ backgroundTasks: Set<WKRefreshBackgroundTask>) {
-        guard let runtime else {
-            pendingTasks.append(contentsOf: backgroundTasks)
-            return
-        }
-        handleTasks(Array(backgroundTasks), with: runtime)
-    }
-
-    private func handleTasks(_ tasks: [WKRefreshBackgroundTask], with runtime: WatchRuntime) {
         var urlTasks: [WKURLSessionRefreshBackgroundTask] = []
-        for task in tasks {
+        for task in backgroundTasks {
             if let task = task as? WKURLSessionRefreshBackgroundTask {
                 guard task.sessionIdentifier == "xyz.kuvshynov.FeedHouse.watch.downloads" else {
                     task.setTaskCompletedWithSnapshot(false)
@@ -42,10 +52,19 @@ final class WatchApplicationDelegate: NSObject, WKApplicationDelegate {
             } else if let task = task as? WKSnapshotRefreshBackgroundTask {
                 task.setTaskCompleted(restoredDefaultState: true,
                                       estimatedSnapshotExpiration: .distantFuture, userInfo: nil)
+            } else if task is WKWatchConnectivityRefreshBackgroundTask {
+                Task {
+                    await model.load()
+                    await model.companion?.finishBackgroundDelivery()
+                    task.setTaskCompletedWithSnapshot(false)
+                }
             } else if task is WKApplicationRefreshBackgroundTask {
                 Task {
-                    try? await runtime.refresh()
-                    await runtime.background()
+                    await model.load()
+                    if let runtime = model.runtime {
+                        try? await runtime.refresh()
+                        await runtime.background()
+                    }
                     scheduleRefresh()
                     task.setTaskCompletedWithSnapshot(false)
                 }
@@ -54,9 +73,56 @@ final class WatchApplicationDelegate: NSObject, WKApplicationDelegate {
             }
         }
         if !urlTasks.isEmpty {
-            runtime.downloads.completeBackgroundEvents {
-                for task in urlTasks { task.setTaskCompletedWithSnapshot(false) }
+            let tasks = urlTasks
+            Task {
+                await model.load()
+                let complete = { for task in tasks { task.setTaskCompletedWithSnapshot(false) } }
+                if let runtime = model.runtime {
+                    runtime.downloads.completeBackgroundEvents(complete)
+                } else {
+                    complete()
+                }
             }
+        }
+    }
+}
+
+@MainActor
+@Observable
+final class WatchAppModel {
+    private(set) var runtime: WatchRuntime?
+    private(set) var companion: WatchCompanion?
+    private(set) var error: String?
+    @ObservationIgnored private var loading: Task<Void, Never>?
+    @ObservationIgnored private let makeCompanion: @MainActor (WatchRuntime) -> WatchCompanion
+
+    init(makeCompanion: @escaping @MainActor (WatchRuntime) -> WatchCompanion) {
+        self.makeCompanion = makeCompanion
+    }
+
+    /// Single flight: concurrent callers wait for the load in progress, and a loaded model returns at once.
+    func load() async {
+        guard runtime == nil else { return }
+        if let loading {
+            await loading.value
+            return
+        }
+        let task = Task { await self.performLoad() }
+        loading = task
+        await task.value
+        loading = nil
+    }
+
+    private func performLoad() async {
+        error = nil
+        do {
+            let runtime = try await WatchRuntime.load()
+            let companion = makeCompanion(runtime)
+            self.runtime = runtime
+            self.companion = companion
+            companion.start()
+        } catch {
+            self.error = error.localizedDescription
         }
     }
 }

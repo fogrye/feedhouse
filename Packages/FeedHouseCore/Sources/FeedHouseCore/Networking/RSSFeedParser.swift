@@ -7,7 +7,14 @@ public struct RSSFeedParser: Sendable {
     static let maximumFeedByteCount = 20 * 1_024 * 1_024
     static let maximumEpisodeCount = 10_000
 
-    public init() {}
+    private let episodeLimit: Int?
+
+    /// `episodeLimit` stops parsing once that many episodes are accepted, keeping the channel
+    /// metadata read so far. The watch uses it to avoid materialising whole feeds; feeds list
+    /// newest items first in practice, so the caller still sorts by date.
+    public init(episodeLimit: Int? = nil) {
+        self.episodeLimit = episodeLimit
+    }
 
     public func parse(
         _ data: Data,
@@ -27,6 +34,7 @@ public struct RSSFeedParser: Sendable {
         var usedGUIDs = Set<String>()
         var episodes = [Episode]()
         var rejectedFeed = false
+        var reachedEpisodeLimit = false
         let delegate = Delegate { item, parser in
             guard episodes.count < Self.maximumEpisodeCount else {
                 rejectedFeed = true
@@ -63,10 +71,15 @@ public struct RSSFeedParser: Sendable {
                 chapters: explicitChapters.isEmpty ? notes?.chapters ?? [] : explicitChapters,
                 transcripts: item.transcripts
             ))
+            if let episodeLimit, episodes.count >= episodeLimit {
+                reachedEpisodeLimit = true
+                parser.abortParsing()
+            }
         }
         let parser = XMLParser(data: data)
         parser.delegate = delegate
-        guard parser.parse(), !rejectedFeed, let title = delegate.channel.title?.nonEmpty else {
+        let parsed = parser.parse()
+        guard parsed || reachedEpisodeLimit, !rejectedFeed, let title = delegate.channel.title?.nonEmpty else {
             return .failure(.invalidFeed)
         }
 

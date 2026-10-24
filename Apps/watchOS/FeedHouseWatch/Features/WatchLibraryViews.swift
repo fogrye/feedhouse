@@ -116,6 +116,7 @@ struct WatchEpisodeListView: View {
 
 struct WatchLibraryView: View {
     let runtime: WatchRuntime
+    let companion: WatchCompanion
     @Environment(WatchNavigation.self) private var navigation
 
     var body: some View {
@@ -136,7 +137,12 @@ struct WatchLibraryView: View {
                 .accessibilityIdentifier("watch.podcast.\(podcast.title)")
             }
             Button {
-                Task { await navigation.perform { try await runtime.refresh(force: true) } }
+                Task {
+                    await navigation.perform {
+                        await companion.sync(force: true)
+                        try await runtime.refresh(force: true)
+                    }
+                }
             } label: {
                 WatchIconRow(title: navigation.isWorking ? "Refreshing…" : "Refresh Library", symbol: "arrow.clockwise")
                     .watchPlatter(singleLine: true)
@@ -188,15 +194,9 @@ struct WatchPodcastView: View {
                 .buttonStyle(.watchRow)
                 .accessibilityIdentifier("watch.episode.\(episode.id.guid)")
             }
-            // The watch holds the iPhone's recent episodes; older ones come from the iPhone a page at a time.
-            if companion.session.isReachable {
-                Button("Load More", systemImage: "arrow.down.circle") {
-                    Task { await navigation.perform { await companion.loadMore(feedID) } }
-                }
-                .buttonStyle(.watchSecondary)
-                .padding(.top, 8)
-                .disabled(navigation.isWorking)
-                .accessibilityIdentifier("watch.loadMore")
+            // The watch holds the iPhone's recent episodes; reaching the end pulls older ones a page at a time.
+            if companion.session.isReachable, !companion.exhaustedFeeds.contains(feedID) {
+                WatchLoadMoreRow(episodeCount: episodes.count) { await companion.loadMore(feedID) }
             }
             Button("Refresh Episodes", systemImage: "arrow.clockwise") {
                 Task { await navigation.perform { try await runtime.refresh(feedID: feedID) } }
@@ -223,6 +223,30 @@ struct WatchPodcastView: View {
         if new > 0 { return "\(total) · \(new) new" }
         let unplayed = episodes.filter { !$0.isPlayed }.count
         return unplayed == 0 ? total : "\(total) · \(unplayed) unplayed"
+    }
+}
+
+/// End of a podcast's list: a spinner that asks for older episodes whenever it scrolls into view. It asks again
+/// when the count changes while it is still visible, and not after a failure, so a failed request never loops.
+private struct WatchLoadMoreRow: View {
+    let episodeCount: Int
+    let load: () async -> Void
+    @State private var isVisible = false
+
+    var body: some View {
+        ProgressView()
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .onScrollVisibilityChange { isVisible = $0 }
+            .task(id: Trigger(isVisible: isVisible, episodeCount: episodeCount)) {
+                if isVisible { await load() }
+            }
+            .accessibilityIdentifier("watch.loadMore")
+    }
+
+    private struct Trigger: Hashable {
+        let isVisible: Bool
+        let episodeCount: Int
     }
 }
 

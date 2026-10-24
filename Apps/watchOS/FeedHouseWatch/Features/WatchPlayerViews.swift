@@ -199,7 +199,14 @@ struct WatchPlayerView: View {
                     Task {
                         if isPhone {
                             if isPlaying { await companion.session.pause() }
-                            else { await companion.session.play() }
+                            else {
+                                // The phone can't resume; play on the Watch instead. A busy phone does nothing.
+                                if !(await companion.session.play()),
+                                   companion.session.commandError != nil, let id = episodeID {
+                                    companion.session.clearCommandError()
+                                    await runtime.player.play(id)
+                                }
+                            }
                         } else {
                             await runtime.player.toggle()
                         }

@@ -156,7 +156,7 @@ final class CompanionListeningTests: XCTestCase {
             passID: firstPass, position: 40, furthestPosition: 40, updatedAt: Date()
         ))) { nil }
         let after = try await phone.companionCatalog(perFeed: 10)
-        XCTAssertNotEqual(after, before)
+        XCTAssertNotEqual(after.feeds, before.feeds)
         XCTAssertEqual(after.contentKey, before.contentKey)
 
         let watch = try await LibraryStore.open(inMemory: true)
@@ -300,6 +300,117 @@ final class CompanionListeningTests: XCTestCase {
         try await controller.flushPersistence()
         XCTAssertEqual(library.episode(id: id)?.progress, 21)
         XCTAssertEqual(library.episode(id: id)?.listening.furthestPosition, 75)
+    }
+
+    private func pageFeed(_ index: Int, episodes: Int, descriptionLength: Int) -> CompanionCatalog.Feed {
+        let url = URL(string: "https://example.com/feed\(index).xml")!
+        let podcast = Podcast(
+            requestedURL: url, effectiveURL: url, title: "Feed \(index)",
+            description: String(repeating: "p", count: 200),
+            episodes: (0..<episodes).map {
+                Episode(guid: "f\(index)e\($0)", title: "Episode \($0)",
+                        description: String(repeating: "d", count: descriptionLength),
+                        enclosureURL: URL(string: "https://example.com/\(index)/\($0).mp3")!)
+            }
+        )
+        return CompanionCatalog.Feed(feedID: FeedID(rawValue: "feed-\(index)"), podcast: podcast, listening: [:])
+    }
+
+    private func encodedSize(_ feeds: [CompanionCatalog.Feed]) throws -> Int {
+        try JSONEncoder().encode(feeds).count
+    }
+
+    func testCatalogPagesKeepOrderAndFitTheBudget() throws {
+        let feeds = (0..<12).map { pageFeed($0, episodes: 10, descriptionLength: 800) }
+        let pages = CompanionCatalog.pages(feeds)
+        XCTAssertGreaterThan(pages.count, 1)
+        XCTAssertEqual(pages.flatMap { $0 }, feeds)
+        for page in pages {
+            XCTAssertFalse(page.isEmpty)
+            XCTAssertLessThanOrEqual(try encodedSize(page), CompanionCatalog.messageBudget)
+        }
+    }
+
+    func testCatalogPageWithOneOversizedFeedGoesAloneWithoutDescriptions() throws {
+        let small = pageFeed(0, episodes: 3, descriptionLength: 100)
+        let huge = pageFeed(1, episodes: 40, descriptionLength: 3_000)
+        let other = pageFeed(2, episodes: 3, descriptionLength: 100)
+        XCTAssertGreaterThan(try encodedSize([huge]), CompanionCatalog.messageBudget)
+
+        let pages = CompanionCatalog.pages([small, huge, other])
+        XCTAssertEqual(pages.map { $0.map(\.feedID) }, [[small.feedID], [huge.feedID], [other.feedID]])
+        XCTAssertEqual(pages[0], [small])
+        XCTAssertEqual(pages[2], [other])
+        let alone = try XCTUnwrap(pages[1].first)
+        XCTAssertEqual(alone.podcast.episodes.map(\.guid), huge.podcast.episodes.map(\.guid))
+        XCTAssertTrue(alone.podcast.episodes.allSatisfy { $0.description == nil })
+        XCTAssertEqual(alone.podcast.description, huge.podcast.description)
+        XCTAssertLessThanOrEqual(try encodedSize(pages[1]), CompanionCatalog.messageBudget)
+
+        let smaller = CompanionCatalog.pages([huge], budget: 3_000)
+        XCTAssertNil(try XCTUnwrap(smaller.first?.first).podcast.description)
+    }
+
+    func testCatalogPagesOfNoFeedsIsOneEmptyPage() {
+        XCTAssertEqual(CompanionCatalog.pages([]), [[]])
+    }
+
+    @MainActor
+    func testCatalogFeedsCarryPlainTextDescriptionsWithoutChaptersOrTranscripts() async throws {
+        let url = URL(string: "https://example.com/rich.xml")!
+        let showNotes = "<p>Intro &amp; more</p><br/>" + String(repeating: "<b>word</b> ", count: 800)
+        let rich = Podcast(
+            requestedURL: url, effectiveURL: url, title: "Rich", description: "<div>About &quot;us&quot;</div>" + showNotes,
+            episodes: [Episode(
+                guid: "rich", title: "Rich", description: showNotes,
+                enclosureURL: URL(string: "https://example.com/rich.mp3")!,
+                publicationDate: Date(timeIntervalSince1970: 1_700_000_000),
+                chapters: [Chapter(title: "One", startTime: 0)],
+                transcripts: [TranscriptLink(url: URL(string: "https://example.com/rich.vtt")!, mimeType: "text/vtt")]
+            )]
+        )
+        let phone = try await LibraryStore.open(inMemory: true)
+        _ = try await phone.follow(rich)
+
+        let catalog = try await phone.companionCatalog(perFeed: 10)
+        let feed = try XCTUnwrap(catalog.feeds.first)
+        let episode = try XCTUnwrap(feed.podcast.episodes.first)
+        let description = try XCTUnwrap(episode.description)
+        XCTAssertTrue(description.hasPrefix("Intro & more\n"))
+        XCTAssertFalse(description.contains("<"))
+        XCTAssertFalse(description.contains("&amp;"))
+        XCTAssertLessThanOrEqual(description.count, 1_500)
+        XCTAssertTrue(episode.chapters.isEmpty)
+        XCTAssertTrue(episode.transcripts.isEmpty)
+        let podcastDescription = try XCTUnwrap(feed.podcast.description)
+        XCTAssertTrue(podcastDescription.hasPrefix("About \"us\""))
+        XCTAssertFalse(podcastDescription.contains("<"))
+        XCTAssertLessThanOrEqual(podcastDescription.count, 1_500)
+    }
+
+    @MainActor
+    func testLoadMorePageWithLongDescriptionsFitsTheMessageBudget() async throws {
+        let url = URL(string: "https://example.com/long.xml")!
+        let day = Date(timeIntervalSince1970: 1_700_000_000)
+        let notes = "<p>" + String(repeating: "A long paragraph of show notes. ", count: 200) + "</p>"
+        let podcast = Podcast(
+            requestedURL: url, effectiveURL: url, title: "Long", description: notes,
+            episodes: (0..<60).map {
+                Episode(guid: "e\($0)", title: "Episode \($0)", description: notes,
+                        enclosureURL: URL(string: "https://example.com/long\($0).mp3")!,
+                        publicationDate: day.addingTimeInterval(-Double($0) * 86_400), duration: 600)
+            }
+        )
+        let phone = try await LibraryStore.open(inMemory: true)
+        let feedID = try await phone.follow(podcast).feedID
+
+        let page = try await phone.companionPage(feedID: feedID, before: day.addingTimeInterval(-9 * 86_400), limit: 20)
+        XCTAssertEqual(page.episodeIDs.count, 20)
+        let fitted = CompanionCatalog.pages(page.feeds)
+        XCTAssertEqual(fitted.count, 1)
+        let reply = CompanionCatalog(feeds: fitted[0], complete: false)
+        XCTAssertEqual(reply.episodeIDs, page.episodeIDs)
+        XCTAssertLessThanOrEqual(try JSONEncoder().encode(reply.feeds).count, CompanionCatalog.messageBudget)
     }
 
 

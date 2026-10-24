@@ -49,7 +49,8 @@ final class WatchRuntime {
         configuration.sessionSendsLaunchEvents = true
         let downloads = try DownloadService(library: library, sessionConfiguration: configuration)
         downloads.restore()
-        return WatchRuntime(library: library, downloads: downloads, rss: RSSClient())
+        return WatchRuntime(library: library, downloads: downloads,
+                            rss: RSSClient(parser: RSSFeedParser(episodeLimit: 50)))
     }
 
     /// Libraries from before the iPhone's catalog have their own feed IDs, which match nothing on the iPhone.
@@ -69,18 +70,25 @@ final class WatchRuntime {
     }
 
     /// On its own the watch checks feeds only while the iPhone hasn't sent a catalog for a while; a refresh the
-    /// listener asks for always runs. It keeps only a feed's newest episodes.
+    /// listener asks for always runs. It keeps only a feed's newest episodes. A failing feed doesn't stop the
+    /// others; the first error is thrown once every candidate ran.
     func refresh(feedID: FeedID? = nil, force: Bool = false) async throws {
         guard force || feedID != nil || !WatchCompanion.catalogIsRecent else { return }
         let date = Date()
         let candidates = try await library.feedRefreshCandidates(now: date,
                                                                   feedIDs: feedID.map { [$0] },
                                                                   force: feedID != nil)
+        var firstError: Error?
         for candidate in candidates {
             guard refreshing.insert(candidate.feedID).inserted else { continue }
             defer { refreshing.remove(candidate.feedID) }
-            guard try await library.beginFeedAttempt(feedID: candidate.feedID, at: Date(),
-                                                     force: feedID != nil) else { continue }
+            do {
+                guard try await library.beginFeedAttempt(feedID: candidate.feedID, at: Date(),
+                                                         force: feedID != nil) else { continue }
+            } catch {
+                firstError = firstError ?? error
+                continue
+            }
             do {
                 let outcome = try await rss.fetch(url: candidate.url, validators: candidate.validators,
                                                   now: Date(), cachePolicy: .reloadIgnoringLocalCacheData)
@@ -104,9 +112,10 @@ final class WatchRuntime {
                     try? await library.commitFeedRefresh(feedID: candidate.feedID,
                                                          outcome: .failed(nil), at: Date(), alertsAuthorized: false)
                 }
-                throw error
+                firstError = firstError ?? error
             }
         }
+        if let firstError { throw firstError }
     }
 
     /// Episodes the feed no longer lists stay stored, so dropping the older ones here never removes any.
@@ -125,9 +134,9 @@ final class WatchRuntime {
         await library.flushPersistence()
     }
 
-    func activate() async {
+    func activate() {
         downloads.restore()
-        try? await refresh()
+        Task { try? await refresh() }
     }
 }
 
