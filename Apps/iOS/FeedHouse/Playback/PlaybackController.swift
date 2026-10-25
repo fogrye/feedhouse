@@ -9,6 +9,7 @@ import UIKit
 final class PlaybackController {
     private let library: LibraryStore
     private let downloads: DownloadService?
+    private let mediaCache: MediaCache?
     private let engine: any PlaybackEngine
     let listeningStatistics: ListeningStatistics
     private let defaultRate: () -> Double
@@ -83,6 +84,7 @@ final class PlaybackController {
     init(
         library: LibraryStore,
         downloads: DownloadService? = nil,
+        mediaCache: MediaCache? = nil,
         engine: any PlaybackEngine,
         statistics: ListeningStatistics = ListeningStatistics(),
         defaultRate: @escaping () -> Double = { 1 },
@@ -93,6 +95,7 @@ final class PlaybackController {
         self.defaultRate = defaultRate
         self.keepsInterruptedEpisode = keepsInterruptedEpisode
         self.downloads = downloads
+        self.mediaCache = mediaCache
         self.engine = engine
         self.listeningStatistics = statistics
         self.now = now
@@ -1201,6 +1204,22 @@ final class PlaybackController {
         )
         proxy?.accept(projection)
         systemAudioBridge?.accept(projection)
+        updateMediaCachePlan()
+    }
+
+    /// Streams the playing episode in full and the next Up Next episodes ahead of time; downloads need neither.
+    private func updateMediaCachePlan() {
+        guard let mediaCache else { return }
+        let streamed = current.map(\.mediaURL).flatMap { $0.isFileURL ? nil : $0 }
+        let upcoming = queue.upcoming.lazy
+            .filter { self.downloads?.localURL(for: $0) == nil }
+            .compactMap { self.library.episode(id: $0)?.enclosureURL }
+            .prefix(MediaCache.preloadedEpisodeCount)
+        mediaCache.updatePlan(
+            current: streamed,
+            upcoming: Array(upcoming),
+            isPlaying: state == .loading || state == .buffering || state == .playing
+        )
     }
 
     private func queueRows() -> [QueueRowProjection] {

@@ -6,6 +6,9 @@ final class AVPlayerPlaybackEngine: PlaybackEngine {
     var eventHandler: (@MainActor (PlaybackEngineEvent) -> Void)?
 
     private let player = AVPlayer()
+    private let mediaCache: MediaCache?
+    /// A streamed item plays through the cache; if that fails, it gets one more try streamed directly.
+    private var directFallbackURL: URL?
     private var identity: PlaybackIdentity?
     private var pendingAutoplay = false
     private var pendingRate = 1.0
@@ -25,7 +28,8 @@ final class AVPlayerPlaybackEngine: PlaybackEngine {
     private var seekToken: UInt64 = 0
     private var resumesAfterSeek = false
 
-    init() {
+    init(mediaCache: MediaCache? = nil) {
+        self.mediaCache = mediaCache
         configureAudioSession()
         installTimeObserver()
         timeControlObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
@@ -91,7 +95,27 @@ final class AVPlayerPlaybackEngine: PlaybackEngine {
         seekToken &+= 1
         resumesAfterSeek = false
 
-        let playerItem = AVPlayerItem(url: item.mediaURL)
+        let playerItem: AVPlayerItem
+        if let mediaCache, !item.mediaURL.isFileURL {
+            playerItem = AVPlayerItem(asset: mediaCache.asset(for: item.mediaURL))
+            directFallbackURL = item.mediaURL
+        } else {
+            playerItem = AVPlayerItem(url: item.mediaURL)
+            directFallbackURL = nil
+        }
+        installItemObservers(for: playerItem, identity: identity)
+        player.replaceCurrentItem(with: playerItem)
+    }
+
+    private func streamDirectly(_ url: URL, identity: PlaybackIdentity) {
+        let position = currentPosition() ?? 0
+        resetItemObservers()
+        directFallbackURL = nil
+        didEmitPrepared = false
+        pendingStartPosition = position > 0 ? position : nil
+        seekToken &+= 1
+        resumesAfterSeek = false
+        let playerItem = AVPlayerItem(url: url)
         installItemObservers(for: playerItem, identity: identity)
         player.replaceCurrentItem(with: playerItem)
     }
@@ -161,6 +185,7 @@ final class AVPlayerPlaybackEngine: PlaybackEngine {
         player.pause()
         emittedBuffering = nil
         player.replaceCurrentItem(with: nil)
+        directFallbackURL = nil
         identity = nil
     }
 
@@ -199,6 +224,10 @@ final class AVPlayerPlaybackEngine: PlaybackEngine {
                 case .readyToPlay:
                     self.emitPrepared(for: item, identity: identity)
                 case .failed:
+                    if let url = self.directFallbackURL {
+                        self.streamDirectly(url, identity: identity)
+                        return
+                    }
                     self.pendingAutoplay = false
                     self.updateBuffering()
                     self.eventHandler?(.failed(identity, .engine(item.error?.localizedDescription ?? "Playback failed.")))

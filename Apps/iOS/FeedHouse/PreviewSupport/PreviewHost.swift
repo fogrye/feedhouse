@@ -16,6 +16,7 @@ final class PreviewContext {
     let library: LibraryStore
     let player: PlayerProxy
     let downloads: DownloadService
+    let mediaCache: MediaCache
     let artwork: ArtworkStore
     let sync: GPodderSyncService
     let feedRefresh: FeedRefreshService
@@ -88,6 +89,11 @@ final class PreviewContext {
         self.library = library
         self.player = player
         self.downloads = downloads
+        mediaCache = try MediaCache(
+            directory: resources.directory.appendingPathComponent("MediaCache"),
+            defaults: resources.defaults,
+            sessionConfiguration: PreviewResources.offlineSessionConfiguration()
+        )
         self.artwork = artwork
         self.sync = sync
         self.feedRefresh = feedRefresh
@@ -127,6 +133,7 @@ extension View {
         environment(context.library)
             .environment(context.player)
             .environment(context.downloads)
+            .environment(context.mediaCache)
             .environment(context.artwork)
             .environment(context.sync)
             .environment(context.feedRefresh)

@@ -68,6 +68,7 @@ struct FeedHouseApp: App {
         .environment(runtime.artworkStore)
         .environment(runtime.playerProxy)
         .environment(runtime.downloadService)
+        .environment(runtime.mediaCache)
         .environment(runtime.gPodderSyncService)
         .environment(runtime.feedRefreshService)
         .environment(runtime.notificationService)

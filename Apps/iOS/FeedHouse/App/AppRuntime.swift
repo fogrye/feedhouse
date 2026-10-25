@@ -4,6 +4,7 @@ import FeedHouseCore
 @MainActor
 final class AppRuntime {
     let downloadService: DownloadService
+    let mediaCache: MediaCache
     let artworkStore: ArtworkStore
     let libraryStore: LibraryStore
     let gPodderSyncService: GPodderSyncService
@@ -24,6 +25,7 @@ final class AppRuntime {
 
     private init(
         downloadService: DownloadService,
+        mediaCache: MediaCache,
         artworkStore: ArtworkStore,
         libraryStore: LibraryStore,
         gPodderSyncService: GPodderSyncService,
@@ -39,6 +41,7 @@ final class AppRuntime {
         usesConnectedGPodderFixture: Bool
     ) {
         self.downloadService = downloadService
+        self.mediaCache = mediaCache
         self.artworkStore = artworkStore
         self.libraryStore = libraryStore
         self.gPodderSyncService = gPodderSyncService
@@ -74,8 +77,13 @@ final class AppRuntime {
         } else {
             (libraryStore, restoredFromBackup) = try await openLibrary()
         }
+        let mediaCache = try MediaCache(
+            directory: scenario.map { try UITestFixtureCatalog.mediaCacheDirectory(for: $0) }
+        )
         let fixtureEngine = scenario.map { _ in UITestFixtureCatalog.playbackEngine() }
-        let engine: any PlaybackEngine = fixtureEngine ?? AVPlayerPlaybackEngine()
+        let engine: any PlaybackEngine = fixtureEngine ?? AVPlayerPlaybackEngine(mediaCache: mediaCache)
+        // Fixture episodes play in a manual engine; their made-up URLs must not reach the network.
+        let playbackCache = fixtureEngine == nil ? mediaCache : nil
         let downloadDirectory = try scenario.map { try UITestFixtureCatalog.downloadsDirectory(for: $0) }
         let transcriptsDirectory = try scenario.map { try UITestFixtureCatalog.transcriptsDirectory(for: $0) }
         let downloadSessionConfiguration = scenario.map {
@@ -87,7 +95,9 @@ final class AppRuntime {
         )
 #else
         let (libraryStore, restoredFromBackup) = try await openLibrary()
-        let engine: any PlaybackEngine = AVPlayerPlaybackEngine()
+        let mediaCache = try MediaCache()
+        let engine: any PlaybackEngine = AVPlayerPlaybackEngine(mediaCache: mediaCache)
+        let playbackCache: MediaCache? = mediaCache
         let downloadDirectory: URL? = nil
         let transcriptsDirectory: URL? = nil
         let downloadSessionConfiguration: URLSessionConfiguration? = nil
@@ -117,7 +127,8 @@ final class AppRuntime {
             fileURL: libraryStore.storeURL == nil ? nil : try? ListeningStatistics.defaultFileURL
         )
         let playbackController = PlaybackController(
-            library: libraryStore, downloads: downloadService, engine: engine, statistics: statistics,
+            library: libraryStore, downloads: downloadService, mediaCache: playbackCache, engine: engine,
+            statistics: statistics,
             defaultRate: { PlaybackPreferences.defaultRate() },
             keepsInterruptedEpisode: { PlaybackPreferences.keepsInterruptedEpisode(podcastGUID: $0) }
         )
@@ -172,7 +183,8 @@ final class AppRuntime {
             staging: syncsSettings ? try? restoreStaging() : nil, settingsSync: cloudSettings
         )
         return AppRuntime(
-            downloadService: downloadService, artworkStore: artworkStore, libraryStore: libraryStore,
+            downloadService: downloadService, mediaCache: mediaCache, artworkStore: artworkStore,
+            libraryStore: libraryStore,
             gPodderSyncService: syncService, playbackController: playbackController,
             playerProxy: playerProxy, systemAudioBridge: systemAudioBridge,
             feedRefreshService: feedRefreshService, notificationService: notificationService,

@@ -17,6 +17,8 @@ struct LibraryStorageView: View {
                 Text("\(library.feedSummaries.values.reduce(0) { $0 + $1.total }) episodes saved")
             }
 
+            AudioStorageSection()
+
             Section {
                 Toggle(isOn: enabled) {
                     VStack(alignment: .leading) {
@@ -91,6 +93,50 @@ struct LibraryStorageView: View {
             get: { backup.isEnabled },
             set: { value in Task { await backup.setEnabled(value) } }
         )
+    }
+}
+
+/// Downloads and the streaming cache side by side: downloads stay until removed, the cache looks after itself.
+private struct AudioStorageSection: View {
+    @Environment(DownloadService.self) private var downloads
+    @Environment(MediaCache.self) private var cache
+    @State private var confirmingClear = false
+
+    var body: some View {
+        Section {
+            LabeledContent("Downloads", value: bytes(downloads.storageSummary.downloadedBytes))
+                .accessibilityIdentifier("settings.storage.downloads")
+            LabeledContent("Cache", value: bytes(cache.cachedBytes))
+                .accessibilityIdentifier("settings.storage.cache")
+            Picker("Cache Limit", selection: Binding(get: { cache.limit }, set: { cache.setLimit($0) })) {
+                ForEach(MediaCache.Limit.allCases) { limit in
+                    Text(limit.label).tag(limit)
+                }
+            }
+            .accessibilityIdentifier("settings.storage.cacheLimit")
+            Button("Clear Cache", role: .destructive) {
+                confirmingClear = true
+            }
+            .disabled(cache.cachedBytes == 0)
+            .accessibilityIdentifier("settings.storage.clearCache")
+        } header: {
+            Text("Audio")
+        } footer: {
+            Text("""
+            Downloads stay until you remove them. The cache keeps what you stream: the rest of the episode \
+            you’re playing and the next two in Up Next, so seeking and skipping don’t wait for the network. \
+            The oldest goes once the cache passes its limit, and iOS may clear it when space runs low.
+            """)
+        }
+        .confirmationDialog("Clear Cache?", isPresented: $confirmingClear, titleVisibility: .visible) {
+            Button("Clear Cache", role: .destructive) { cache.clear() }
+        } message: {
+            Text("Streamed episodes load from the network again. Downloads stay.")
+        }
+    }
+
+    private func bytes(_ count: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: max(0, count), countStyle: .file)
     }
 }
 
