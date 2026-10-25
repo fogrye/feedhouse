@@ -1,0 +1,192 @@
+import Foundation
+import Observation
+import FeedHouseCore
+
+extension CompanionPlaybackState {
+    /// Playing or about to: what the pause icon and the "Playing" accessibility value stand for.
+    var isPlayingOrStarting: Bool {
+        switch self {
+        case .loading, .buffering, .playing: true
+        case .idle, .paused, .failed: false
+        }
+    }
+}
+
+/// The only thing Watch views use for playback, as `PlayerProxy` is on the iPhone: one projection to draw and one
+/// set of intents. The iPhone plays while it is reachable and the Watch isn't playing itself; otherwise the
+/// Watch's own player does. Routing, the instant response to a tap and the fall back to the Watch live here, so
+/// no view guesses which player to call or which command to send.
+@MainActor @Observable
+final class WatchPlaybackProxy {
+    private let session: CompanionSession
+    private let player: WatchPlayer
+    private let library: LibraryStore
+
+    /// Episode the listener just chose on the iPhone; drawn as loading until the iPhone answers.
+    private var selecting: EpisodeID?
+    /// What a tap shows until the iPhone's reply replaces it.
+    private var pending: Pending?
+
+    private struct Pending {
+        var state: CompanionPlaybackState
+        /// The position on screen when it was pinned; extrapolated forward from `at` while playing.
+        var position: TimeInterval
+        var at: Date
+    }
+
+    init(session: CompanionSession, player: WatchPlayer, library: LibraryStore) {
+        self.session = session
+        self.player = player
+        self.library = library
+    }
+
+    // MARK: Routing
+
+    var isReachable: Bool { session.isReachable }
+
+    /// The iPhone is shown and commanded while it is reachable, unless the Watch itself is playing (it fell back
+    /// after the iPhone refused or didn't answer), so nothing ever shows stale iPhone state or starts two players.
+    var isPhone: Bool { session.isReachable && !(player.isPlaying || player.isLoading) }
+
+    /// A command to the iPhone is on its way; another one would be dropped.
+    var isBusy: Bool { isPhone && (selecting != nil || pending != nil || session.isCommandPending) }
+
+    /// Without the iPhone, the Watch is still starting an episode; starting it again would restart it.
+    var isStartingOnWatch: Bool { !session.isReachable && player.isLoading }
+
+    /// Why the iPhone refused or didn't answer the last command.
+    var phoneError: String? { isPhone ? session.commandError : nil }
+
+    // MARK: Projection
+
+    var state: CompanionPlaybackState {
+        guard isPhone else {
+            if player.isLoading { return .loading }
+            if player.isPlaying { return .playing }
+            return player.episodeID == nil ? .idle : .paused
+        }
+        if selecting != nil { return .loading }
+        if let pending { return pending.state }
+        guard let remote = session.remote else { return .idle }
+        return remote.state ?? (remote.isPlaying ? .playing : .paused)
+    }
+
+    var episodeID: EpisodeID? { isPhone ? selecting ?? session.remote?.episodeID : player.episodeID }
+
+    var title: String? {
+        if isPhone, selecting == nil { return session.remote?.title }
+        return episodeID.flatMap { library.episode(id: $0)?.title }
+    }
+
+    var artworkURL: URL? {
+        if isPhone, selecting == nil { return session.remote?.artworkURL }
+        guard let id = episodeID else { return nil }
+        return library.episode(id: id)?.artworkURL ?? library.podcast(feedID: id.feedID)?.artworkURL
+    }
+
+    var duration: TimeInterval {
+        guard isPhone else { return player.duration }
+        if selecting != nil { return episodeID.flatMap { library.episode(id: $0)?.duration } ?? 0 }
+        return session.remote?.duration ?? 0
+    }
+
+    var rate: Double { isPhone ? session.remote?.rate ?? 1 : player.rate }
+
+    /// The playback position at `now`. The iPhone's is its last reported position advanced by wall-clock time
+    /// while it plays (a snapshot without `capturedAt` stays as reported); the Watch's is published each second
+    /// by its player. Only the readout leaf calls this, so only it redraws with the clock.
+    func position(at now: Date) -> TimeInterval {
+        guard isPhone else { return player.position }
+        guard selecting == nil else { return 0 }
+        let base = pending?.position ?? session.remote?.position ?? 0
+        let stamp = pending?.at ?? session.remote?.capturedAt
+        let advanced = state == .playing ? base + max(0, now.timeIntervalSince(stamp ?? now)) * rate : base
+        return min(max(advanced, 0), duration > 0 ? duration : .infinity)
+    }
+
+    /// Up Next of whichever device plays.
+    var upNext: [CompanionQueueItem] {
+        guard !isPhone else { return session.remote?.queue ?? [] }
+        return library.snapshot.queue.compactMap { id in
+            library.episode(id: id).map {
+                CompanionQueueItem(episodeID: id, title: $0.title,
+                                   podcastTitle: library.podcast(feedID: id.feedID)?.title ?? "Podcast")
+            }
+        }
+    }
+
+    var upNextCount: Int { isPhone ? session.remote?.queue.count ?? 0 : library.snapshot.queue.count }
+
+    // MARK: Intents
+
+    /// One intent for the one button: pause while playing or starting, otherwise play (retry after a failure).
+    /// Toward the iPhone the button changes at once, as it does on the iPhone, and the reply replaces it. When
+    /// the iPhone fails a play, the Watch plays instead; a failed pause is undone and the error stays visible.
+    func togglePlayPause() async {
+        guard isPhone else { await player.toggle(); return }
+        guard !isBusy else { return }
+        let id = episodeID
+        let now = Date()
+        let wasPlayingOrStarting = state.isPlayingOrStarting
+        pending = Pending(state: wasPlayingOrStarting ? .paused : .loading, position: position(at: now), at: now)
+        let succeeded = await session.togglePlayPause()
+        pending = nil
+        // A command dropped because another was in flight leaves no error and changes nothing.
+        guard !succeeded, session.commandError != nil, !wasPlayingOrStarting, let id else { return }
+        session.clearCommandError()
+        await player.play(id)
+    }
+
+    func skip(_ seconds: TimeInterval) async {
+        guard isPhone else { await player.skip(seconds); return }
+        guard !isBusy else { return }
+        // The skip shows at once from the position on screen; the iPhone's reply replaces it.
+        let now = Date()
+        let target = min(max(position(at: now) + seconds, 0), duration > 0 ? duration : .infinity)
+        pending = Pending(state: state, position: target, at: now)
+        await session.skip(seconds)
+        pending = nil
+    }
+
+    /// Plays an episode on whichever device plays. `present` shows the player: at once toward the iPhone, which
+    /// draws the episode loading until it answers, and after a successful start on the Watch. Returns false when
+    /// nothing started; the iPhone refusing or not answering falls back to the Watch.
+    @discardableResult
+    func play(_ id: EpisodeID, present: @MainActor () -> Void) async -> Bool {
+        guard isPhone else {
+            await player.play(id)
+            guard player.error == nil, player.issue == nil else { return false }
+            present()
+            return true
+        }
+        guard !isBusy else { return false }
+        selecting = id
+        present()
+        let accepted = await session.select(id)
+        selecting = nil
+        if accepted { return true }
+        guard session.commandError != nil else { return false }
+        session.clearCommandError()
+        await player.play(id)
+        return player.error == nil && player.issue == nil
+    }
+
+    func setRate(_ rate: Double) async {
+        if isPhone { await session.setRate(rate) } else { await player.setRate(rate) }
+    }
+
+    // MARK: Handoff
+
+    /// The episode the Watch itself is playing, which a reachable iPhone may take over.
+    var watchPlayingEpisode: EpisodeID? { player.isPlaying ? player.episodeID : nil }
+
+    /// The iPhone has reported and isn't playing.
+    var phoneCanTakeOver: Bool { session.remote != nil && session.remote?.isPlaying != true }
+
+    /// The Watch keeps playing until the iPhone accepts; it replies while still loading, so a reply that names
+    /// this episode or reports playing is enough to stop the Watch.
+    func handOff(_ id: EpisodeID) async {
+        guard await session.takeOverIfIdle(id, at: player.position) else { return }
+        if session.remote?.episodeID == id || session.remote?.isPlaying == true { await player.pause() }
+    }
+}

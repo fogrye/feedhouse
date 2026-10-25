@@ -6,6 +6,8 @@ import FeedHouseCore
 @MainActor @Observable
 final class WatchCompanion {
     let session: CompanionSession
+    /// What every watch view uses for playback; routes between the iPhone and the Watch's own player.
+    let playback: WatchPlaybackProxy
     private let library: LibraryStore
     private let player: WatchPlayer
     private let artwork: ArtworkStore
@@ -33,11 +35,6 @@ final class WatchCompanion {
     /// Podcasts whose older episodes the iPhone has all delivered. A complete sync clears it, because it also
     /// prunes what the watch holds.
     private(set) var exhaustedFeeds: Set<FeedID> = []
-    /// Episode the listener just chose on the iPhone; the player shows it until the iPhone answers.
-    private(set) var selecting: EpisodeID?
-    /// The player, its options and Now Playing show the iPhone while it is reachable, unless the Watch itself is
-    /// playing (it fell back after the iPhone refused or didn't answer), so they never show stale iPhone state.
-    var showsPhone: Bool { session.isReachable && !player.isPlaying }
 
     init(library: LibraryStore, player: WatchPlayer, downloads: DownloadService, artwork: ArtworkStore,
          session: CompanionSession) {
@@ -46,6 +43,7 @@ final class WatchCompanion {
         self.downloads = downloads
         self.artwork = artwork
         self.session = session
+        playback = WatchPlaybackProxy(session: session, player: player, library: library)
         isFixture = false
         inbox = CompanionListeningInbox(
             library: library, defaultsKey: Self.pendingListeningKey, restoring: true, keepsMissingEpisodes: false,
@@ -68,7 +66,7 @@ final class WatchCompanion {
             fixture = CompanionRemoteSnapshot(
                 episodeID: episode.id, title: episode.title, podcastTitle: podcast?.title,
                 artworkURL: episode.artworkURL ?? podcast?.artworkURL,
-                position: 0, duration: episode.duration, isPlaying: false,
+                position: 0, duration: episode.duration, isPlaying: false, state: .paused,
                 queue: library.snapshot.episodes.prefix(8).map {
                     CompanionQueueItem(
                         episodeID: $0.id, title: $0.title,
@@ -78,7 +76,9 @@ final class WatchCompanion {
                 rate: 1
             )
         } else { fixture = nil }
-        session = CompanionSession(testFixture: fixture)
+        let session = CompanionSession(testFixture: fixture)
+        self.session = session
+        playback = WatchPlaybackProxy(session: session, player: player, library: library)
         inbox = CompanionListeningInbox(
             library: library, defaultsKey: Self.pendingListeningKey, restoring: false, keepsMissingEpisodes: false,
             activeEpisode: { [weak player] in player?.activeEpisodeID }
@@ -284,13 +284,6 @@ final class WatchCompanion {
                 if let url = self.session.remote?.artworkURL { self.artwork.prefetch([url], maxPixelSize: 256) }
             }
         }
-    }
-
-    /// Selects an episode on the iPhone while the player already shows it.
-    func selectOnPhone(_ id: EpisodeID) async -> Bool {
-        selecting = id
-        defer { selecting = nil }
-        return await session.select(id)
     }
 
     private func observeLibrary() {

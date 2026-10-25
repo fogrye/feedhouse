@@ -9,6 +9,8 @@ struct CompanionQueueItem: Codable, Equatable, Sendable {
     let podcastTitle: String
 }
 
+enum CompanionPlaybackState: String, Codable, Sendable { case idle, loading, buffering, playing, paused, failed }
+
 struct CompanionRemoteSnapshot: Codable, Equatable, Sendable {
     var episodeID: EpisodeID?
     var title: String?
@@ -16,7 +18,10 @@ struct CompanionRemoteSnapshot: Codable, Equatable, Sendable {
     var artworkURL: URL?
     var position: TimeInterval
     var duration: TimeInterval?
+    /// `isPlaying` is true for loading, buffering and playing, so handoff guards don't see a starting player as idle.
     var isPlaying: Bool
+    /// The iPhone player's playback state; absent from snapshots published by older builds.
+    var state: CompanionPlaybackState?
     var queue: [CompanionQueueItem]
     /// Absent from snapshots published by builds that predate rate control.
     var rate: Double?
@@ -25,7 +30,7 @@ struct CompanionRemoteSnapshot: Codable, Equatable, Sendable {
 }
 
 enum CompanionCommand: Codable, Sendable {
-    case play, pause, skip(TimeInterval), select(EpisodeID), takeOverIfIdle(EpisodeID, TimeInterval)
+    case togglePlayPause, skip(TimeInterval), select(EpisodeID), takeOverIfIdle(EpisodeID, TimeInterval)
     case setRate(Double)
     /// Load More: one podcast's episodes older than the date. The reply fits `CompanionCatalog.messageBudget`.
     case episodes(FeedID, before: Date, limit: Int)
@@ -194,8 +199,7 @@ final class CompanionSession {
 
     /// True when the iPhone answered without error. False with `commandError` set when the command failed;
     /// false without one when it was dropped because another command was in flight.
-    @discardableResult func play() async -> Bool { await send(.play) }
-    @discardableResult func pause() async -> Bool { await send(.pause) }
+    @discardableResult func togglePlayPause() async -> Bool { await send(.togglePlayPause) }
     @discardableResult func skip(_ seconds: TimeInterval) async -> Bool { await send(.skip(seconds)) }
     @discardableResult func select(_ id: EpisodeID) async -> Bool { await send(.select(id)) }
     @discardableResult func setRate(_ rate: Double) async -> Bool { await send(.setRate(rate)) }
@@ -548,7 +552,7 @@ private extension CompanionCommand {
     /// Playback commands act on the listener's player; a late delivery must not run them.
     var expires: Bool {
         switch self {
-        case .play, .pause, .skip, .select, .takeOverIfIdle, .setRate: true
+        case .togglePlayPause, .skip, .select, .takeOverIfIdle, .setRate: true
         case .episodes, .listening, .catalogPage: false
         }
     }
@@ -568,12 +572,15 @@ enum CompanionFixtureCommands {
         current.capturedAt = now
         var next = current
         switch command {
-        case .play:
+        case .togglePlayPause:
             guard current.episodeID != nil else { return .init(snapshot: current, error: "No episode selected.") }
-            next.isPlaying = true
-        case .pause:
-            guard current.episodeID != nil else { return .init(snapshot: current, error: "No episode selected.") }
-            next.isPlaying = false
+            let playing = switch current.state {
+            case .loading, .buffering, .playing: true
+            case .idle, .paused, .failed: false
+            case nil: current.isPlaying
+            }
+            next.state = playing ? .paused : .playing
+            next.isPlaying = !playing
         case .skip(let seconds):
             guard current.episodeID != nil, seconds.isFinite, seconds != 0 else {
                 return .init(snapshot: current, error: "Nothing is available to skip.")
@@ -616,6 +623,7 @@ enum CompanionFixtureCommands {
         next.duration = nil
         next.position = position
         next.isPlaying = true
+        next.state = .playing
         return CompanionReply(snapshot: next, error: nil)
     }
 }

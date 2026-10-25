@@ -46,20 +46,22 @@ private struct WatchRootView: View {
     @State private var navigation = WatchNavigation()
     @State private var handingOff = false
 
+    private var playback: WatchPlaybackProxy { companion.playback }
+
     var body: some View {
         NavigationStack(path: $navigation.path) {
-            WatchHomeView(runtime: runtime, companion: companion)
+            WatchHomeView(runtime: runtime, playback: playback)
                 .navigationDestination(for: WatchRoute.self) { route in
                     switch route {
                     case .library: WatchLibraryView(runtime: runtime, companion: companion)
                     case .list(let list): WatchEpisodeListView(list: list, runtime: runtime)
                     case .podcast(let feedID): WatchPodcastView(feedID: feedID, runtime: runtime, companion: companion)
-                    case .episode(let id): WatchEpisodeView(episodeID: id, runtime: runtime, companion: companion)
+                    case .episode(let id): WatchEpisodeView(episodeID: id, runtime: runtime, playback: playback)
                     case .downloads: WatchDownloadsView(runtime: runtime)
                     case .player: WatchPlayerView(runtime: runtime, companion: companion)
-                    case .options: WatchPlaybackOptionsView(runtime: runtime, companion: companion)
-                    case .speed: WatchSpeedPickerView(runtime: runtime, companion: companion)
-                    case .upNext: WatchUpNextView(runtime: runtime, companion: companion)
+                    case .options: WatchPlaybackOptionsView(runtime: runtime, playback: playback)
+                    case .speed: WatchSpeedPickerView(playback: playback)
+                    case .upNext: WatchUpNextView(playback: playback)
                     case .playbackIssue: WatchPlaybackIssueView(runtime: runtime)
                     }
                 }
@@ -79,28 +81,20 @@ private struct WatchRootView: View {
         .onChange(of: runtime.player.issue) { _, issue in
             if issue != nil && navigation.path.last != .playbackIssue { navigation.path.append(.playbackIssue) }
         }
-        .onChange(of: companion.session.isReachable, initial: true) { _, _ in handoffIfNeeded() }
-        .onChange(of: runtime.player.isPlaying) { _, _ in handoffIfNeeded() }
+        .onChange(of: playback.isReachable, initial: true) { _, _ in handoffIfNeeded() }
+        .onChange(of: playback.watchPlayingEpisode) { _, _ in handoffIfNeeded() }
     }
 
     private func handoffIfNeeded() {
-        guard !handingOff, companion.session.isReachable, runtime.player.isPlaying,
-              runtime.player.episodeID != nil else { return }
+        guard !handingOff, playback.isReachable, playback.watchPlayingEpisode != nil else { return }
         handingOff = true
         Task {
             defer { handingOff = false }
             // Require stable reachability so a flapping link never hands off.
             try? await Task.sleep(for: .seconds(3))
-            guard companion.session.isReachable, runtime.player.isPlaying,
-                  let id = runtime.player.episodeID,
-                  companion.session.remote != nil,
-                  companion.session.remote?.isPlaying != true else { return }
-            // The Watch keeps playing until the iPhone accepts; it replies while still loading, so a reply that
-            // names this episode or reports playing is enough to stop the Watch.
-            guard await companion.session.takeOverIfIdle(id, at: runtime.player.position) else { return }
-            if companion.session.remote?.episodeID == id || companion.session.remote?.isPlaying == true {
-                await runtime.player.pause()
-            }
+            guard playback.isReachable, let id = playback.watchPlayingEpisode, playback.phoneCanTakeOver else { return }
+            // The Watch pauses only after the iPhone confirms.
+            await playback.handOff(id)
         }
     }
 }

@@ -4,14 +4,12 @@ import FeedHouseCore
 /// Speed, Up Next and the current output for whichever device is playing (design 08).
 struct WatchPlaybackOptionsView: View {
     let runtime: WatchRuntime
-    let companion: WatchCompanion
+    let playback: WatchPlaybackProxy
     @State private var outputName: String?
 
-    private var isPhone: Bool { companion.showsPhone }
-    private var rate: Double { isPhone ? companion.session.remote?.rate ?? 1 : runtime.player.rate }
-    private var upNextCount: Int {
-        isPhone ? companion.session.remote?.queue.count ?? 0 : runtime.library.snapshot.queue.count
-    }
+    private var isPhone: Bool { playback.isPhone }
+    private var rate: Double { playback.rate }
+    private var upNextCount: Int { playback.upNextCount }
 
     var body: some View {
         WatchPage {
@@ -59,14 +57,12 @@ struct WatchPlaybackOptionsView: View {
 
 /// Digital Crown speed picker, 0.5–2× in 0.25 steps. Done applies; Back cancels (design 08b).
 struct WatchSpeedPickerView: View {
-    let runtime: WatchRuntime
-    let companion: WatchCompanion
+    let playback: WatchPlaybackProxy
     @Environment(WatchNavigation.self) private var navigation
     @State private var crown: Double = 2
     @FocusState private var focused: Bool
 
     private let options = CompanionPlaybackRate.options
-    private var isPhone: Bool { companion.showsPhone }
     private var index: Int { min(max(Int(crown.rounded()), 0), options.count - 1) }
 
     var body: some View {
@@ -106,19 +102,17 @@ struct WatchSpeedPickerView: View {
             .padding(.bottom, 12)
             Button("Done") {
                 Task {
-                    let rate = options[index]
-                    if isPhone { await companion.session.setRate(rate) }
-                    else { await runtime.player.setRate(rate) }
+                    await playback.setRate(options[index])
                     if navigation.path.last == .speed { navigation.path.removeLast() }
                 }
             }
             .buttonStyle(.watchPrimary)
-            .disabled(isPhone && companion.session.isCommandPending)
+            .disabled(playback.isBusy)
             .accessibilityIdentifier("watch.speed.done")
         }
         .watchHeader()
         .onAppear {
-            let current = isPhone ? companion.session.remote?.rate ?? 1 : runtime.player.rate
+            let current = playback.rate
             crown = Double(options.firstIndex(of: current) ?? options.firstIndex(of: 1) ?? 0)
             focused = true
         }
@@ -136,71 +130,38 @@ struct WatchSpeedPickerView: View {
 
 /// The queue of the current session on either device. Tapping plays on the current route (design 08d).
 struct WatchUpNextView: View {
-    let runtime: WatchRuntime
-    let companion: WatchCompanion
+    let playback: WatchPlaybackProxy
     @Environment(WatchNavigation.self) private var navigation
 
-    private var isPhone: Bool { companion.showsPhone }
-    private var localQueue: [StoredEpisode] {
-        runtime.library.snapshot.queue.compactMap { runtime.library.episode(id: $0) }
-    }
+    private var isPhone: Bool { playback.isPhone }
 
     var body: some View {
+        let queue = playback.upNext
         WatchPage {
-            if isPhone {
-                ForEach(companion.session.remote?.queue ?? [], id: \.episodeID) { item in
-                    Button {
-                        Task {
-                            // A tap while a command is in flight is ignored; otherwise the player opens at once.
-                            guard !companion.session.isCommandPending else { return }
-                            returnToPlayer()
-                            await runtime.player.pause()
-                            if await companion.selectOnPhone(item.episodeID) { return }
-                            // Dropped because another command is in flight; nothing to do.
-                            guard companion.session.commandError != nil else { return }
-                            // The phone can't take it; fall back to the Watch.
-                            companion.session.clearCommandError()
-                            await runtime.player.play(item.episodeID)
-                        }
-                    } label: {
-                        WatchTitleRow(title: item.title, subtitle: item.podcastTitle)
-                            .watchPlatter()
-                    }
-                    .buttonStyle(.watchRow)
-                    .accessibilityIdentifier("watch.phone.episode.\(item.episodeID.guid)")
+            ForEach(queue, id: \.episodeID) { item in
+                Button {
+                    // A tap while a command is in flight is ignored; otherwise the player opens at once toward
+                    // the iPhone and after the Watch starts the episode.
+                    Task { await playback.play(item.episodeID) { returnToPlayer() } }
+                } label: {
+                    WatchTitleRow(title: item.title, subtitle: item.podcastTitle)
+                        .watchPlatter()
                 }
-            } else {
-                ForEach(localQueue, id: \.id) { episode in
-                    Button {
-                        Task {
-                            await runtime.player.play(episode.id)
-                            guard runtime.player.issue == nil, runtime.player.error == nil else { return }
-                            returnToPlayer()
-                        }
-                    } label: {
-                        WatchTitleRow(title: episode.title,
-                                      subtitle: runtime.library.podcast(feedID: episode.id.feedID)?.title ?? "Podcast")
-                            .watchPlatter()
-                    }
-                    .buttonStyle(.watchRow)
-                    .accessibilityIdentifier("watch.upNext.episode.\(episode.id.guid)")
-                }
+                .buttonStyle(.watchRow)
+                .accessibilityIdentifier(isPhone ? "watch.phone.episode.\(item.episodeID.guid)"
+                                                 : "watch.upNext.episode.\(item.episodeID.guid)")
             }
-            if isEmpty {
+            if queue.isEmpty {
                 WatchStateMessage(title: "Up Next is empty",
                                   message: isPhone ? "Add episodes to Up Next on iPhone." : "Nothing is queued on this Watch.",
                                   symbol: "list.bullet")
             }
-            if let error = companion.session.commandError, isPhone {
+            if let error = playback.phoneError {
                 Text(error).font(WatchFont.meta).foregroundStyle(WatchStyle.attention)
                     .watchTextInset()
             }
         }
         .watchHeader("Up Next")
-    }
-
-    private var isEmpty: Bool {
-        isPhone ? companion.session.remote?.queue.isEmpty != false : localQueue.isEmpty
     }
 
     private func returnToPlayer() {

@@ -6,61 +6,18 @@ struct WatchPlayerView: View {
     let runtime: WatchRuntime
     let companion: WatchCompanion
     @Environment(WatchNavigation.self) private var navigation
-    /// Intended play state while a Play/Pause command is on its way to the iPhone; cleared when it is answered.
-    @State private var optimisticPlaying: Bool?
-    /// Position pinned by a tap so the display moves from where the listener saw it until the reply.
-    @State private var anchor: PhoneAnchor?
 
+    private var playback: WatchPlaybackProxy { companion.playback }
     private var compact: Bool { WKInterfaceDevice.current().screenBounds.width < 180 }
     private var primarySize: CGFloat { compact ? 52 : 64 }
     private var skipSize: CGFloat { compact ? 44 : 52 }
     // Time left needs ~17pt that only 46mm and larger screens have spare.
     private var showsRemaining: Bool {
-        showsEpisode && duration > 0 && WKInterfaceDevice.current().screenBounds.height >= 248
+        showsEpisode && playback.duration > 0 && WKInterfaceDevice.current().screenBounds.height >= 248
     }
-    private var artworkURL: URL? {
-        if isPhone {
-            if let episode = selectedEpisode {
-                return episode.artworkURL ?? runtime.library.podcast(feedID: episode.id.feedID)?.artworkURL
-            }
-            return companion.session.remote?.artworkURL
-        }
-        guard let id = episodeID else { return nil }
-        return runtime.library.episode(id: id)?.artworkURL
-            ?? runtime.library.podcast(feedID: id.feedID)?.artworkURL
-    }
-
-    private var isPhone: Bool { companion.showsPhone }
-    private var selectedEpisode: StoredEpisode? {
-        isPhone ? companion.selecting.flatMap { runtime.library.episode(id: $0) } : nil
-    }
-    private var episodeID: EpisodeID? {
-        isPhone ? companion.selecting ?? companion.session.remote?.episodeID : runtime.player.episodeID
-    }
-    private var isPlaying: Bool { isPhone ? phoneTiming.isPlaying : runtime.player.isPlaying }
-    private var duration: TimeInterval { isPhone ? phoneTiming.duration : runtime.player.duration }
-    /// What the iPhone's clock shows, extrapolated from its last snapshot unless a tap pinned it.
-    private var phoneTiming: WatchPhoneTiming {
-        if let episode = selectedEpisode {
-            return WatchPhoneTiming(position: 0, at: .now, rate: companion.session.remote?.rate ?? 1,
-                                    isPlaying: true, duration: episode.duration ?? 0)
-        }
-        let remote = companion.session.remote
-        return WatchPhoneTiming(
-            position: anchor?.position ?? remote?.position ?? 0,
-            at: anchor?.at ?? remote?.capturedAt,
-            rate: remote?.rate ?? 1,
-            isPlaying: optimisticPlaying ?? remote?.isPlaying ?? false,
-            duration: remote?.duration ?? 0
-        )
-    }
-    private var title: String {
-        if isPhone {
-            return selectedEpisode?.title ?? companion.session.remote?.title ?? "Nothing playing"
-        }
-        return runtime.player.episodeID.flatMap { runtime.library.episode(id: $0)?.title } ?? "Nothing playing"
-    }
-    private var showsEpisode: Bool { episodeID != nil && (!isPhone || companion.session.commandError == nil) }
+    private var showsEpisode: Bool { playback.episodeID != nil && playback.phoneError == nil }
+    private var title: String { playback.title ?? "Nothing playing" }
+    private var state: CompanionPlaybackState { playback.state }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -83,11 +40,10 @@ struct WatchPlayerView: View {
                 .padding(.horizontal, 15)
                 .padding(.top, compact ? 6 : 7)
             if showsRemaining {
-                WatchPlaybackReadout(kind: .remaining, player: runtime.player,
-                                     phone: isPhone ? phoneTiming : nil, duration: duration)
+                WatchPlaybackReadout(kind: .remaining, playback: playback)
             }
             Spacer(minLength: 0)
-            if episodeID != nil {
+            if playback.episodeID != nil {
                 playbackControls
                     .padding(.horizontal, compact ? 3 : 10)
                     .padding(.bottom, compact ? 7 : showsRemaining ? 6 : 8)
@@ -98,9 +54,9 @@ struct WatchPlayerView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background {
             // Keep the native Crown volume responder without its large circular visual.
-            WatchCrownVolumeControl(origin: isPhone ? .companion : .local,
+            WatchCrownVolumeControl(origin: playback.isPhone ? .companion : .local,
                                     isFocused: navigation.path.last == .player)
-                .id(isPhone)
+                .id(playback.isPhone)
                 .frame(width: 1, height: 1)
                 .clipped()
                 .opacity(0.01)
@@ -139,17 +95,17 @@ struct WatchPlayerView: View {
     }
 
     private var remoteArtwork: some View {
-        WatchArtwork(url: artworkURL, store: runtime.artwork)
+        WatchArtwork(url: playback.artworkURL, store: runtime.artwork)
     }
 
     @ViewBuilder
     private var titleArea: some View {
-        if isPhone, let error = companion.session.commandError {
+        if let error = playback.phoneError {
             Text(error).font(.caption2).foregroundStyle(WatchStyle.attention)
                 .accessibilityIdentifier("watch.phone.error")
-        } else if let id = episodeID {
+        } else if let id = playback.episodeID {
             Button {
-                navigation.path.append(isPhone ? .upNext : .episode(id))
+                navigation.path.append(playback.isPhone ? .upNext : .episode(id))
             } label: {
                 WatchMarqueeText(text: title, font: .system(size: compact ? 15 : 17, weight: .semibold))
                     .id(id)
@@ -158,20 +114,38 @@ struct WatchPlayerView: View {
             .buttonStyle(.plain)
             .accessibilityRepresentation {
                 Button(title) {
-                    navigation.path.append(isPhone ? .upNext : .episode(id))
+                    navigation.path.append(playback.isPhone ? .upNext : .episode(id))
                 }
                 .accessibilityIdentifier("watch.player.title")
             }
         } else {
-            Text(isPhone ? "Choose an episode from iPhone Up Next." : "Choose a downloaded episode from your library.")
+            Text(playback.isPhone ? "Choose an episode from iPhone Up Next."
+                                  : "Choose a downloaded episode from your library.")
                 .font(.caption2).multilineTextAlignment(.center)
+        }
+    }
+
+    /// The icon follows the iPhone's rules: pause while playing or starting, retry after a failure, else play.
+    private var toggleSymbol: String {
+        switch state {
+        case .playing, .loading, .buffering: "pause.fill"
+        case .idle, .paused: "play.fill"
+        case .failed: "arrow.clockwise"
+        }
+    }
+
+    private var toggleLabel: String {
+        switch state {
+        case .playing, .loading, .buffering: "Pause"
+        case .idle, .paused: "Play"
+        case .failed: "Retry"
         }
     }
 
     private var playbackControls: some View {
         HStack(spacing: 0) {
             Button {
-                Task { await skip(-15) }
+                Task { await playback.skip(-15) }
             } label: {
                 Image(systemName: "gobackward.15").font(.system(size: compact ? 24 : 28))
                     .frame(width: skipSize, height: skipSize)
@@ -181,35 +155,26 @@ struct WatchPlayerView: View {
             .accessibilityIdentifier("watch.player.backward")
             Spacer(minLength: 4)
             ZStack {
-                WatchPlaybackReadout(kind: .ring, player: runtime.player, phone: isPhone ? phoneTiming : nil,
-                                     duration: duration)
-                    .id(episodeID)
+                WatchPlaybackReadout(kind: .ring, playback: playback)
+                    .id(playback.episodeID)
                 Button {
-                    Task {
-                        if isPhone { await togglePhone() } else { await runtime.player.toggle() }
-                    }
+                    Task { await playback.togglePlayPause() }
                 } label: {
-                    Group {
-                        if runtime.player.isLoading && !isPhone {
-                            ProgressView()
-                        } else {
-                            Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                                .font(.system(size: compact ? 24 : 28))
-                                .contentTransition(.symbolEffect(.replace))
-                        }
-                    }
-                    .frame(width: primarySize, height: primarySize)
+                    Image(systemName: toggleSymbol)
+                        .font(.system(size: compact ? 24 : 28))
+                        .contentTransition(.symbolEffect(.replace))
+                        .frame(width: primarySize, height: primarySize)
                 }
                 .background(WatchStyle.primary, in: Circle())
-                .accessibilityLabel(isPlaying ? "Pause" : "Play")
+                .accessibilityLabel(toggleLabel)
                 .accessibilityIdentifier("watch.player.toggle")
-                .accessibilityValue(isPlaying ? "Playing" : "Paused")
+                .accessibilityValue(state.isPlayingOrStarting ? "Playing" : "Paused")
             }
             .frame(width: primarySize + 12, height: primarySize + 12)
             .accessibilityElement(children: .contain)
             Spacer(minLength: 4)
             Button {
-                Task { await skip(30) }
+                Task { await playback.skip(30) }
             } label: {
                 Image(systemName: "goforward.30").font(.system(size: compact ? 24 : 28))
                     .frame(width: skipSize, height: skipSize)
@@ -219,72 +184,16 @@ struct WatchPlayerView: View {
             .accessibilityIdentifier("watch.player.forward")
         }
         .buttonStyle(.plain)
-        // Only the Watch's own loading blocks the controls; a command to the iPhone is dropped by the session.
-        .disabled(!isPhone && runtime.player.isLoading)
-    }
-
-    /// The skip shows at once from the position on screen; the iPhone's reply replaces it.
-    private func skip(_ seconds: TimeInterval) async {
-        guard isPhone else { await runtime.player.skip(seconds); return }
-        guard !companion.session.isCommandPending else { return }
-        let now = Date()
-        let timing = phoneTiming
-        anchor = PhoneAnchor(position: min(max(timing.position(at: now) + seconds, 0),
-                                           timing.duration > 0 ? timing.duration : .infinity), at: now)
-        defer { anchor = nil }
-        await companion.session.skip(seconds)
-    }
-
-    private func togglePhone() async {
-        guard !companion.session.isCommandPending else { return }
-        let now = Date()
-        let wasPlaying = isPlaying
-        // Pin the position so the ring stops or resumes from where it is, not from the stale snapshot.
-        anchor = PhoneAnchor(position: phoneTiming.position(at: now), at: now)
-        optimisticPlaying = !wasPlaying
-        defer { optimisticPlaying = nil; anchor = nil }
-        if wasPlaying { await companion.session.pause(); return }
-        // The phone can't resume; play on the Watch instead. A busy phone does nothing.
-        if !(await companion.session.play()),
-           companion.session.commandError != nil, let id = episodeID {
-            companion.session.clearCommandError()
-            await runtime.player.play(id)
-        }
-    }
-}
-
-/// A position pinned by a tap; extrapolated forward from `at` like a snapshot.
-private struct PhoneAnchor {
-    var position: TimeInterval
-    var at: Date
-}
-
-/// The iPhone's playback clock: the position it reported at `at`, advanced by wall-clock time while playing.
-/// Without `at` (a snapshot from a build that didn't stamp one) the position stays as reported.
-struct WatchPhoneTiming {
-    var position: TimeInterval
-    var at: Date?
-    var rate: Double
-    var isPlaying: Bool
-    var duration: TimeInterval
-
-    func position(at now: Date) -> TimeInterval {
-        let advanced = isPlaying ? position + max(0, now.timeIntervalSince(at ?? now)) * rate : position
-        return min(max(advanced, 0), duration > 0 ? duration : .infinity)
     }
 }
 
 /// The only views that read the clock: the ring and the time left, redrawn once a second so the rest of the
-/// player stays still. The iPhone's position is extrapolated; the Watch's is published each second by its player.
+/// player stays still. The proxy extrapolates the iPhone's position; the Watch's is published each second by its
+/// player.
 private struct WatchPlaybackReadout: View {
     enum Kind { case ring, remaining }
     let kind: Kind
-    let player: WatchPlayer
-    /// Nil when the Watch plays.
-    let phone: WatchPhoneTiming?
-    let duration: TimeInterval
-
-    private var isPlaying: Bool { phone?.isPlaying ?? player.isPlaying }
+    let playback: WatchPlaybackProxy
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
@@ -296,12 +205,8 @@ private struct WatchPlaybackReadout: View {
         }
     }
 
-    private func position(at now: Date) -> TimeInterval {
-        phone?.position(at: now) ?? player.position
-    }
-
     private func remaining(now: Date) -> some View {
-        Text(WatchStyle.remaining(duration - position(at: now)))
+        Text(WatchStyle.remaining(playback.duration - playback.position(at: now)))
             .font(.caption2)
             .foregroundStyle(.secondary)
             .monospacedDigit()
@@ -311,10 +216,11 @@ private struct WatchPlaybackReadout: View {
     }
 
     private func ring(now: Date) -> some View {
-        let current = position(at: now)
+        let current = playback.position(at: now)
+        let isPlaying = playback.state == .playing
         // Aim one tick ahead so the one-second linear animation lands as the next tick starts.
-        let target = isPlaying && phone != nil ? position(at: now.addingTimeInterval(1)) : current
-        let fraction = min(max(target / max(duration, 1), 0), 1)
+        let target = isPlaying ? playback.position(at: now.addingTimeInterval(1)) : current
+        let fraction = min(max(target / max(playback.duration, 1), 0), 1)
         return ZStack {
             Circle().stroke(WatchStyle.platter, lineWidth: 4)
             Circle().trim(from: 0, to: fraction)

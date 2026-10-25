@@ -75,24 +75,31 @@ final class PhoneCompanion {
         Task { await inbox.apply() }
     }
 
-    /// `isPlaying` is the state a play or pause command just requested, which the player reports only later.
-    /// Loading and buffering count as playing, so the watch doesn't flip back to Play while audio starts.
-    private func snapshot(isPlaying requested: Bool? = nil) -> CompanionRemoteSnapshot {
-        let projection = controller.projection
-        let intendsToPlay = switch projection.playback.state {
-        case .loading, .buffering, .playing: true
-        case .idle, .paused, .failed: false
+    /// Built only from the proxy's projections, so a reply is the state the iPhone's own controls would show.
+    /// `isPlaying` is true for loading, buffering and playing, so the watch doesn't flip back to Play while
+    /// audio starts.
+    private func snapshot() -> CompanionRemoteSnapshot {
+        let playback = player.playback
+        let state: CompanionPlaybackState
+        switch playback.state {
+        case .idle: state = .idle
+        case .loading: state = .loading
+        case .buffering: state = .buffering
+        case .playing: state = .playing
+        case .paused: state = .paused
+        case .failed: state = .failed
         }
         return CompanionRemoteSnapshot(
-            episodeID: projection.playback.identity?.episodeID,
-            title: projection.prepared?.title, podcastTitle: projection.prepared?.podcastTitle,
-            artworkURL: projection.prepared?.artworkURL,
-            position: projection.clock.position, duration: projection.playback.duration,
-            isPlaying: projection.playback.identity == nil ? false : requested ?? intendsToPlay,
-            queue: projection.queue.map {
+            episodeID: playback.identity?.episodeID,
+            title: player.prepared?.title, podcastTitle: player.prepared?.podcastTitle,
+            artworkURL: player.prepared?.artworkURL,
+            position: player.clock.position, duration: playback.duration,
+            isPlaying: state == .loading || state == .buffering || state == .playing,
+            state: state,
+            queue: player.queue.map {
                 CompanionQueueItem(episodeID: $0.episodeID, title: $0.title, podcastTitle: $0.podcastTitle)
             },
-            rate: projection.playback.rate, capturedAt: Date()
+            rate: playback.rate, capturedAt: Date()
         )
     }
 
@@ -173,26 +180,25 @@ final class PhoneCompanion {
     func execute(_ command: CompanionCommand) async -> CompanionReply {
         var adjusted: CompanionRemoteSnapshot?
         switch command {
-        case .play:
-            player.resumePlayback()
-            adjusted = snapshot(isPlaying: true)
-        case .pause:
-            controller.pausePlayback()
-            adjusted = snapshot(isPlaying: false)
+        case .togglePlayPause:
+            if player.playback.state == .failed {
+                player.retryPlayback()
+            } else {
+                player.togglePlayPause()
+            }
         case .skip(let seconds):
-            let observed = controller.projection
-            guard seconds.isFinite, seconds != 0, observed.playback.identity != nil else {
+            guard seconds.isFinite, seconds != 0, player.playback.identity != nil else {
                 return CompanionReply(snapshot: snapshot(), error: "Nothing is available to skip.")
             }
             let target = max(0, min(
-                observed.clock.position + seconds, observed.playback.duration ?? .greatestFiniteMagnitude
+                player.clock.position + seconds, player.playback.duration ?? .greatestFiniteMagnitude
             ))
             player.seek(to: target)
             var seeked = snapshot()
             seeked.position = target
             adjusted = seeked
         case .takeOverIfIdle(let id, let position):
-            switch controller.projection.playback.state {
+            switch player.playback.state {
             case .loading, .buffering, .playing:
                 return CompanionReply(snapshot: snapshot(), error: nil)
             case .idle, .paused, .failed:
@@ -245,7 +251,7 @@ final class PhoneCompanion {
             if let error = player.actionError {
                 return CompanionReply(snapshot: snapshot(), error: String(describing: error))
             }
-            let playback = controller.projection.playback
+            let playback = player.playback
             if playback.identity?.episodeID == id {
                 switch playback.state {
                 case .loading, .buffering, .playing: return nil

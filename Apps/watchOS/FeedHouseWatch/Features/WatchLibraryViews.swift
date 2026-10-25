@@ -3,12 +3,10 @@ import FeedHouseCore
 
 struct WatchHomeView: View {
     let runtime: WatchRuntime
-    let companion: WatchCompanion
+    let playback: WatchPlaybackProxy
 
     /// Now Playing appears only while a session is loaded on the device that would play.
-    private var hasSession: Bool {
-        companion.showsPhone ? companion.session.remote?.episodeID != nil : runtime.player.episodeID != nil
-    }
+    private var hasSession: Bool { playback.episodeID != nil }
 
     var body: some View {
         let episodes = runtime.library.snapshot.episodes

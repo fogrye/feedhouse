@@ -4,7 +4,7 @@ import FeedHouseCore
 struct WatchEpisodeView: View {
     let episodeID: EpisodeID
     let runtime: WatchRuntime
-    let companion: WatchCompanion
+    let playback: WatchPlaybackProxy
     @Environment(WatchNavigation.self) private var navigation
     @State private var confirmsRemoval = false
     @State private var description = ""
@@ -69,34 +69,22 @@ struct WatchEpisodeView: View {
     private func primaryAction(_ episode: StoredEpisode) -> some View {
         Button {
             Task {
-                let onPhone = companion.session.isReachable
-                if onPhone {
-                    // A tap while a command is in flight is ignored. Otherwise the player opens at once on the
-                    // chosen episode; never start both players, and if the phone can't take it, fall back to the Watch.
-                    guard !companion.session.isCommandPending else { return }
-                    navigation.path.append(.player)
-                    await runtime.player.pause()
-                    if await companion.selectOnPhone(episode.id) { return }
-                    // Dropped because another command is in flight; nothing to do.
-                    guard companion.session.commandError != nil else { return }
-                    companion.session.clearCommandError()
-                }
-                await runtime.player.play(episode.id)
-                if onPhone {
-                    if runtime.player.error != nil || runtime.player.issue != nil, navigation.path.last == .player {
-                        navigation.path.removeLast()
-                    }
-                } else {
+                // Toward the iPhone the player opens at once on the chosen episode; on the Watch it opens once the
+                // episode starts. If the iPhone can't take it, the Watch plays instead.
+                var presented = false
+                let started = await playback.play(episode.id) {
                     guard navigation.path.last == .episode(episode.id) else { return }
-                    if runtime.player.error == nil && runtime.player.issue == nil { navigation.path.append(.player) }
+                    presented = true
+                    navigation.path.append(.player)
                 }
+                if !started, presented, navigation.path.last == .player { navigation.path.removeLast() }
             }
         } label: {
             Label("Play", systemImage: "play.fill")
         }
         .buttonStyle(.watchPrimary)
         // Without a download the Watch streams; offline it explains the block instead of disabling Play.
-        .disabled(!companion.session.isReachable && runtime.player.isLoading)
+        .disabled(playback.isStartingOnWatch)
         .accessibilityIdentifier("watch.episode.play")
     }
 
