@@ -35,6 +35,11 @@ final class WatchApplicationDelegate: NSObject, WKApplicationDelegate {
         scheduleRefresh()
     }
 
+    /// UIKit's lifecycle, not the scene phase, because it runs before WatchConnectivity reports the change in
+    /// reachability that deactivation causes.
+    func applicationWillResignActive() { model.companion?.playback.applicationWillResignActive() }
+    func applicationDidBecomeActive() { model.companion?.playback.applicationDidBecomeActive() }
+
     /// Every six hours at most; the refresh itself does nothing while the iPhone's catalog is recent.
     private func scheduleRefresh() {
         // `@Sendable`: WatchKit may call this off the main actor, and an inherited isolation would trap.

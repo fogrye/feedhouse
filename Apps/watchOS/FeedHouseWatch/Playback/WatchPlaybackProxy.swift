@@ -29,6 +29,9 @@ final class WatchPlaybackProxy {
     /// Crown volume for the iPhone: one step in flight, and only the latest level waits behind it.
     @ObservationIgnored private var volumeInFlight = false
     @ObservationIgnored private var queuedVolume: Double?
+    /// The iPhone's route outlasting its reachability while the app isn't active, and for `wakeGrace` after.
+    private var holdsPhoneRoute = false
+    @ObservationIgnored private var holdRelease: Task<Void, Never>?
 
     private struct Pending {
         var state: CompanionPlaybackState
@@ -49,7 +52,8 @@ final class WatchPlaybackProxy {
 
     /// The iPhone is shown and commanded while it is reachable, unless the Watch itself is playing (it fell back
     /// after the iPhone refused or didn't answer), so nothing ever shows stale iPhone state or starts two players.
-    var isPhone: Bool { session.isReachable && !(player.isPlaying || player.isLoading) }
+    /// A held route counts as reachable: see `applicationWillResignActive()`.
+    var isPhone: Bool { (session.isReachable || holdsPhoneRoute) && !(player.isPlaying || player.isLoading) }
 
     /// A command to the iPhone is on its way; another one would be dropped.
     var isBusy: Bool { isPhone && (selecting != nil || pending != nil || session.isCommandPending) }
@@ -194,6 +198,35 @@ final class WatchPlaybackProxy {
                 await session.setVolume(next)
             }
             volumeInFlight = false
+        }
+    }
+
+    // MARK: App activity
+
+    /// How long a held iPhone route lasts once the app is active again. The simulator reconnects about 0.4 s
+    /// after activation; a nearby iPhone that hasn't come back by then is treated as gone.
+    static let wakeGrace: Duration = .seconds(3)
+
+    /// WatchConnectivity reports the iPhone unreachable whenever this app isn't active: wrist down, the dimmed
+    /// always-on screen, and while waking, which can go active → inactive → active before the link returns.
+    /// Routing on that would draw the Watch's own player (often the empty one) dimmed and for a moment on every
+    /// wake, so the iPhone's route, if shown, holds. Called from the application delegate, which runs before
+    /// WatchConnectivity's reachability callback reaches the main actor.
+    func applicationWillResignActive() {
+        holdRelease?.cancel()
+        holdRelease = nil
+        let holds = isPhone
+        if holdsPhoneRoute != holds { holdsPhoneRoute = holds }
+    }
+
+    /// The held route lasts `wakeGrace` more, while WatchConnectivity reconnects.
+    func applicationDidBecomeActive() {
+        guard holdsPhoneRoute else { return }
+        holdRelease?.cancel()
+        holdRelease = Task { [weak self] in
+            try? await Task.sleep(for: Self.wakeGrace)
+            guard !Task.isCancelled else { return }
+            self?.holdsPhoneRoute = false
         }
     }
 
