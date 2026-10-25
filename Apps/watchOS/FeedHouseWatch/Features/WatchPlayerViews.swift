@@ -249,7 +249,7 @@ private struct WatchPlaybackReadout: View {
 private struct WatchVolumeIndicator: View {
     let playback: WatchPlaybackProxy
     let height: CGFloat
-    @State private var isVisible = true
+    @State private var isVisible = false
     @State private var hide: Task<Void, Never>?
 
     private struct Reading: Equatable {
