@@ -418,7 +418,7 @@ private struct WatchBadgeLabelStyle: LabelStyle {
     }
 }
 
-/// Watch/Glass Button: a 35pt black circle with a hairline, inside a 44pt hit target.
+/// Watch/Glass Button: a 35pt Liquid Glass circle inside a 44pt hit target.
 struct WatchGlassIcon: View {
     let symbol: String
     var tint: Color = .white
@@ -430,8 +430,7 @@ struct WatchGlassIcon: View {
             .font(.system(size: size, weight: weight))
             .foregroundStyle(tint)
             .frame(width: 35, height: 35)
-            .background(.black, in: Circle())
-            .overlay(Circle().strokeBorder(WatchStyle.hairline, lineWidth: 1))
+            .glassEffect(.regular.interactive(), in: Circle())
             .frame(width: 44, height: 44)
             .contentShape(Rectangle())
     }

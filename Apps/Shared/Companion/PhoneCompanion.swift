@@ -1,4 +1,5 @@
 #if os(iOS)
+import AVFAudio
 import Foundation
 import FeedHouseCore
 
@@ -18,6 +19,7 @@ final class PhoneCompanion {
     private var lastPublished: CompanionRemoteSnapshot?
     private var lastPublishedAt = Date.distantPast
     private var trailingPublish: Task<Void, Never>?
+    private var volumeObserver: NSKeyValueObservation?
     /// Live packets are at most this far apart; the last state of a burst goes out after the gap.
     private static let minPublishGap: TimeInterval = 0.25
     private static let positionPublishInterval: TimeInterval = 5
@@ -63,6 +65,9 @@ final class PhoneCompanion {
         }
         session.start()
         controller.onCompanionClock = { [weak self] in self?.publishObserved() }
+        volumeObserver = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in self?.publishObserved() }
+        }
         observePlayer()
         observeLibrary()
         publishObserved(force: true)
@@ -99,7 +104,9 @@ final class PhoneCompanion {
             queue: player.queue.map {
                 CompanionQueueItem(episodeID: $0.episodeID, title: $0.title, podcastTitle: $0.podcastTitle)
             },
-            rate: playback.rate, capturedAt: Date()
+            rate: playback.rate, capturedAt: Date(),
+            // Two decimals: finer steps than the watch can draw would only add packets.
+            volume: (Double(AVAudioSession.sharedInstance().outputVolume) * 100).rounded() / 100
         )
     }
 
