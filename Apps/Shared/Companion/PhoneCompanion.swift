@@ -1,6 +1,9 @@
 #if os(iOS)
+import AVFAudio
 import Foundation
 import FeedHouseCore
+import MediaPlayer
+import UIKit
 
 @MainActor
 final class PhoneCompanion {
@@ -18,6 +21,11 @@ final class PhoneCompanion {
     private var lastPublished: CompanionRemoteSnapshot?
     private var lastPublishedAt = Date.distantPast
     private var trailingPublish: Task<Void, Never>?
+    private var volumeObserver: NSKeyValueObservation?
+    private let systemVolume = SystemVolume()
+    /// The last level the volume observer reported. The `outputVolume` getter can lag a change made from the
+    /// Watch, so snapshots carry what the observer saw.
+    private var outputVolume = Double(AVAudioSession.sharedInstance().outputVolume)
     /// Live packets are at most this far apart; the last state of a burst goes out after the gap.
     private static let minPublishGap: TimeInterval = 0.25
     private static let positionPublishInterval: TimeInterval = 5
@@ -63,6 +71,14 @@ final class PhoneCompanion {
         }
         session.start()
         controller.onCompanionClock = { [weak self] in self?.publishObserved() }
+        volumeObserver = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.new]) { [weak self] _, change in
+            guard let level = change.newValue else { return }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.outputVolume = Double(level)
+                self.publishObserved()
+            }
+        }
         observePlayer()
         observeLibrary()
         publishObserved(force: true)
@@ -99,7 +115,9 @@ final class PhoneCompanion {
             queue: player.queue.map {
                 CompanionQueueItem(episodeID: $0.episodeID, title: $0.title, podcastTitle: $0.podcastTitle)
             },
-            rate: playback.rate, capturedAt: Date()
+            rate: playback.rate, capturedAt: Date(),
+            // Two decimals: finer steps than the watch can draw would only add packets.
+            volume: (outputVolume * 100).rounded() / 100
         )
     }
 
@@ -223,6 +241,14 @@ final class PhoneCompanion {
                 return CompanionReply(snapshot: snapshot(), error: "Unsupported playback speed.")
             }
             player.setRate(rate)
+        case .setVolume(let level):
+            guard level.isFinite else { return CompanionReply(snapshot: nil, error: "Invalid volume.") }
+            let clamped = min(max(level, 0), 1)
+            systemVolume.set(clamped)
+            outputVolume = clamped
+            // Setting the slider doesn't always fire the volume observer, so the snapshot carries the level now.
+            publishObserved()
+            return CompanionReply(snapshot: nil, error: nil)
         case .listening(let updates):
             inbox.enqueue(updates)
             await inbox.apply()
@@ -311,6 +337,18 @@ final class PhoneCompanion {
     private func enqueue(_ updates: [CompanionListeningUpdate]) {
         inbox.enqueue(updates)
         Task { await inbox.apply() }
+    }
+}
+
+/// Sets the iPhone's system volume for the Watch's Crown. iOS has no public setter; an `MPVolumeView`'s slider
+/// moves the same volume as the side buttons, including with the phone locked.
+@MainActor
+private final class SystemVolume {
+    private let view = MPVolumeView(frame: CGRect(x: -100, y: -100, width: 1, height: 1))
+
+    func set(_ level: Double) {
+        guard let slider = view.subviews.lazy.compactMap({ $0 as? UISlider }).first else { return }
+        slider.value = Float(level)
     }
 }
 

@@ -11,10 +11,6 @@ struct WatchPlayerView: View {
     private var compact: Bool { WKInterfaceDevice.current().screenBounds.width < 180 }
     private var primarySize: CGFloat { compact ? 52 : 64 }
     private var skipSize: CGFloat { compact ? 44 : 52 }
-    private var artworkSize: CGFloat { compact ? 50 : 68 }
-    private var volumeSize: CGFloat { compact ? 28 : 32 }
-    // Room for the system bar: back, the centred clock, then ⋯ (design Watch/Nav Bar/Player).
-    private var headerHeight: CGFloat { compact || showsRemaining ? 50 : 58 }
     // Time left needs ~17pt that only 46mm and larger screens have spare.
     private var showsRemaining: Bool {
         showsEpisode && playback.duration > 0 && WKInterfaceDevice.current().screenBounds.height >= 248
@@ -25,11 +21,12 @@ struct WatchPlayerView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            // Room for the system bar: back, the centred clock, then ⋯ (design Watch/Nav Bar/Player).
             Color.clear
-                .frame(height: headerHeight)
+                .frame(height: compact || showsRemaining ? 50 : 58)
             if showsEpisode {
                 artwork
-                    .frame(width: artworkSize, height: artworkSize)
+                    .frame(width: compact ? 50 : 68, height: compact ? 50 : 68)
                     .clipShape(RoundedRectangle(cornerRadius: compact ? 10 : 12))
                     .allowsHitTesting(false)
                     .accessibilityLabel("Podcast artwork")
@@ -55,16 +52,24 @@ struct WatchPlayerView: View {
         .frame(width: WKInterfaceDevice.current().screenBounds.width,
                height: WKInterfaceDevice.current().screenBounds.height)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background {
+            // The Watch's own volume has no setter, so the native control takes the Crown while the Watch plays,
+            // kept without its large circular visual; the bar shows the level.
+            if !playback.isPhone {
+                WatchCrownVolumeControl(origin: .local, isFocused: navigation.path.last == .player)
+                    .frame(width: 1, height: 1)
+                    .clipped()
+                    .opacity(0.01)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
         .overlay(alignment: .topTrailing) {
-            // The native Crown volume control, compact beside the artwork next to the Crown. Only it can show
-            // the paired iPhone's level: no public API reports that volume to the Watch.
-            WatchCrownVolumeControl(origin: playback.isPhone ? .companion : .local,
-                                    isFocused: navigation.path.last == .player)
-                .id(playback.isPhone)
-                .frame(width: volumeSize, height: volumeSize)
-                .padding(.top, headerHeight + (artworkSize - volumeSize) / 2)
-                .padding(.trailing, 14)
-                .accessibilityHidden(true)
+            // On the Crown edge, below ⋯, where the scroll indicator would be.
+            WatchVolumeIndicator(playback: playback, height: compact ? 44 : 56,
+                                 isActive: navigation.path.last == .player)
+                .padding(.top, compact ? 56 : 64)
+                .padding(.trailing, 4)
         }
         .ignoresSafeArea()
         // The clock sits centred between back and ⋯ (Watch/Nav Bar/Player) because both bar items exist.
@@ -237,6 +242,113 @@ private struct WatchPlaybackReadout: View {
         .accessibilityValue(String(current.isFinite ? Int(current) : 0))
         .accessibilityIdentifier("watch.player.progress")
         .allowsHitTesting(false)
+    }
+}
+
+/// The volume as a thin bar on the Crown edge, like the scroll indicator, shown while the level changes and
+/// faded out after.
+///
+/// For the iPhone the bar owns the Crown: it starts at the iPhone's level, follows the Crown at once and sends
+/// each step to the iPhone (`setPhoneVolume`), ignoring the iPhone's reports until the Crown rests, so the
+/// round trip never pulls it back. For the Watch the hidden native control owns the Crown and the bar follows
+/// the Watch's own volume, which it reads without delay.
+private struct WatchVolumeIndicator: View {
+    let playback: WatchPlaybackProxy
+    let height: CGFloat
+    /// The player is the top screen; screens pushed above it own the Crown.
+    let isActive: Bool
+    @State private var isVisible = false
+    @State private var hide: Task<Void, Never>?
+    /// The Crown's volume for the iPhone in percent. The Crown moves a binding by about the same amount per
+    /// turn whatever its range, so a 0–100 range turns finer than 0–1 did.
+    @State private var crownLevel = 0.0
+    /// The percent last taken from the iPhone; a Crown change is any other value.
+    @State private var syncedLevel = 0.0
+    @FocusState private var crownFocused: Bool
+
+    /// The Crown's travel over the full volume: about 1.7% per detent. Speed comes from the range and the
+    /// sensitivity; `detent` only sets how often the system's light Crown tick plays.
+    private static let range = 58.0
+    private static let detent = 0.75
+    /// Until then the iPhone's reports are ignored: they may predate the Crown's last step.
+    @State private var crownQuietUntil = Date.distantPast
+
+    private struct Reading: Equatable {
+        var isPhone: Bool
+        var level: Double?
+    }
+
+    private var ownsCrown: Bool { playback.isPhone && isActive }
+    private var level: Double {
+        min(max(playback.isPhone ? crownLevel / Self.range : playback.volume ?? 0, 0), 1)
+    }
+
+    var body: some View {
+        Capsule()
+            .fill(WatchStyle.track)
+            .overlay(alignment: .bottom) {
+                Capsule()
+                    .fill(WatchStyle.accent)
+                    .frame(height: max(4, height * level))
+                    .animation(.snappy(duration: 0.15), value: level)
+            }
+            .frame(width: 4, height: height)
+            .opacity(isVisible ? 1 : 0)
+            .focusable(ownsCrown)
+            .focused($crownFocused)
+            .focusEffectDisabled()
+            .digitalCrownRotation($crownLevel, from: 0, through: Self.range, by: Self.detent,
+                                  sensitivity: .medium, isContinuous: false, isHapticFeedbackEnabled: true)
+            .digitalCrownAccessory(.hidden)
+            // The system's own Crown indicator would draw a second bar; this one is the only one.
+            .scrollIndicators(.hidden)
+            .onChange(of: crownLevel) { _, new in
+                guard playback.isPhone, new != syncedLevel else { return }
+                show()
+                playback.setPhoneVolume(new / Self.range)
+            }
+            .onChange(of: Reading(isPhone: playback.isPhone, level: playback.volume)) { old, new in
+                let switched = old.isPhone != new.isPhone
+                if new.isPhone, !switched {
+                    // While the Crown turns, and shortly after, the bar leads: reports from the iPhone may still
+                    // carry levels from before the last step.
+                    guard !isVisible, Date() >= crownQuietUntil, let level = new.level else { return }
+                    let changed = (level * Self.range).rounded() != syncedLevel
+                    sync()
+                    guard changed else { return }
+                } else if new.isPhone {
+                    sync()
+                }
+                // A change on the device itself (the iPhone's side buttons, or the Watch's Crown) shows the bar;
+                // switching device doesn't.
+                guard !switched, old.level != nil, new.level != nil else { return }
+                show()
+            }
+            .onChange(of: ownsCrown, initial: true) { _, owns in
+                if owns { sync() }
+                crownFocused = owns
+            }
+            .onDisappear { hide?.cancel() }
+            .accessibilityHidden(true)
+    }
+
+    private func sync() {
+        guard let volume = playback.volume else { return }
+        syncedLevel = (volume * Self.range).rounded()
+        crownLevel = syncedLevel
+    }
+
+    private func show() {
+        withAnimation(.easeOut(duration: 0.15)) { isVisible = true }
+        hide?.cancel()
+        hide = Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeIn(duration: 0.3)) { isVisible = false }
+            // The Crown has rested where the listener left it; the iPhone's next reports catch up to it.
+            syncedLevel = crownLevel.rounded()
+            crownQuietUntil = Date().addingTimeInterval(2)
+        }
     }
 }
 

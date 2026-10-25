@@ -26,6 +26,9 @@ final class WatchPlaybackProxy {
     private var selecting: EpisodeID?
     /// What a tap shows until the iPhone's reply replaces it.
     private var pending: Pending?
+    /// Crown volume for the iPhone: one step in flight, and only the latest level waits behind it.
+    @ObservationIgnored private var volumeInFlight = false
+    @ObservationIgnored private var queuedVolume: Double?
 
     private struct Pending {
         var state: CompanionPlaybackState
@@ -91,6 +94,9 @@ final class WatchPlaybackProxy {
     }
 
     var rate: Double { isPhone ? session.remote?.rate ?? 1 : player.rate }
+
+    /// The output volume (0–1) of whichever device plays; nil from an iPhone build that doesn't report it.
+    var volume: Double? { isPhone ? session.remote?.volume : player.volume }
 
     /// The playback position at `now`. The iPhone's is its last reported position advanced by wall-clock time
     /// while it plays (a snapshot without `capturedAt` stays as reported); the Watch's is published each second
@@ -173,6 +179,22 @@ final class WatchPlaybackProxy {
 
     func setRate(_ rate: Double) async {
         if isPhone { await session.setRate(rate) } else { await player.setRate(rate) }
+    }
+
+    /// Sets the iPhone's volume from the Crown. Steps arrive faster than the iPhone answers, so they coalesce:
+    /// intermediate levels are skipped, the last one always lands.
+    func setPhoneVolume(_ level: Double) {
+        guard isPhone else { return }
+        queuedVolume = level
+        guard !volumeInFlight else { return }
+        volumeInFlight = true
+        Task {
+            while let next = queuedVolume {
+                queuedVolume = nil
+                await session.setVolume(next)
+            }
+            volumeInFlight = false
+        }
     }
 
     // MARK: Handoff

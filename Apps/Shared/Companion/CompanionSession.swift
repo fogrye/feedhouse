@@ -27,11 +27,15 @@ struct CompanionRemoteSnapshot: Codable, Equatable, Sendable {
     var rate: Double?
     /// iPhone wall-clock time `position` was read; the watch extrapolates from it while playing.
     var capturedAt: Date?
+    /// The iPhone's output volume (0–1), so the watch can show the level its Crown sets; absent from older builds.
+    var volume: Double?
 }
 
 enum CompanionCommand: Codable, Sendable {
     case togglePlayPause, skip(TimeInterval), select(EpisodeID), takeOverIfIdle(EpisodeID, TimeInterval)
     case setRate(Double)
+    /// The iPhone's system output volume (0–1), set from the Watch's Crown.
+    case setVolume(Double)
     /// Load More: one podcast's episodes older than the date. The reply fits `CompanionCatalog.messageBudget`.
     case episodes(FeedID, before: Date, limit: Int)
     /// The watch's own listening changes, sent while the iPhone is reachable. The iPhone applies them like
@@ -206,6 +210,8 @@ final class CompanionSession {
     @discardableResult func takeOverIfIdle(_ id: EpisodeID, at position: TimeInterval) async -> Bool {
         await send(.takeOverIfIdle(id, position))
     }
+    /// Volume steps go out while the Crown turns, so they neither wait for nor block Play/Pause.
+    @discardableResult func setVolume(_ level: Double) async -> Bool { await request(.setVolume(level)) != nil }
     func page(of feedID: FeedID, before date: Date) async -> CompanionCatalog? {
         await request(.episodes(feedID, before: date, limit: 20))?.page
     }
@@ -552,7 +558,7 @@ private extension CompanionCommand {
     /// Playback commands act on the listener's player; a late delivery must not run them.
     var expires: Bool {
         switch self {
-        case .togglePlayPause, .skip, .select, .takeOverIfIdle, .setRate: true
+        case .togglePlayPause, .skip, .select, .takeOverIfIdle, .setRate, .setVolume: true
         case .episodes, .listening, .catalogPage: false
         }
     }
@@ -599,6 +605,8 @@ enum CompanionFixtureCommands {
                 return .init(snapshot: current, error: "Unsupported playback speed.")
             }
             next.rate = requested
+        case .setVolume(let level):
+            next.volume = min(max(level, 0), 1)
         case .episodes:
             return CompanionReply(snapshot: current, error: nil, page: CompanionCatalog(feeds: [], complete: false))
         case .listening:

@@ -21,6 +21,7 @@ final class WatchPlayer {
     @ObservationIgnored private var interruptionObserver: NSObjectProtocol?
     @ObservationIgnored private var routeObserver: NSObjectProtocol?
     @ObservationIgnored private var statusObserver: NSKeyValueObservation?
+    @ObservationIgnored private var volumeObserver: NSKeyValueObservation?
     @ObservationIgnored private var periodicCheckpointPending = false
     @ObservationIgnored private var commandTargets: [(MPRemoteCommand, Any)] = []
     @ObservationIgnored private var generation = 0
@@ -42,6 +43,8 @@ final class WatchPlayer {
     private(set) var issue: Issue?
     private(set) var rate: Double = 1
     private(set) var isStreaming = false
+    /// The Watch's output volume (0–1), which the Crown changes while the player is focused.
+    private(set) var volume = Double(AVAudioSession.sharedInstance().outputVolume)
 
     var activeEpisodeID: EpisodeID? { isPlaying || isLoading ? episodeID : nil }
 
@@ -79,6 +82,10 @@ final class WatchPlayer {
             guard let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
                   AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable else { return }
             Task { @MainActor [weak self] in await self?.pause() }
+        }
+        volumeObserver = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.new]) { [weak self] _, change in
+            guard let level = change.newValue else { return }
+            Task { @MainActor [weak self] in self?.volume = Double(level) }
         }
         configureRemoteCommands()
         updateNowPlaying()
