@@ -92,9 +92,6 @@ final class WatchPlaybackProxy {
 
     var rate: Double { isPhone ? session.remote?.rate ?? 1 : player.rate }
 
-    /// The output volume (0–1) of whichever device plays; nil from an iPhone build that doesn't report it.
-    var volume: Double? { isPhone ? session.remote?.volume : player.volume }
-
     /// The playback position at `now`. The iPhone's is its last reported position advanced by wall-clock time
     /// while it plays (a snapshot without `capturedAt` stays as reported); the Watch's is published each second
     /// by its player. Only the readout leaf calls this, so only it redraws with the clock.

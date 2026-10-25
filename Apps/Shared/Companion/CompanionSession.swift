@@ -27,8 +27,6 @@ struct CompanionRemoteSnapshot: Codable, Equatable, Sendable {
     var rate: Double?
     /// iPhone wall-clock time `position` was read; the watch extrapolates from it while playing.
     var capturedAt: Date?
-    /// The iPhone's output volume (0–1), so the watch can show the level its Crown sets; absent from older builds.
-    var volume: Double?
 }
 
 enum CompanionCommand: Codable, Sendable {

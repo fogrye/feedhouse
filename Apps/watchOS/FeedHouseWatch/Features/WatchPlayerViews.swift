@@ -11,6 +11,10 @@ struct WatchPlayerView: View {
     private var compact: Bool { WKInterfaceDevice.current().screenBounds.width < 180 }
     private var primarySize: CGFloat { compact ? 52 : 64 }
     private var skipSize: CGFloat { compact ? 44 : 52 }
+    private var artworkSize: CGFloat { compact ? 50 : 68 }
+    private var volumeSize: CGFloat { compact ? 28 : 32 }
+    // Room for the system bar: back, the centred clock, then ⋯ (design Watch/Nav Bar/Player).
+    private var headerHeight: CGFloat { compact || showsRemaining ? 50 : 58 }
     // Time left needs ~17pt that only 46mm and larger screens have spare.
     private var showsRemaining: Bool {
         showsEpisode && playback.duration > 0 && WKInterfaceDevice.current().screenBounds.height >= 248
@@ -21,12 +25,11 @@ struct WatchPlayerView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Room for the system bar: back, the centred clock, then ⋯ (design Watch/Nav Bar/Player).
             Color.clear
-                .frame(height: compact || showsRemaining ? 50 : 58)
+                .frame(height: headerHeight)
             if showsEpisode {
                 artwork
-                    .frame(width: compact ? 50 : 68, height: compact ? 50 : 68)
+                    .frame(width: artworkSize, height: artworkSize)
                     .clipShape(RoundedRectangle(cornerRadius: compact ? 10 : 12))
                     .allowsHitTesting(false)
                     .accessibilityLabel("Podcast artwork")
@@ -52,22 +55,16 @@ struct WatchPlayerView: View {
         .frame(width: WKInterfaceDevice.current().screenBounds.width,
                height: WKInterfaceDevice.current().screenBounds.height)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background {
-            // Keep the native Crown volume responder without its large circular visual; the bar shows the level.
+        .overlay(alignment: .topTrailing) {
+            // The native Crown volume control, compact beside the artwork next to the Crown. Only it can show
+            // the paired iPhone's level: no public API reports that volume to the Watch.
             WatchCrownVolumeControl(origin: playback.isPhone ? .companion : .local,
                                     isFocused: navigation.path.last == .player)
                 .id(playback.isPhone)
-                .frame(width: 1, height: 1)
-                .clipped()
-                .opacity(0.01)
-                .allowsHitTesting(false)
+                .frame(width: volumeSize, height: volumeSize)
+                .padding(.top, headerHeight + (artworkSize - volumeSize) / 2)
+                .padding(.trailing, 14)
                 .accessibilityHidden(true)
-        }
-        .overlay(alignment: .topTrailing) {
-            // On the Crown edge, below ⋯, where the scroll indicator would be.
-            WatchVolumeIndicator(playback: playback, height: compact ? 44 : 56)
-                .padding(.top, compact ? 56 : 64)
-                .padding(.trailing, 4)
         }
         .ignoresSafeArea()
         // The clock sits centred between back and ⋯ (Watch/Nav Bar/Player) because both bar items exist.
@@ -240,52 +237,6 @@ private struct WatchPlaybackReadout: View {
         .accessibilityValue(String(current.isFinite ? Int(current) : 0))
         .accessibilityIdentifier("watch.player.progress")
         .allowsHitTesting(false)
-    }
-}
-
-/// The Crown's volume as a thin bar on the Crown edge, like the scroll indicator: it appears while the level
-/// of the playing device changes and fades out after. Switching device changes the level without the Crown, so
-/// that doesn't show it.
-private struct WatchVolumeIndicator: View {
-    let playback: WatchPlaybackProxy
-    let height: CGFloat
-    @State private var isVisible = false
-    @State private var hide: Task<Void, Never>?
-
-    private struct Reading: Equatable {
-        var isPhone: Bool
-        var level: Double?
-    }
-
-    var body: some View {
-        let level = min(max(playback.volume ?? 0, 0), 1)
-        Capsule()
-            .fill(WatchStyle.track)
-            .overlay(alignment: .bottom) {
-                Capsule()
-                    .fill(WatchStyle.accent)
-                    .frame(height: max(4, height * level))
-                    .animation(.snappy(duration: 0.2), value: level)
-            }
-            .frame(width: 4, height: height)
-            .opacity(isVisible ? 1 : 0)
-            .onChange(of: Reading(isPhone: playback.isPhone, level: playback.volume)) { old, new in
-                guard old.isPhone == new.isPhone, old.level != nil, new.level != nil else { return }
-                show()
-            }
-            .onDisappear { hide?.cancel() }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-    }
-
-    private func show() {
-        withAnimation(.easeOut(duration: 0.15)) { isVisible = true }
-        hide?.cancel()
-        hide = Task {
-            try? await Task.sleep(for: .seconds(1.5))
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeIn(duration: 0.3)) { isVisible = false }
-        }
     }
 }
 
