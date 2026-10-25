@@ -16,8 +16,10 @@ actor ArtworkPipeline {
         var canStore = true
         var writeToDisk = true
 
-        func snapshot(size: Int) -> ArtworkSnapshot? {
-            snapshots[size] ?? entry?.variants[size].flatMap { ArtworkPipeline.decode($0, size: size) }
+        func snapshot(size: Int, extractsPalette: Bool) -> ArtworkSnapshot? {
+            snapshots[size] ?? entry?.variants[size].flatMap {
+                ArtworkPipeline.decode($0, size: size, extractsPalette: extractsPalette)
+            }
         }
     }
 
@@ -34,24 +36,25 @@ actor ArtworkPipeline {
 
     private let session: URLSession
     private let disk: ArtworkDiskCache
+    private let configuration: ArtworkConfiguration
     private let memory = NSCache<NSString, Box>()
     private var requests: [URL: Task<Prepared, Never>] = [:]
 
-    init(session: URLSession?, disk: ArtworkDiskCache) {
+    init(session: URLSession?, disk: ArtworkDiskCache, configuration: ArtworkConfiguration) {
         if let session {
             self.session = session
         } else {
-            let configuration = URLSessionConfiguration.ephemeral
-            configuration.urlCache = nil
-            configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-            configuration.timeoutIntervalForRequest = 30
-            configuration.timeoutIntervalForResource = 60
-            self.session = URLSession(configuration: configuration)
+            let transport = URLSessionConfiguration.ephemeral
+            transport.urlCache = nil
+            transport.requestCachePolicy = .reloadIgnoringLocalCacheData
+            transport.timeoutIntervalForRequest = 30
+            transport.timeoutIntervalForResource = 60
+            self.session = URLSession(configuration: transport)
         }
         self.disk = disk
-        // 64 list-row images (256 px), or 16 full-size ones.
-        memory.totalCostLimit = 16 * 1_024 * 1_024
-        memory.countLimit = 128
+        self.configuration = configuration
+        memory.totalCostLimit = configuration.memoryBytes
+        memory.countLimit = configuration.memoryCount
     }
 
     func cached(for url: URL, size: Int) async -> Cached? {
@@ -60,8 +63,9 @@ actor ArtworkPipeline {
             return cached
         }
         guard let entry = await disk.entry(for: url) else { return nil }
-        guard entry.variants.count == Self.sizes.count,
-              let data = entry.variants[size], let snapshot = Self.decode(data, size: size)
+        guard entry.variants.count == configuration.sizes.count,
+              let data = entry.variants[size],
+              let snapshot = Self.decode(data, size: size, extractsPalette: configuration.extractsPalette)
         else {
             try? await disk.remove(for: url)
             return nil
@@ -75,11 +79,12 @@ actor ArtworkPipeline {
     /// remembers the requested size.
     func refresh(_ url: URL, size: Int) async -> Cached {
         let prepared = await refresh(url)
-        let cached = Cached(snapshot: prepared.snapshot(size: size), expiresAt: prepared.expiresAt)
+        let cached = Cached(snapshot: prepared.snapshot(size: size, extractsPalette: configuration.extractsPalette),
+                            expiresAt: prepared.expiresAt)
         guard prepared.canStore else { return cached }
         if prepared.entry == nil, prepared.snapshots.isEmpty {
             // A failure is remembered for every size, so another size doesn't retry it.
-            for size in Self.sizes { remember(cached, for: url, size: size) }
+            for size in configuration.sizes { remember(cached, for: url, size: size) }
         } else {
             remember(cached, for: url, size: size)
         }
@@ -100,12 +105,12 @@ actor ArtworkPipeline {
     private func load(_ url: URL) async -> Prepared {
         // The encoded variants come from disk, so revalidation keeps them without re-encoding.
         let old = await disk.entry(for: url).flatMap { entry in
-            entry.variants.count == Self.sizes.count
+            entry.variants.count == configuration.sizes.count
                 ? Prepared(snapshots: [:], expiresAt: entry.expiresAt, entry: entry) : nil
         }
         guard !Task.isCancelled else { return Self.failure() }
         if let old, old.expiresAt > Date() { return old }
-        let result = await Self.fetch(url, previous: old, session: session)
+        let result = await Self.fetch(url, previous: old, session: session, configuration: configuration)
         guard !Task.isCancelled else { return Self.failure() }
         if result.canStore {
             if result.writeToDisk, let entry = result.entry {
@@ -113,7 +118,7 @@ actor ArtworkPipeline {
                 try? await disk.store(entry, for: url)
             }
         } else {
-            for size in Self.sizes { memory.removeObject(forKey: Self.key(url, size)) }
+            for size in configuration.sizes { memory.removeObject(forKey: Self.key(url, size)) }
             try? await disk.remove(for: url)
         }
         return result
@@ -131,8 +136,6 @@ actor ArtworkPipeline {
     func diskUsage() async throws -> Int { try await disk.usage() }
     func maintain() async { try? await disk.maintain() }
 
-    private static let sizes = [128, 256, 512]
-
     private static func failure(previous: Prepared? = nil) -> Prepared {
         // A bounded negative cache prevents a broken publisher image from being
         // retried on every row appearance, but never persists failures to disk.
@@ -142,7 +145,8 @@ actor ArtworkPipeline {
         return value
     }
 
-    private static func fetch(_ url: URL, previous: Prepared?, session: URLSession) async -> Prepared {
+    private static func fetch(_ url: URL, previous: Prepared?, session: URLSession,
+                              configuration: ArtworkConfiguration) async -> Prepared {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         if let etag = previous?.entry?.etag { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
         if let modified = previous?.entry?.lastModified { request.setValue(modified, forHTTPHeaderField: "If-Modified-Since") }
@@ -169,9 +173,9 @@ actor ArtworkPipeline {
                   let source = CGImageSourceCreateWithURL(file as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary)
             else { return failure(previous: previous) }
             var snapshots: [Int: ArtworkSnapshot] = [:]
-            for size in sizes {
+            for size in configuration.sizes {
                 guard let image = thumbnail(source, size: size) else { return failure(previous: previous) }
-                snapshots[size] = snapshot(image)
+                snapshots[size] = snapshot(image, extractsPalette: configuration.extractsPalette)
             }
             let entry = ArtworkDiskCache.Entry(
                 variants: encode(snapshots), expiresAt: headers.expiresAt,
@@ -195,15 +199,17 @@ actor ArtworkPipeline {
         ] as CFDictionary)
     }
 
-    private static func snapshot(_ image: CGImage) -> ArtworkSnapshot {
+    private static func snapshot(_ image: CGImage, extractsPalette: Bool) -> ArtworkSnapshot {
         let image = UIImage(cgImage: image)
-        return ArtworkSnapshot(image: image, palette: ArtworkStore.palette(for: image), isFallback: false)
+        return ArtworkSnapshot(
+            image: image, palette: extractsPalette ? ArtworkStore.palette(for: image) : .fallback, isFallback: false
+        )
     }
 
-    fileprivate static func decode(_ data: Data, size: Int) -> ArtworkSnapshot? {
+    fileprivate static func decode(_ data: Data, size: Int, extractsPalette: Bool) -> ArtworkSnapshot? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = thumbnail(source, size: size) else { return nil }
-        return snapshot(image)
+        return snapshot(image, extractsPalette: extractsPalette)
     }
 
     private static func encode(_ snapshots: [Int: ArtworkSnapshot]) -> [Int: Data] {

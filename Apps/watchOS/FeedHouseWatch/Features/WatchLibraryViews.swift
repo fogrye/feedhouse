@@ -7,7 +7,7 @@ struct WatchHomeView: View {
 
     /// Now Playing appears only while a session is loaded on the device that would play.
     private var hasSession: Bool {
-        companion.session.isReachable ? companion.session.remote?.episodeID != nil : runtime.player.episodeID != nil
+        companion.showsPhone ? companion.session.remote?.episodeID != nil : runtime.player.episodeID != nil
     }
 
     var body: some View {
@@ -34,14 +34,18 @@ struct WatchHomeView: View {
                 section(.newReleases, releases)
             }
         }
-        .watchHeader("Home", showsBack: false) {
+        .watchHeader("Home", showsBack: false)
+        .toolbar {
             if hasSession {
-                NavigationLink(value: WatchRoute.player) {
-                    WatchGlassIcon(symbol: "waveform", tint: WatchStyle.accent)
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink(value: WatchRoute.player) {
+                        WatchGlassIcon(symbol: "waveform", tint: WatchStyle.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .watchTrailingBarItem()
+                    .accessibilityLabel("Now Playing")
+                    .accessibilityIdentifier("watch.nowPlaying")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Now Playing")
-                .accessibilityIdentifier("watch.nowPlaying")
             }
         }
     }

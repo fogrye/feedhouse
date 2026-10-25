@@ -18,9 +18,6 @@ enum WatchStyle {
     static let rowRadius: CGFloat = 18
     /// The design's 8pt margin, less the ~3pt horizontal safe area watchOS already applies.
     static let screenMargin: CGFloat = 5
-    static var headerTopInset: CGFloat {
-        max(0, 1 + (WKInterfaceDevice.current().screenBounds.height - 223) / 10)
-    }
 
     static func remaining(_ episode: StoredEpisode) -> String {
         if episode.isPlayed { return "Played" }
@@ -469,64 +466,61 @@ extension DownloadItemState {
     }
 }
 
-/// One-row navigation bar from the design (Watch/Nav Bar/Root, Child, Back Only): back, accent title,
-/// optional trailing control, then room for the system clock. Content scrolls under a scrim.
-private struct WatchHeaderModifier<Trailing: View>: ViewModifier {
+/// The design's one-row navigation bar (Watch/Nav Bar/Root, Child, Back Only) on the system bar, which every
+/// screen keeps visible so pushes and pops never toggle it: a glass back button with the accent title beside
+/// it, and the system clock at the trailing edge. Screens with a trailing control (`watchTrailingBarItem`)
+/// get the clock centred between the two, as in Watch/Nav Bar/Player.
+///
+/// watchOS shows one leading toolbar item and puts a native title under the clock, so the title lives in the
+/// back button's label: tapping it goes back too.
+private struct WatchHeaderModifier: ViewModifier {
     let title: String?
     let showsBack: Bool
-    let trailing: Trailing
     @Environment(\.dismiss) private var dismiss
 
     func body(content: Content) -> some View {
         content
-            .toolbar(.hidden, for: .navigationBar)
-            .safeAreaInset(edge: .top, spacing: 0) {
-                HStack(spacing: 4) {
+            .navigationBarBackButtonHidden(true)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
                     if showsBack {
-                        Button { dismiss() } label: { WatchGlassIcon.back }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Back")
-                            .accessibilityIdentifier("watch.back")
+                        Button { dismiss() } label: {
+                            HStack(spacing: 4) {
+                                WatchGlassIcon.back
+                                titleText
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .offset(x: -10, y: -8)
+                        .accessibilityLabel("Back")
+                        .accessibilityIdentifier("watch.back")
+                    } else {
+                        titleText.offset(x: 2, y: -8)
                     }
-                    if let title {
-                        Text(title)
-                            .font(.headline)
-                            .foregroundStyle(WatchStyle.accent)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                            .accessibilityAddTraits(.isHeader)
-                    }
-                    Spacer(minLength: 0)
-                    // Centred between the title and the clock (Watch/Nav Bar/Root + Now Playing).
-                    trailing
-                    Spacer(minLength: 0)
-                    // The system draws the time here. Leave room for the wider clock watchOS shows with its
-                    // iPhone-disconnected icon, so the control is never covered.
-                    Color.clear.frame(width: 70, height: 1)
-                }
-                .frame(height: 44)
-                // Sit on the system clock's line, which moves with the display: 25.5pt on 46mm, 22.5pt on 42mm.
-                .padding(.top, WatchStyle.headerTopInset)
-                .padding(.leading, showsBack ? 3 : 14)
-                .frame(height: 48, alignment: .top)
-                .background {
-                    LinearGradient(colors: [.black, .black.opacity(0.85), .clear], startPoint: .top, endPoint: .bottom)
-                        .padding(.bottom, -16)
-                        .allowsHitTesting(false)
                 }
             }
-            // The header row replaces the system bar, so it shares the clock's line at the top edge.
-            .ignoresSafeArea(.container, edges: .top)
+    }
+
+    @ViewBuilder
+    private var titleText: some View {
+        if let title {
+            Text(title)
+                .font(.headline)
+                .foregroundStyle(WatchStyle.accent)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
     }
 }
 
 extension View {
     func watchHeader(_ title: String? = nil, showsBack: Bool = true) -> some View {
-        modifier(WatchHeaderModifier(title: title, showsBack: showsBack, trailing: EmptyView()))
+        modifier(WatchHeaderModifier(title: title, showsBack: showsBack))
     }
 
-    func watchHeader<Trailing: View>(_ title: String? = nil, showsBack: Bool = true,
-                                     @ViewBuilder trailing: () -> Trailing) -> some View {
-        modifier(WatchHeaderModifier(title: title, showsBack: showsBack, trailing: trailing()))
+    /// Moves a trailing toolbar item onto the clock's line, like the leading item.
+    func watchTrailingBarItem() -> some View {
+        offset(x: 10, y: -8)
     }
 }

@@ -17,6 +17,10 @@ final class PhoneCompanion {
     private var catalogTask: Task<Void, Never>?
     private var lastPublished: CompanionRemoteSnapshot?
     private var lastPublishedAt = Date.distantPast
+    private var trailingPublish: Task<Void, Never>?
+    /// Live packets are at most this far apart; the last state of a burst goes out after the gap.
+    private static let minPublishGap: TimeInterval = 0.25
+    private static let positionPublishInterval: TimeInterval = 5
 
     init(library: LibraryStore, player: PlayerProxy, controller: PlaybackController) {
         let pendingKey = "FeedHouse.phone.companion.pendingListening"
@@ -71,18 +75,24 @@ final class PhoneCompanion {
         Task { await inbox.apply() }
     }
 
-    private func snapshot() -> CompanionRemoteSnapshot {
+    /// `isPlaying` is the state a play or pause command just requested, which the player reports only later.
+    /// Loading and buffering count as playing, so the watch doesn't flip back to Play while audio starts.
+    private func snapshot(isPlaying requested: Bool? = nil) -> CompanionRemoteSnapshot {
         let projection = controller.projection
+        let intendsToPlay = switch projection.playback.state {
+        case .loading, .buffering, .playing: true
+        case .idle, .paused, .failed: false
+        }
         return CompanionRemoteSnapshot(
             episodeID: projection.playback.identity?.episodeID,
             title: projection.prepared?.title, podcastTitle: projection.prepared?.podcastTitle,
             artworkURL: projection.prepared?.artworkURL,
             position: projection.clock.position, duration: projection.playback.duration,
-            isPlaying: projection.playback.state == .playing,
+            isPlaying: projection.playback.identity == nil ? false : requested ?? intendsToPlay,
             queue: projection.queue.map {
                 CompanionQueueItem(episodeID: $0.episodeID, title: $0.title, podcastTitle: $0.podcastTitle)
             },
-            rate: projection.playback.rate
+            rate: projection.playback.rate, capturedAt: Date()
         )
     }
 
@@ -121,28 +131,54 @@ final class PhoneCompanion {
         }
     }
 
-    private func publishObserved(force: Bool = false) {
-        let current = snapshot()
+    private func publishObserved(force: Bool = false, explicit: CompanionRemoteSnapshot? = nil) {
+        let current = explicit ?? snapshot()
         // Any field but the position.
         let structuralChange = lastPublished.map {
             var previous = $0, next = current
             previous.position = 0
             next.position = 0
+            previous.capturedAt = nil
+            next.capturedAt = nil
             return previous != next
         } ?? true
-        guard force || structuralChange || current != lastPublished &&
-            Date().timeIntervalSince(lastPublishedAt) >= 10 else { return }
-        lastPublished = current
+        guard force || structuralChange || Date().timeIntervalSince(lastPublishedAt) >= Self.positionPublishInterval
+        else { return }
+        let gap = Date().timeIntervalSince(lastPublishedAt)
+        if gap >= Self.minPublishGap {
+            trailingPublish?.cancel()
+            trailingPublish = nil
+            send(current)
+        } else if explicit != nil {
+            // The reply's state must not be overtaken by a stale trailing snapshot.
+            trailingPublish?.cancel()
+            trailingPublish = nil
+            send(current)
+        } else if trailingPublish == nil {
+            trailingPublish = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(Self.minPublishGap - gap))
+                guard !Task.isCancelled, let self else { return }
+                self.trailingPublish = nil
+                self.send(self.snapshot())
+            }
+        }
+    }
+
+    private func send(_ snapshot: CompanionRemoteSnapshot) {
+        lastPublished = snapshot
         lastPublishedAt = Date()
-        session.publish(current)
+        session.publish(snapshot)
     }
 
     func execute(_ command: CompanionCommand) async -> CompanionReply {
+        var adjusted: CompanionRemoteSnapshot?
         switch command {
         case .play:
             player.resumePlayback()
+            adjusted = snapshot(isPlaying: true)
         case .pause:
             controller.pausePlayback()
+            adjusted = snapshot(isPlaying: false)
         case .skip(let seconds):
             let observed = controller.projection
             guard seconds.isFinite, seconds != 0, observed.playback.identity != nil else {
@@ -152,15 +188,9 @@ final class PhoneCompanion {
                 observed.clock.position + seconds, observed.playback.duration ?? .greatestFiniteMagnitude
             ))
             player.seek(to: target)
-            if player.actionError == nil && abs(target - observed.clock.position) > 0.5 {
-                for _ in 0..<20 {
-                    if player.actionError != nil || abs(controller.projection.clock.position - target) < 0.5 { break }
-                    try? await Task.sleep(for: .milliseconds(50))
-                }
-                if player.actionError == nil && abs(controller.projection.clock.position - target) >= 0.5 {
-                    return CompanionReply(snapshot: snapshot(), error: "iPhone has not confirmed the skip.")
-                }
-            }
+            var seeked = snapshot()
+            seeked.position = target
+            adjusted = seeked
         case .takeOverIfIdle(let id, let position):
             switch controller.projection.playback.state {
             case .loading, .buffering, .playing:
@@ -201,11 +231,12 @@ final class PhoneCompanion {
             catalogEpisodeIDs.formUnion(fitted.episodeIDs)
             return CompanionReply(snapshot: nil, error: nil, page: fitted)
         }
-        publishObserved(force: true)
         if let error = player.actionError {
+            publishObserved(force: true)
             return CompanionReply(snapshot: snapshot(), error: String(describing: error))
         }
-        return CompanionReply(snapshot: snapshot(), error: nil)
+        publishObserved(force: true, explicit: adjusted)
+        return CompanionReply(snapshot: adjusted ?? snapshot(), error: nil)
     }
 
     /// Nil once the iPhone's player is starting `id`; otherwise the error that sends the watch to local playback.

@@ -46,34 +46,97 @@ struct ArtworkSnapshot: @unchecked Sendable {
     static let fallback = ArtworkSnapshot(image: nil, palette: .fallback, isFallback: true)
 }
 
+/// What differs between devices: the encoded variants, memory bounds and whether colours are extracted.
+/// The iPhone defaults are the original behaviour; the watch keeps fewer, smaller variants and never reads a palette.
+struct ArtworkConfiguration: Sendable {
+    /// Ascending variant sizes. A request clamps to the smallest variant that fits, or the largest one.
+    let sizes: [Int]
+    let extractsPalette: Bool
+    /// Decoded-image budget of the pipeline's memory cache.
+    let memoryBytes: Int
+    let memoryCount: Int
+    /// Delivered snapshots kept for synchronous first-frame lookups.
+    let recentCount: Int
+
+    static let phone = ArtworkConfiguration(
+        sizes: [128, 256, 512], extractsPalette: true,
+        memoryBytes: 16 * 1_024 * 1_024, memoryCount: 128, recentCount: 32
+    )
+
+    static let watch = ArtworkConfiguration(
+        sizes: [128, 256], extractsPalette: false,
+        memoryBytes: 4 * 1_024 * 1_024, memoryCount: 32, recentCount: 12
+    )
+
+    func normalizedPixelSize(_ value: Int) -> Int {
+        sizes.first { $0 >= max(1, value) } ?? sizes[sizes.count - 1]
+    }
+}
+
 /// UI facade. Networking, decoding, memory-cache bookkeeping and disk I/O are
 /// isolated from the main actor by ArtworkPipeline and ArtworkDiskCache.
 @MainActor @Observable final class ArtworkStore {
-    private let pipeline: ArtworkPipeline
+    private struct RecentKey: Hashable {
+        let url: URL
+        let size: Int
+    }
 
-    init(session: URLSession? = nil, diskCache: ArtworkDiskCache = ArtworkDiskCache()) {
-        pipeline = ArtworkPipeline(session: session, disk: diskCache)
+    private let pipeline: ArtworkPipeline
+    private let configuration: ArtworkConfiguration
+    /// Snapshots already delivered to a subscriber, least recently used first. Reading never redraws a view.
+    @ObservationIgnored private var recent: [(key: RecentKey, snapshot: ArtworkSnapshot)] = []
+    @ObservationIgnored private var prefetchQueue: [(url: URL, size: Int)] = []
+    @ObservationIgnored private var prefetchTask: Task<Void, Never>?
+
+    init(session: URLSession? = nil, diskCache: ArtworkDiskCache = ArtworkDiskCache(),
+         configuration: ArtworkConfiguration = .phone) {
+        self.configuration = configuration
+        pipeline = ArtworkPipeline(session: session, disk: diskCache, configuration: configuration)
+    }
+
+    /// The watch's store: two small variants, a ~20 MiB disk budget and no palette extraction.
+    static func watch(session: URLSession? = nil, directory: URL = ArtworkDiskCache.defaultDirectory) -> ArtworkStore {
+        ArtworkStore(
+            session: session,
+            diskCache: ArtworkDiskCache(
+                directory: directory, byteLimit: 20 * 1_024 * 1_024, trimLimit: 16 * 1_024 * 1_024,
+                maxUnusedAge: 14 * 86_400, sizes: ArtworkConfiguration.watch.sizes
+            ),
+            configuration: .watch
+        )
+    }
+
+    func pixelSize(for requested: Int) -> Int { configuration.normalizedPixelSize(requested) }
+
+    /// A snapshot this store already delivered, so a view can draw it on its first frame. Never loads anything.
+    func cachedSnapshot(for url: URL?, maxPixelSize: Int) -> ArtworkSnapshot? {
+        guard let url = Self.normalizedURL(for: url) else { return nil }
+        let key = RecentKey(url: url, size: pixelSize(for: maxPixelSize))
+        guard let index = recent.firstIndex(where: { $0.key == key }) else { return nil }
+        let entry = recent.remove(at: index)
+        recent.append(entry)
+        return entry.snapshot
     }
 
     func artwork(for url: URL?, maxPixelSize: Int = 512) async -> ArtworkSnapshot {
         guard let url = Self.normalizedURL(for: url) else { return .fallback }
-        let size = Self.normalizedPixelSize(maxPixelSize)
+        let size = pixelSize(for: maxPixelSize)
         if let cached = await pipeline.cached(for: url, size: size) {
             if cached.expiresAt <= Date() {
                 Task { [pipeline] in _ = await pipeline.refresh(url, size: size) }
             }
-            return cached.snapshot ?? .fallback
+            return deliver(cached.snapshot, url: url, size: size)
         }
-        return await pipeline.refresh(url, size: size).snapshot ?? .fallback
+        return deliver(await pipeline.refresh(url, size: size).snapshot, url: url, size: size)
     }
 
     /// Delivers stale artwork immediately, then its revalidated replacement.
     /// Cancelling a subscriber never cancels a download shared with other views.
     func updates(for url: URL?, maxPixelSize: Int = 512) -> AsyncStream<ArtworkSnapshot> {
         let url = Self.normalizedURL(for: url)
-        let size = Self.normalizedPixelSize(maxPixelSize)
+        let size = pixelSize(for: maxPixelSize)
         return AsyncStream { continuation in
-            let task = Task { [pipeline] in
+            let task = Task { [pipeline, weak self] in
                 defer { continuation.finish() }
                 guard let url else {
                     continuation.yield(.fallback)
@@ -81,15 +144,52 @@ struct ArtworkSnapshot: @unchecked Sendable {
                 }
                 if let cached = await pipeline.cached(for: url, size: size) {
                     guard !Task.isCancelled else { return }
-                    continuation.yield(cached.snapshot ?? .fallback)
+                    continuation.yield(self?.deliver(cached.snapshot, url: url, size: size) ?? .fallback)
                     if cached.expiresAt > Date() { return }
                 }
                 let refreshed = await pipeline.refresh(url, size: size)
                 guard !Task.isCancelled else { return }
-                continuation.yield(refreshed.snapshot ?? .fallback)
+                continuation.yield(self?.deliver(refreshed.snapshot, url: url, size: size) ?? .fallback)
             }
             continuation.onTermination = { _ in task.cancel() }
         }
+    }
+
+    /// Warms disk and memory at low priority, one download at a time. Skips artwork that is already cached and
+    /// shares in-flight downloads with views.
+    func prefetch(_ urls: [URL], maxPixelSize: Int) {
+        let size = pixelSize(for: maxPixelSize)
+        for url in urls {
+            guard let url = Self.normalizedURL(for: url),
+                  !prefetchQueue.contains(where: { $0.url == url && $0.size == size }),
+                  !recent.contains(where: { $0.key == RecentKey(url: url, size: size) })
+            else { continue }
+            prefetchQueue.append((url, size))
+        }
+        guard prefetchTask == nil, !prefetchQueue.isEmpty else { return }
+        prefetchTask = Task(priority: .utility) { [weak self] in
+            while let next = self?.nextPrefetch() { await self?.warm(next.url, size: next.size) }
+            self?.prefetchTask = nil
+        }
+    }
+
+    private func nextPrefetch() -> (url: URL, size: Int)? {
+        prefetchQueue.isEmpty ? nil : prefetchQueue.removeFirst()
+    }
+
+    private func warm(_ url: URL, size: Int) async {
+        if await pipeline.cached(for: url, size: size) == nil {
+            _ = await pipeline.refresh(url, size: size)
+        }
+    }
+
+    private func deliver(_ snapshot: ArtworkSnapshot?, url: URL, size: Int) -> ArtworkSnapshot {
+        guard let snapshot, !snapshot.isFallback else { return .fallback }
+        let key = RecentKey(url: url, size: size)
+        recent.removeAll { $0.key == key }
+        recent.append((key, snapshot))
+        if recent.count > configuration.recentCount { recent.removeFirst(recent.count - configuration.recentCount) }
+        return snapshot
     }
 
     func diskUsage() async throws -> Int { try await pipeline.diskUsage() }
@@ -113,15 +213,6 @@ struct ArtworkSnapshot: @unchecked Sendable {
         }
         return components.url
     }
-
-    nonisolated static func normalizedPixelSize(_ value: Int) -> Int {
-        switch max(1, value) {
-        case ...128: 128
-        case ...256: 256
-        default: 512
-        }
-    }
-
 
     nonisolated static func palette(for image: UIImage) -> ArtworkPalette {
         guard let image = image.cgImage,

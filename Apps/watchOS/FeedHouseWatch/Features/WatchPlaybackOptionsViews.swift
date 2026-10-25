@@ -7,7 +7,7 @@ struct WatchPlaybackOptionsView: View {
     let companion: WatchCompanion
     @State private var outputName: String?
 
-    private var isPhone: Bool { companion.session.isReachable }
+    private var isPhone: Bool { companion.showsPhone }
     private var rate: Double { isPhone ? companion.session.remote?.rate ?? 1 : runtime.player.rate }
     private var upNextCount: Int {
         isPhone ? companion.session.remote?.queue.count ?? 0 : runtime.library.snapshot.queue.count
@@ -66,7 +66,7 @@ struct WatchSpeedPickerView: View {
     @FocusState private var focused: Bool
 
     private let options = CompanionPlaybackRate.options
-    private var isPhone: Bool { companion.session.isReachable }
+    private var isPhone: Bool { companion.showsPhone }
     private var index: Int { min(max(Int(crown.rounded()), 0), options.count - 1) }
 
     var body: some View {
@@ -140,7 +140,7 @@ struct WatchUpNextView: View {
     let companion: WatchCompanion
     @Environment(WatchNavigation.self) private var navigation
 
-    private var isPhone: Bool { companion.session.isReachable }
+    private var isPhone: Bool { companion.showsPhone }
     private var localQueue: [StoredEpisode] {
         runtime.library.snapshot.queue.compactMap { runtime.library.episode(id: $0) }
     }
@@ -151,24 +151,22 @@ struct WatchUpNextView: View {
                 ForEach(companion.session.remote?.queue ?? [], id: \.episodeID) { item in
                     Button {
                         Task {
-                            await runtime.player.pause()
-                            let accepted = await companion.session.select(item.episodeID)
-                            if !accepted {
-                                // Another command is in flight; nothing to do.
-                                guard companion.session.commandError != nil else { return }
-                                // The phone can't take it; fall back to the Watch.
-                                companion.session.clearCommandError()
-                                await runtime.player.play(item.episodeID)
-                                guard runtime.player.issue == nil, runtime.player.error == nil else { return }
-                            }
+                            // A tap while a command is in flight is ignored; otherwise the player opens at once.
+                            guard !companion.session.isCommandPending else { return }
                             returnToPlayer()
+                            await runtime.player.pause()
+                            if await companion.selectOnPhone(item.episodeID) { return }
+                            // Dropped because another command is in flight; nothing to do.
+                            guard companion.session.commandError != nil else { return }
+                            // The phone can't take it; fall back to the Watch.
+                            companion.session.clearCommandError()
+                            await runtime.player.play(item.episodeID)
                         }
                     } label: {
                         WatchTitleRow(title: item.title, subtitle: item.podcastTitle)
                             .watchPlatter()
                     }
                     .buttonStyle(.watchRow)
-                    .disabled(companion.session.isCommandPending)
                     .accessibilityIdentifier("watch.phone.episode.\(item.episodeID.guid)")
                 }
             } else {

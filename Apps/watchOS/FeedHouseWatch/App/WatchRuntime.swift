@@ -6,14 +6,16 @@ import FeedHouseCore
 final class WatchRuntime {
     let library: LibraryStore
     let downloads: DownloadService
+    let artwork: ArtworkStore
     let player: WatchPlayer
     let rss: RSSClient
     @ObservationIgnored private var refreshing = Set<FeedID>()
 
-    private init(library: LibraryStore, downloads: DownloadService, rss: RSSClient) {
+    private init(library: LibraryStore, downloads: DownloadService, rss: RSSClient, artwork: ArtworkStore) {
         self.library = library
         self.downloads = downloads
         self.rss = rss
+        self.artwork = artwork
         player = WatchPlayer(library: library, downloads: downloads)
         library.onListeningStateChanged = { [weak player] change in
             player?.handleListeningChange(change)
@@ -37,7 +39,8 @@ final class WatchRuntime {
                                                 freeBytes: { 100_000_000 })
             if shouldSeed { try await WatchFixtures.seed(scenario, library: library, downloads: downloads) }
             downloads.restore()
-            return WatchRuntime(library: library, downloads: downloads, rss: WatchFixtures.rssClient())
+            return WatchRuntime(library: library, downloads: downloads, rss: WatchFixtures.rssClient(),
+                                artwork: .watch(directory: root.appendingPathComponent("Artwork", isDirectory: true)))
         }
         #endif
         try resetForCatalog()
@@ -50,7 +53,7 @@ final class WatchRuntime {
         let downloads = try DownloadService(library: library, sessionConfiguration: configuration)
         downloads.restore()
         return WatchRuntime(library: library, downloads: downloads,
-                            rss: RSSClient(parser: RSSFeedParser(episodeLimit: 50)))
+                            rss: RSSClient(parser: RSSFeedParser(episodeLimit: 50)), artwork: .watch())
     }
 
     /// Libraries from before the iPhone's catalog have their own feed IDs, which match nothing on the iPhone.
@@ -136,6 +139,7 @@ final class WatchRuntime {
 
     func activate() {
         downloads.restore()
+        Task(priority: .utility) { [artwork] in await artwork.maintain() }
         Task { try? await refresh() }
     }
 }

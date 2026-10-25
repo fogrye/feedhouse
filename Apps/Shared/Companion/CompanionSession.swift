@@ -20,6 +20,8 @@ struct CompanionRemoteSnapshot: Codable, Equatable, Sendable {
     var queue: [CompanionQueueItem]
     /// Absent from snapshots published by builds that predate rate control.
     var rate: Double?
+    /// iPhone wall-clock time `position` was read; the watch extrapolates from it while playing.
+    var capturedAt: Date?
 }
 
 enum CompanionCommand: Codable, Sendable {
@@ -141,10 +143,16 @@ final class CompanionSession {
         updateReachability()
     }
 
+    /// Latest state travels twice: application context for background delivery, and a message for immediate
+    /// delivery while the counterpart is reachable.
     func publish(_ snapshot: CompanionRemoteSnapshot) {
         guard let connectivity, canDeliver else { return }
         do {
-            try connectivity.updateApplicationContext(["packet": JSONEncoder().encode(CompanionPacket.remote(snapshot))])
+            let packet = try JSONEncoder().encode(CompanionPacket.remote(snapshot))
+            try connectivity.updateApplicationContext(["packet": packet])
+            if connectivity.isReachable {
+                connectivity.sendMessage(["packet": packet], replyHandler: nil, errorHandler: { @Sendable _ in })
+            }
         } catch {
             transportError = error.localizedDescription
         }
@@ -376,7 +384,10 @@ final class CompanionSession {
     fileprivate func receive(_ data: Data) {
         do {
             switch try JSONDecoder().decode(CompanionPacket.self, from: data) {
-            case .remote(let snapshot): remote = snapshot
+            case .remote(let snapshot):
+                // Messages and application context can arrive out of order.
+                if let incoming = snapshot.capturedAt, let current = remote?.capturedAt, incoming < current { return }
+                remote = snapshot
             case .listening(let updates):
                 pendingListening += updates
                 deliverPendingListening()
@@ -447,6 +458,12 @@ private final class CompanionWCDelegate: NSObject, WCSessionDelegate {
 
     func session(_ session: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: Error?) {
         try? FileManager.default.removeItem(at: fileTransfer.file.fileURL)
+    }
+
+    /// A pushed state update; unlike a command it has no reply.
+    func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
+        guard let data = message["packet"] as? Data else { return }
+        Task { @MainActor [weak owner] in owner?.receive(data) }
     }
 
     func session(_ session: WCSession, didReceiveMessage message: [String: Any],
@@ -538,9 +555,17 @@ private extension CompanionCommand {
 }
 
 #if DEBUG
-/// UI fixture reducer shares the command contract, but has no connectivity side effects.
+/// UI fixture reducer shares the command contract, but has no connectivity side effects. Like the iPhone, it
+/// replies with its live position stamped with `capturedAt`.
 enum CompanionFixtureCommands {
-    static func apply(_ command: CompanionCommand, to current: CompanionRemoteSnapshot) -> CompanionReply {
+    static func apply(_ command: CompanionCommand, to stored: CompanionRemoteSnapshot) -> CompanionReply {
+        let now = Date()
+        var current = stored
+        if stored.isPlaying, let at = stored.capturedAt {
+            current.position = max(0, min(stored.position + now.timeIntervalSince(at) * (stored.rate ?? 1),
+                                          stored.duration ?? .greatestFiniteMagnitude))
+        }
+        current.capturedAt = now
         var next = current
         switch command {
         case .play:

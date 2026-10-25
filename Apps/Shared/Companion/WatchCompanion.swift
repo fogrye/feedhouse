@@ -8,6 +8,7 @@ final class WatchCompanion {
     let session: CompanionSession
     private let library: LibraryStore
     private let player: WatchPlayer
+    private let artwork: ArtworkStore
     /// Downloads in flight keep their episodes through a prune; nil in fixture runs, which never prune.
     private let downloads: DownloadService?
     private let inbox: CompanionListeningInbox
@@ -32,11 +33,18 @@ final class WatchCompanion {
     /// Podcasts whose older episodes the iPhone has all delivered. A complete sync clears it, because it also
     /// prunes what the watch holds.
     private(set) var exhaustedFeeds: Set<FeedID> = []
+    /// Episode the listener just chose on the iPhone; the player shows it until the iPhone answers.
+    private(set) var selecting: EpisodeID?
+    /// The player, its options and Now Playing show the iPhone while it is reachable, unless the Watch itself is
+    /// playing (it fell back after the iPhone refused or didn't answer), so they never show stale iPhone state.
+    var showsPhone: Bool { session.isReachable && !player.isPlaying }
 
-    init(library: LibraryStore, player: WatchPlayer, downloads: DownloadService, session: CompanionSession) {
+    init(library: LibraryStore, player: WatchPlayer, downloads: DownloadService, artwork: ArtworkStore,
+         session: CompanionSession) {
         self.library = library
         self.player = player
         self.downloads = downloads
+        self.artwork = artwork
         self.session = session
         isFixture = false
         inbox = CompanionListeningInbox(
@@ -47,9 +55,10 @@ final class WatchCompanion {
 
     #if DEBUG
     /// UI tests: a session built from the fixture library, never WatchConnectivity.
-    init(uiTestingLibrary library: LibraryStore, player: WatchPlayer) {
+    init(uiTestingLibrary library: LibraryStore, player: WatchPlayer, artwork: ArtworkStore) {
         self.library = library
         self.player = player
+        self.artwork = artwork
         downloads = nil
         isFixture = true
         let fixture: CompanionRemoteSnapshot?
@@ -104,6 +113,7 @@ final class WatchCompanion {
             self?.session.transferListening([.init(episodeID: change.episodeID, state: change.newState)])
         }
         session.start()
+        observeRemoteArtwork()
         observePlayer()
         observeLibrary()
         Task { await applyPending() }
@@ -232,6 +242,7 @@ final class WatchCompanion {
         do {
             try await library.importCompanionCatalog(catalog, activeEpisodeID: player.activeEpisodeID)
             if catalog.complete {
+                artwork.prefetch(catalog.feeds.compactMap { $0.podcast.artworkURL }, maxPixelSize: 256)
                 UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.lastCatalogKey)
                 UserDefaults.standard.set(catalog.createdAt.timeIntervalSince1970, forKey: Self.lastCatalogCreatedAtKey)
                 exhaustedFeeds.removeAll()
@@ -261,6 +272,25 @@ final class WatchCompanion {
                 await self.applyPending()
             }
         }
+    }
+
+    private func observeRemoteArtwork() {
+        withObservationTracking {
+            _ = session.remote?.artworkURL
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.observeRemoteArtwork()
+                if let url = self.session.remote?.artworkURL { self.artwork.prefetch([url], maxPixelSize: 256) }
+            }
+        }
+    }
+
+    /// Selects an episode on the iPhone while the player already shows it.
+    func selectOnPhone(_ id: EpisodeID) async -> Bool {
+        selecting = id
+        defer { selecting = nil }
+        return await session.select(id)
     }
 
     private func observeLibrary() {

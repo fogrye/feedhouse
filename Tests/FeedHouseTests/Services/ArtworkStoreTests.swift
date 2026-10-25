@@ -101,6 +101,39 @@ final class ArtworkStoreTests: XCTestCase {
     }
 
     @MainActor
+    func testDeliveredArtworkIsAvailableSynchronouslyForTheFirstFrame() async throws {
+        ArtworkURLProtocol.configure(data: Self.pngData)
+        let store = try makeStore()
+        let url = URL(string: "https://artwork.test/first-frame.png")!
+
+        XCTAssertNil(store.cachedSnapshot(for: url, maxPixelSize: 100))
+        _ = await store.artwork(for: url, maxPixelSize: 100)
+
+        XCTAssertNotNil(store.cachedSnapshot(for: URL(string: "HTTPS://artwork.test:443/first-frame.png#x"), maxPixelSize: 90)?.image)
+        XCTAssertNil(store.cachedSnapshot(for: url, maxPixelSize: 400))
+    }
+
+    @MainActor
+    func testPrefetchWarmsArtworkOnceAndWatchConfigurationClampsToItsLargestVariant() async throws {
+        let large = UIGraphicsImageRenderer(size: CGSize(width: 1_000, height: 1_000)).pngData { context in
+            UIColor.systemRed.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 1_000, height: 1_000))
+        }
+        ArtworkURLProtocol.configure(data: large)
+        let store = ArtworkStore.watch(session: makeSession(), directory: try makeTemporaryDirectory())
+        let url = URL(string: "https://artwork.test/prefetched.png")!
+
+        store.prefetch([url, url], maxPixelSize: 256)
+        for _ in 0..<200 where ArtworkURLProtocol.requestCount == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        let snapshot = await store.artwork(for: url, maxPixelSize: 512)
+
+        XCTAssertEqual(ArtworkURLProtocol.requestCount, 1)
+        XCTAssertEqual(store.pixelSize(for: 512), 256)
+        XCTAssertEqual(try XCTUnwrap(snapshot.image?.cgImage).width, 256)
+        XCTAssertEqual(snapshot.palette, .fallback)
+    }
+
+    @MainActor
     func testStaleArtworkRevalidatesWithBothValidatorsAnd304RetainsImage() async throws {
         ArtworkURLProtocol.configure(data: Self.pngData, headers: [
             "Cache-Control": "max-age=0", "ETag": "\"cover-v1\"",

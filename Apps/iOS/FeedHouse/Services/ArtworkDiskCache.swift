@@ -42,6 +42,7 @@ actor ArtworkDiskCache {
     private let byteLimit: Int
     private let trimLimit: Int
     private let maxUnusedAge: TimeInterval
+    private let sizes: Set<Int>
     private let files = FileManager.default
     private var index: [String: FileRecord] = [:]
     private var totalBytes = 0
@@ -49,11 +50,13 @@ actor ArtworkDiskCache {
     private var lastMaintenance: Date?
 
     init(directory: URL = defaultDirectory, byteLimit: Int = 150 * 1_024 * 1_024,
-         trimLimit: Int = 120 * 1_024 * 1_024, maxUnusedAge: TimeInterval = 30 * 86_400) {
+         trimLimit: Int = 120 * 1_024 * 1_024, maxUnusedAge: TimeInterval = 30 * 86_400,
+         sizes: [Int] = ArtworkConfiguration.phone.sizes) {
         self.directory = directory
         self.byteLimit = byteLimit
         self.trimLimit = trimLimit
         self.maxUnusedAge = maxUnusedAge
+        self.sizes = Set(sizes)
     }
 
     func entry(for url: URL, now: Date = Date()) -> Entry? {
@@ -130,7 +133,7 @@ actor ArtworkDiskCache {
     }
 
     private func valid(_ entry: Entry) -> Bool {
-        !entry.variants.isEmpty && entry.variants.keys.allSatisfy { $0 == 128 || $0 == 256 || $0 == 512 }
+        !entry.variants.isEmpty && entry.variants.keys.allSatisfy { sizes.contains($0) }
     }
 
     private func encoded(_ entry: Entry) throws -> Data {

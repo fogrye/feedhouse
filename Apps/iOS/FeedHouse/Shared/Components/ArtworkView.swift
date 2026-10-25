@@ -17,7 +17,15 @@ struct ArtworkView: View {
 
     private var request: ArtworkViewRequest {
         let pixels = max(1, Int(ceil(size * displayScale)))
-        return ArtworkViewRequest(url: url, maxPixelSize: ArtworkStore.normalizedPixelSize(pixels))
+        return ArtworkViewRequest(url: url, maxPixelSize: artworkStore.pixelSize(for: pixels))
+    }
+
+    /// An image the store already delivered draws on the first frame instead of the fallback.
+    private var shown: ArtworkSnapshot {
+        let current = displayedURL == url
+        if current, !snapshot.isFallback { return snapshot }
+        return artworkStore.cachedSnapshot(for: url, maxPixelSize: request.maxPixelSize)
+            ?? (current ? snapshot : .fallback)
     }
 
     /// Artwork corners scale with the artwork: size × 0.2, capped at 18 pt.
@@ -32,25 +40,26 @@ struct ArtworkView: View {
     }
 
     var body: some View {
-        ZStack {
-            if let image = snapshot.image {
+        let drawn = shown
+        return ZStack {
+            if let image = drawn.image {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
             } else {
                 Rectangle()
-                    .fill(snapshot.palette.background.color)
+                    .fill(drawn.palette.background.color)
                 Image(systemName: "photo")
                     .font(.system(size: size * 0.32, weight: .medium))
-                    .foregroundStyle(snapshot.palette.foreground.color)
+                    .foregroundStyle(drawn.palette.foreground.color)
             }
         }
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius(for: size), style: .continuous))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(snapshot.isFallback ? "Artwork unavailable" : accessibilityLabel)
-        .accessibilityValue(snapshot.isFallback ? "Unavailable" : "Available")
-        .accessibilityIdentifier(snapshot.isFallback ? "artwork.placeholder" : "artwork.cover")
+        .accessibilityLabel(drawn.isFallback ? "Artwork unavailable" : accessibilityLabel)
+        .accessibilityValue(drawn.isFallback ? "Unavailable" : "Available")
+        .accessibilityIdentifier(drawn.isFallback ? "artwork.placeholder" : "artwork.cover")
         .task(id: request) {
             if displayedURL != url {
                 snapshot = .fallback

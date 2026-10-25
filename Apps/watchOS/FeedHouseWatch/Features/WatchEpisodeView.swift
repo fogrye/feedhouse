@@ -69,29 +69,34 @@ struct WatchEpisodeView: View {
     private func primaryAction(_ episode: StoredEpisode) -> some View {
         Button {
             Task {
-                if companion.session.isReachable {
-                    // Never start both players; if the phone can't take it, fall back to the Watch.
+                let onPhone = companion.session.isReachable
+                if onPhone {
+                    // A tap while a command is in flight is ignored. Otherwise the player opens at once on the
+                    // chosen episode; never start both players, and if the phone can't take it, fall back to the Watch.
+                    guard !companion.session.isCommandPending else { return }
+                    navigation.path.append(.player)
                     await runtime.player.pause()
-                    let accepted = await companion.session.select(episode.id)
-                    guard navigation.path.last == .episode(episode.id) else { return }
-                    if accepted {
-                        navigation.path.append(.player)
-                        return
-                    }
-                    // Another command is in flight; nothing to do.
+                    if await companion.selectOnPhone(episode.id) { return }
+                    // Dropped because another command is in flight; nothing to do.
                     guard companion.session.commandError != nil else { return }
                     companion.session.clearCommandError()
                 }
                 await runtime.player.play(episode.id)
-                guard navigation.path.last == .episode(episode.id) else { return }
-                if runtime.player.error == nil && runtime.player.issue == nil { navigation.path.append(.player) }
+                if onPhone {
+                    if runtime.player.error != nil || runtime.player.issue != nil, navigation.path.last == .player {
+                        navigation.path.removeLast()
+                    }
+                } else {
+                    guard navigation.path.last == .episode(episode.id) else { return }
+                    if runtime.player.error == nil && runtime.player.issue == nil { navigation.path.append(.player) }
+                }
             }
         } label: {
             Label("Play", systemImage: "play.fill")
         }
         .buttonStyle(.watchPrimary)
         // Without a download the Watch streams; offline it explains the block instead of disabling Play.
-        .disabled(companion.session.isReachable ? companion.session.isCommandPending : runtime.player.isLoading)
+        .disabled(!companion.session.isReachable && runtime.player.isLoading)
         .accessibilityIdentifier("watch.episode.play")
     }
 

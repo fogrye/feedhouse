@@ -14,7 +14,9 @@ final class WatchApplicationDelegate: NSObject, WKApplicationDelegate {
         #if DEBUG
         if WatchFixtures.scenario != nil {
             session = nil
-            model = WatchAppModel { WatchCompanion(uiTestingLibrary: $0.library, player: $0.player) }
+            model = WatchAppModel {
+                WatchCompanion(uiTestingLibrary: $0.library, player: $0.player, artwork: $0.artwork)
+            }
             super.init()
             return
         }
@@ -22,7 +24,8 @@ final class WatchApplicationDelegate: NSObject, WKApplicationDelegate {
         let session = CompanionSession()
         self.session = session
         model = WatchAppModel {
-            WatchCompanion(library: $0.library, player: $0.player, downloads: $0.downloads, session: session)
+            WatchCompanion(library: $0.library, player: $0.player, downloads: $0.downloads,
+                           artwork: $0.artwork, session: session)
         }
         super.init()
     }
