@@ -31,6 +31,8 @@ final class WatchPlayer {
     @ObservationIgnored private var pendingSeek: TimeInterval?
     @ObservationIgnored private var lastCheckpointPosition: TimeInterval = 0
     @ObservationIgnored private var lastCheckpointAt = Date.distantPast
+    /// Where an episode moved from the iPhone starts once Choose Device unblocks it.
+    @ObservationIgnored private var blockedStart: TimeInterval?
     #if DEBUG
     @ObservationIgnored private var fixtureOutputChosen = false
     #endif
@@ -116,7 +118,8 @@ final class WatchPlayer {
         updateNowPlaying()
     }
 
-    func play(_ id: EpisodeID) async {
+    /// `start` overrides the stored progress, for an episode moved from the iPhone at its live position.
+    func play(_ id: EpisodeID, from start: TimeInterval? = nil) async {
         guard let episode = library.episode(id: id) else {
             rejectUnavailable(id, message: "Episode unavailable")
             return
@@ -131,6 +134,10 @@ final class WatchPlayer {
         }
         if !isLoading, episodeID == id, canReuseCurrentItem(localURL: localURL), selection != nil, !episode.isPlayed,
            library.snapshot.didReachEnd == false {
+            if let start {
+                position = start
+                hasReadyPosition = false
+            }
             if !isPlaying { await resume() }
             return
         }
@@ -146,6 +153,7 @@ final class WatchPlayer {
             try await configureAudio()
         } catch {
             guard currentGeneration == generation else { return }
+            blockedStart = start
             rejectUnavailable(id, issue: .needsOutput(id))
             return
         }
@@ -158,16 +166,16 @@ final class WatchPlayer {
         episodeID = id
         requestedEpisodeID = nil
         // The same episode reinstalls at the live position (a download replacing a stream, a failed item).
-        let savedPosition = episode.isPlayed ? 0 : (isSameEpisode ? position : episode.progress)
+        let savedPosition = start ?? (episode.isPlayed ? 0 : (isSameEpisode ? position : episode.progress))
         position = savedPosition
         duration = episode.duration ?? 0
         isStreaming = localURL == nil
         install(url: url, at: savedPosition)
         do {
             if episode.isPlayed { _ = try await library.beginListeningPass(id, at: Date()) }
-            selection = try await library.selectPlaybackEpisode(id)
+            selection = try await library.selectPlaybackEpisode(id, position: start)
             guard currentGeneration == generation else { return }
-            let start = episode.isPlayed ? 0 : selection?.position ?? savedPosition
+            let start = start ?? (episode.isPlayed ? 0 : selection?.position ?? savedPosition)
             position = start
             await seekEngine(to: start)
             guard currentGeneration == generation else { return }
@@ -263,7 +271,9 @@ final class WatchPlayer {
         #endif
         do { try await configureAudio() } catch { return false }
         issue = nil
-        await play(id)
+        let start = blockedStart
+        blockedStart = nil
+        await play(id, from: start)
         return issue == nil && error == nil
     }
 

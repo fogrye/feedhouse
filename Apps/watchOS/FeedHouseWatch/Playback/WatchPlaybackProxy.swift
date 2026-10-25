@@ -32,6 +32,9 @@ final class WatchPlaybackProxy {
     /// The iPhone's route outlasting its reachability while the app isn't active, and for `wakeGrace` after.
     private var holdsPhoneRoute = false
     @ObservationIgnored private var holdRelease: Task<Void, Never>?
+    /// The listener moved playback to the Watch from Play On; a reachable iPhone no longer takes it over until
+    /// they choose the iPhone again. Lasts until relaunch, when a nearby iPhone is preferred again.
+    private(set) var prefersWatch = false
 
     private struct Pending {
         var state: CompanionPlaybackState
@@ -50,10 +53,12 @@ final class WatchPlaybackProxy {
 
     var isReachable: Bool { session.isReachable }
 
-    /// The iPhone is shown and commanded while it is reachable, unless the Watch itself is playing (it fell back
-    /// after the iPhone refused or didn't answer), so nothing ever shows stale iPhone state or starts two players.
-    /// A held route counts as reachable: see `applicationWillResignActive()`.
-    var isPhone: Bool { (session.isReachable || holdsPhoneRoute) && !(player.isPlaying || player.isLoading) }
+    /// The iPhone is shown and commanded while it is reachable, unless the listener chose the Watch or the Watch
+    /// itself is playing (it fell back after the iPhone refused or didn't answer), so nothing ever shows stale
+    /// iPhone state or starts two players. A held route counts as reachable: see `applicationWillResignActive()`.
+    var isPhone: Bool {
+        (session.isReachable || holdsPhoneRoute) && !prefersWatch && !(player.isPlaying || player.isLoading)
+    }
 
     /// A command to the iPhone is on its way; another one would be dropped.
     var isBusy: Bool { isPhone && (selecting != nil || pending != nil || session.isCommandPending) }
@@ -230,13 +235,41 @@ final class WatchPlaybackProxy {
         }
     }
 
+    // MARK: Play On
+
+    /// Moves playback from the iPhone to the Watch: the iPhone pauses, then the Watch plays its episode from the
+    /// iPhone's position. A paused iPhone session only switches the route; nothing plays. Returns false, with
+    /// the route unchanged, when the Watch doesn't have the episode or the iPhone didn't pause.
+    func moveToWatch() async -> Bool {
+        guard isPhone else { prefersWatch = true; return true }
+        guard !isBusy else { return false }
+        guard let id = session.remote?.episodeID else { prefersWatch = true; return true }
+        guard library.episode(id: id) != nil else { return false }
+        let wasPlaying = state.isPlayingOrStarting
+        let start = position(at: Date())
+        if wasPlaying {
+            guard await session.togglePlayPause(), session.remote?.isPlaying != true else { return false }
+        }
+        prefersWatch = true
+        guard wasPlaying else { return true }
+        await player.play(id, from: start)
+        return true
+    }
+
+    /// Returns playback to the iPhone: a Watch episode that is playing moves there at the Watch's position.
+    func moveToPhone() async {
+        prefersWatch = false
+        guard session.isReachable, let id = watchPlayingEpisode, phoneCanTakeOver else { return }
+        await handOff(id)
+    }
+
     // MARK: Handoff
 
     /// The episode the Watch itself is playing, which a reachable iPhone may take over.
     var watchPlayingEpisode: EpisodeID? { player.isPlaying ? player.episodeID : nil }
 
-    /// The iPhone has reported and isn't playing.
-    var phoneCanTakeOver: Bool { session.remote != nil && session.remote?.isPlaying != true }
+    /// The iPhone has reported and isn't playing, and the listener hasn't chosen the Watch.
+    var phoneCanTakeOver: Bool { !prefersWatch && session.remote != nil && session.remote?.isPlaying != true }
 
     /// The Watch keeps playing until the iPhone accepts; it replies while still loading, so a reply that names
     /// this episode or reports playing is enough to stop the Watch.

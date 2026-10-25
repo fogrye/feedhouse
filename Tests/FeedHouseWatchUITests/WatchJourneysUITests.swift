@@ -53,7 +53,8 @@ final class WatchLocalPlaybackUITests: WatchUITestCase, @unchecked Sendable {
         tap("watch.player.toggle")
         assertPlaying(true)
         tap("watch.player.options")
-        XCTAssertTrue(app.buttons["watch.player.output"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["watch.options.route.watch"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["watch.options.route.watch"].isSelected)
         XCTAssertFalse(app.descendants(matching: .any)["watch.options.route.phone"].exists)
         screenshot("Local playback without phone")
     }
@@ -201,12 +202,40 @@ final class WatchPhoneRouteUITests: WatchUITestCase, @unchecked Sendable {
         XCTAssertEqual(elapsed(), initial + 15, accuracy: 1)
         tap("watch.player.options")
         XCTAssertTrue(app.descendants(matching: .any)["watch.options.route.phone"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["watch.player.output"].exists)
+        XCTAssertFalse(app.buttons["watch.options.route.watch"].isSelected)
         tap("watch.options.upNext")
         tap("watch.phone.episode.forest-remembers")
         assertLabel("watch.player.title", "What the forest remembers")
         assertPlaying(true)
         screenshot("Phone playback")
+    }
+
+    @MainActor
+    func testPlayOnMovesPlaybackToWatchAndBack() {
+        launch(flags: ["--watch-companion-fixture"])
+        tap("watch.episode.river-trail")
+        tap("watch.episode.play")
+        assertLabel("watch.player.title", "Following the river trail")
+        assertPlaying(true)
+        tap("watch.player.options")
+        tap("watch.options.route.watch")
+        // The Watch row takes the checkmark once it plays; the iPhone row stays to move back.
+        let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isSelected == true"),
+                                                 object: app.buttons["watch.options.route.watch"])
+        XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 10), .completed)
+        XCTAssertTrue(app.buttons["watch.options.route.phone"].exists)
+        tap("watch.back")
+        assertLabel("watch.player.title", "Following the river trail")
+        assertPlaying(true)
+        // The Watch keeps playing: a reachable iPhone doesn't take it back (the handoff waits 3 s).
+        sleep(4)
+        assertPlaying(true)
+        tap("watch.player.options")
+        XCTAssertTrue(app.buttons["watch.options.route.watch"].isSelected)
+        tap("watch.options.route.phone")
+        XCTAssertTrue(app.staticTexts["Plays on iPhone while it's in reach, to save Watch battery."]
+            .waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["watch.options.route.watch"].isSelected)
     }
 
     @MainActor

@@ -5,7 +5,9 @@ import FeedHouseCore
 struct WatchPlaybackOptionsView: View {
     let runtime: WatchRuntime
     let playback: WatchPlaybackProxy
+    @Environment(WatchNavigation.self) private var navigation
     @State private var outputName: String?
+    @State private var isMoving = false
 
     private var isPhone: Bool { playback.isPhone }
     private var rate: Double { playback.rate }
@@ -27,31 +29,61 @@ struct WatchPlaybackOptionsView: View {
             .buttonStyle(.watchRow)
             .accessibilityIdentifier("watch.options.upNext")
             WatchSectionHeader("Play On")
+            // One row per device; the Watch row names its audio output and, once chosen, opens the device picker.
+            if playback.isReachable {
+                Button { move(toWatch: false) } label: {
+                    WatchSelectableRow(title: "iPhone", isSelected: isPhone)
+                        .watchPlatter(singleLine: true)
+                }
+                .buttonStyle(.watchRow)
+                .disabled(isMoving)
+                .accessibilityIdentifier("watch.options.route.phone")
+            }
+            Button {
+                if isPhone { move(toWatch: true) } else { chooseOutput() }
+            } label: {
+                WatchSelectableRow(title: "Apple Watch",
+                                   subtitle: isPhone ? nil : outputName ?? "Choose Device",
+                                   isSelected: !isPhone)
+                    .watchPlatter(singleLine: isPhone)
+            }
+            .buttonStyle(.watchRow)
+            .disabled(isMoving)
+            .accessibilityIdentifier("watch.options.route.watch")
             if isPhone {
-                // Routing follows reachability: a nearby iPhone always plays, to save Watch battery.
-                WatchSelectableRow(title: "iPhone", isSelected: true)
-                    .watchPlatter(singleLine: true)
-                    .accessibilityIdentifier("watch.options.route.phone")
                 Text("Plays on iPhone while it's in reach, to save Watch battery.")
                     .font(WatchFont.meta).foregroundStyle(.secondary)
                     .watchTextInset()
                     .padding(.top, 2)
-            } else {
-                Button {
-                    Task {
-                        await runtime.player.chooseAudioOutput()
-                        outputName = runtime.player.outputName
-                    }
-                } label: {
-                    WatchSelectableRow(title: outputName ?? "Choose Device", isSelected: outputName != nil)
-                        .watchPlatter(singleLine: true)
-                }
-                .buttonStyle(.watchRow)
-                .accessibilityIdentifier("watch.player.output")
             }
         }
         .watchHeader("Playback")
         .onAppear { outputName = runtime.player.outputName }
+    }
+
+    private func chooseOutput() {
+        Task {
+            await runtime.player.chooseAudioOutput()
+            outputName = runtime.player.outputName
+        }
+    }
+
+    /// Moves playback between the iPhone and the Watch; the selected row follows `playback.isPhone`.
+    private func move(toWatch: Bool) {
+        guard toWatch == isPhone, !isMoving else { return }
+        isMoving = true
+        Task {
+            defer { isMoving = false }
+            if toWatch {
+                guard await playback.moveToWatch() else {
+                    navigation.error = playback.phoneError ?? "Couldn't move playback to the Watch."
+                    return
+                }
+                outputName = runtime.player.outputName
+            } else {
+                await playback.moveToPhone()
+            }
+        }
     }
 }
 

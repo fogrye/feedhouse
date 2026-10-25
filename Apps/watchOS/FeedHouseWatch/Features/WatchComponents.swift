@@ -226,12 +226,18 @@ struct WatchTitleRow: View {
 
 struct WatchSelectableRow: View {
     let title: String
+    var subtitle: String? = nil
     let isSelected: Bool
 
     var body: some View {
         HStack(spacing: 10) {
-            Text(title).font(WatchFont.rowTitle).lineLimit(2)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(WatchFont.rowTitle).lineLimit(2)
+                if let subtitle {
+                    Text(subtitle).font(WatchFont.meta).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
             if isSelected {
                 Image(systemName: "checkmark")
                     .font(.system(size: 16, weight: .semibold))
