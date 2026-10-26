@@ -63,6 +63,16 @@ final class AppDelegate: NSObject, UIApplicationDelegate, @preconcurrency UNUser
             }
             self.handleBackgroundTask(processing, work: .repair, budget: 60)
         }
+        // WatchConnectivity launches the app in the background to deliver a Watch command; no scene connects
+        // then, so the UI never starts the runtime. The companion starts with the runtime here instead, or
+        // that command and every later one go unanswered until the app is opened.
+        if let runtimeTask = runtimeLoader?() {
+            Task { @MainActor [weak self] in
+                guard let runtime = try? await runtimeTask.value else { return }
+                self?.connect(runtime)
+                runtime.companion.start()
+            }
+        }
         return true
     }
 

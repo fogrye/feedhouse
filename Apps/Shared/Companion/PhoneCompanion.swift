@@ -22,6 +22,7 @@ final class PhoneCompanion {
     private var lastPublishedAt = Date.distantPast
     private var trailingPublish: Task<Void, Never>?
     private var volumeObserver: NSKeyValueObservation?
+    private var isStarted = false
     private let systemVolume = SystemVolume()
     /// The last level the volume observer reported. The `outputVolume` getter can lag a change made from the
     /// Watch, so snapshots carry what the observer saw.
@@ -57,7 +58,11 @@ final class PhoneCompanion {
         )
     }
 
+    /// Runs once, from whichever comes first: app launch (also a background launch WatchConnectivity makes to
+    /// deliver a Watch command, which has no scene) or the runtime's start under the UI.
     func start() {
+        guard !isStarted else { return }
+        isStarted = true
         session.onListening = { [weak self] updates in self?.enqueue(updates) }
         session.onCommand = { [weak self] command in
             guard let self else { return CompanionReply(snapshot: nil, error: "Player unavailable.") }
