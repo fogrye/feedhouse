@@ -256,10 +256,45 @@ final class CompanionListeningTests: XCTestCase {
         XCTAssertTrue([.loading, .playing].contains(try XCTUnwrap(resumed.snapshot?.state)))
         XCTAssertTrue(try XCTUnwrap(resumed.snapshot).isPlaying)
         _ = await phone.execute(.togglePlayPause)
-        let takenOver = await phone.execute(.takeOverIfIdle(other, 42))
+        // A takeover is answered once the iPhone's clock moves, not when its player merely starts. Like the
+        // real engine's periodic observer, time keeps arriving until it does.
+        let takeover = Task { await phone.execute(.takeOverIfIdle(other, 42)) }
+        while engine.currentIdentity?.episodeID != other { await Task.yield() }
+        let clock = Task {
+            var position: TimeInterval = 42
+            while !Task.isCancelled {
+                position += 0.5
+                engine.emitTime(position)
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
+        let takenOver = await takeover.value
+        clock.cancel()
         XCTAssertNil(takenOver.error)
         XCTAssertEqual(takenOver.snapshot?.episodeID, other)
-        XCTAssertEqual(takenOver.snapshot?.position, 42)
+        XCTAssertEqual(takenOver.snapshot?.state, .playing)
+    }
+
+    /// An iPhone that starts the episode but never plays it (a locked iPhone that can't start audio, a stalled
+    /// stream) refuses the takeover and stops, so the Watch resumes alone.
+    @MainActor
+    func testPhoneRefusesTakeoverWhoseClockNeverMoves() async throws {
+        let library = try await LibraryStore.open(inMemory: true)
+        let url = URL(string: "https://example.com/takeover.xml")!
+        let outcome = try await library.follow(Podcast(
+            requestedURL: url, effectiveURL: url, title: "Takeover",
+            episodes: [Episode(guid: "episode", title: "Episode",
+                               enclosureURL: URL(string: "https://example.com/episode.mp3")!, duration: 120)]
+        ))
+        let episode = EpisodeID(feedID: outcome.feedID, guid: "episode")
+        let controller = PlaybackController(library: library, engine: ManualPlaybackEngine())
+        let proxy = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
+        let phone = PhoneCompanion(library: library, player: proxy, controller: controller)
+
+        let reply = await phone.execute(.takeOverIfIdle(episode, 42))
+        XCTAssertNotNil(reply.error)
+        XCTAssertEqual(proxy.playback.state, .paused)
+        XCTAssertFalse(try XCTUnwrap(reply.snapshot).isPlaying)
     }
 
     func testSnapshotFromBuildWithoutRateStillDecodes() throws {

@@ -30,8 +30,7 @@ struct WatchPlaybackOptionsView: View {
             .accessibilityIdentifier("watch.options.upNext")
             WatchSectionHeader("Play On")
             // One row per device; the Watch row names its audio output and, once chosen, opens the device picker.
-            // A chosen Watch keeps the iPhone row while WatchConnectivity reports it away, so the move can be undone.
-            if playback.isReachable || playback.prefersWatch {
+            if playback.showsPhoneRoute {
                 Button { move(toWatch: false) } label: {
                     WatchSelectableRow(title: "iPhone", isSelected: isPhone)
                         .watchPlatter(singleLine: true)

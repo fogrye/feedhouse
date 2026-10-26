@@ -91,9 +91,10 @@ final class PhoneCompanion {
         Task { await inbox.apply() }
     }
 
-    /// Built only from the proxy's projections, so a reply is the state the iPhone's own controls would show.
-    /// `isPlaying` is true for loading, buffering and playing, so the watch doesn't flip back to Play while
-    /// audio starts.
+    /// Built from the proxy's projections, so a reply is the state the iPhone's own controls would show, except
+    /// the position: the controller's clock, which keeps moving while the app is in the background, where the
+    /// proxy's stops. `isPlaying` is true for loading, buffering and playing, so the watch doesn't flip back to
+    /// Play while audio starts.
     private func snapshot() -> CompanionRemoteSnapshot {
         let playback = player.playback
         let state: CompanionPlaybackState
@@ -109,7 +110,7 @@ final class PhoneCompanion {
             episodeID: playback.identity?.episodeID,
             title: player.prepared?.title, podcastTitle: player.prepared?.podcastTitle,
             artworkURL: player.prepared?.artworkURL,
-            position: player.clock.position, duration: playback.duration,
+            position: controller.projection.clock.position, duration: playback.duration,
             isPlaying: state == .loading || state == .buffering || state == .playing,
             state: state,
             queue: player.queue.map {
@@ -209,7 +210,7 @@ final class PhoneCompanion {
                 return CompanionReply(snapshot: snapshot(), error: "Nothing is available to skip.")
             }
             let target = max(0, min(
-                player.clock.position + seconds, player.playback.duration ?? .greatestFiniteMagnitude
+                controller.projection.clock.position + seconds, player.playback.duration ?? .greatestFiniteMagnitude
             ))
             player.seek(to: target)
             var seeked = snapshot()
@@ -229,7 +230,7 @@ final class PhoneCompanion {
                 return CompanionReply(snapshot: snapshot(), error: "Episode is not in the iPhone library.")
             }
             player.playEpisode(id, startingAt: position)
-            if let failure = await confirmStarted(id) { return failure }
+            if let failure = await confirmPlaying(id, from: position) { return failure }
         case .select(let id):
             guard library.episode(id: id) != nil else {
                 return CompanionReply(snapshot: snapshot(), error: "Episode is not in the iPhone library.")
@@ -287,6 +288,31 @@ final class PhoneCompanion {
             try? await Task.sleep(for: .milliseconds(50))
         }
         return CompanionReply(snapshot: snapshot(), error: "iPhone couldn't start playback.")
+    }
+
+    /// A handoff from the Watch: answer only once this player's clock moves past the start, so the Watch stops
+    /// (or stays stopped) only for audio that is actually playing here. Otherwise stop again, so this player
+    /// can't start after the Watch resumed, and refuse. Waits up to 5 s, within `CompanionSession.commandTimeout`.
+    private func confirmPlaying(_ id: EpisodeID, from start: TimeInterval) async -> CompanionReply? {
+        for _ in 0..<100 {
+            if let error = player.actionError {
+                return CompanionReply(snapshot: snapshot(), error: String(describing: error))
+            }
+            let playback = player.playback
+            if playback.identity?.episodeID == id {
+                if playback.state == .playing, controller.projection.clock.position > start + 0.2 { return nil }
+                if playback.state == .failed { break }
+            }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        let playback = player.playback
+        Diagnostics.log(.companion, "Take over didn't start: \(playback.state), clock \(Int(start)) → "
+            + "\(Int(controller.projection.clock.position)) s, \(CompanionSession.appState)")
+        switch playback.state {
+        case .loading, .buffering, .playing: player.togglePlayPause()
+        case .idle, .paused, .failed: break
+        }
+        return CompanionReply(snapshot: snapshot(), error: "iPhone didn't start playing.")
     }
 
     /// Page 0 builds the catalog and keeps its pages for the later ones; a newer catalog replaces the older.

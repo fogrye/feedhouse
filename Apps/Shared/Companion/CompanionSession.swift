@@ -1,7 +1,11 @@
 import Foundation
 import Observation
+import OSLog
 import FeedHouseCore
 import WatchConnectivity
+#if os(iOS)
+import UIKit
+#endif
 
 struct CompanionQueueItem: Codable, Equatable, Sendable {
     let episodeID: EpisodeID
@@ -66,9 +70,9 @@ private enum CompanionPacket: Codable {
 @MainActor @Observable
 final class CompanionSession {
     /// How long the Watch waits for the iPhone's answer to a playback command before it falls back to local
-    /// playback. It exceeds `commandAcceptance` plus the iPhone's start confirmation, so an accepted command is
-    /// always answered first.
-    static let commandTimeout: TimeInterval = 10
+    /// playback. It exceeds `commandAcceptance` plus the iPhone's longest confirmation (a handoff waits up to
+    /// 5 s for its clock to move), so an accepted command is always answered first.
+    static let commandTimeout: TimeInterval = 12
     /// How old a playback command may be when the iPhone receives it. Older commands, those from the future
     /// beyond clock skew, and those without a send time are refused unrun.
     static let commandAcceptance: TimeInterval = 4
@@ -81,6 +85,15 @@ final class CompanionSession {
     private(set) var isCommandPending = false
     private(set) var commandError: String?
     private(set) var transportError: String?
+
+    /// WatchConnectivity's own view of the link, ignoring an earlier unanswered exchange (`isReachable` does
+    /// not): a command the listener asks for explicitly is worth sending.
+    var canSend: Bool {
+        #if DEBUG
+        if testFixtureEnabled { return remote != nil }
+        #endif
+        return connectivity?.activationState == .activated && connectivity?.isReachable == true
+    }
 
     /// Content that arrives before its handler is assigned is kept and delivered on assignment.
     @ObservationIgnored var onListening: (@MainActor ([CompanionListeningUpdate]) -> Void)? {
@@ -237,6 +250,7 @@ final class CompanionSession {
         }
         #endif
         guard let connectivity, connectivity.activationState == .activated, connectivity.isReachable else {
+            Logger.companion.notice("\(command.logName, privacy: .public) not sent: iPhone link down")
             commandError = "iPhone is not reachable. Open FeedHouse on iPhone to use the remote."
             isReachable = false
             return false
@@ -290,6 +304,7 @@ final class CompanionSession {
         guard let connectivity else { return nil }
         let payload = try JSONEncoder().encode(command)
         let message: [String: Any] = ["command": payload, "sentAt": Date().timeIntervalSince1970]
+        let started = Date()
         let reply: Data?
         do {
             // WatchConnectivity calls both handlers on its own queue, possibly long after the timeout resumed
@@ -307,6 +322,10 @@ final class CompanionSession {
                 pending.expire(after: timeout)
             }
         } catch {
+            let took = Int(Date().timeIntervalSince(started) * 1000)
+            Logger.companion.notice(
+                "\(command.logName, privacy: .public) failed after \(took) ms: \(error.localizedDescription, privacy: .public)"
+            )
             counterpartFailed = true
             updateReachability()
             throw error
@@ -352,6 +371,12 @@ final class CompanionSession {
         let wasReachable = isReachable
         isReachable = connectivity?.activationState == .activated && connectivity?.isReachable == true
             && !counterpartFailed
+        if isReachable != wasReachable {
+            let link = connectivity?.isReachable == true ? "link up" : "link down"
+            let detail = "counterpart \(isReachable ? "reachable" : "unreachable") (\(link)"
+                + (counterpartFailed ? ", last exchange failed)" : ")")
+            Logger.companion.notice("\(detail, privacy: .public)")
+        }
         if announcing && isReachable && !wasReachable { announceActivation(isNewSession: false) }
     }
 
@@ -427,15 +452,42 @@ final class CompanionSession {
     fileprivate func handle(_ data: Data, sentAt: TimeInterval?) async -> Data {
         do {
             let command = try JSONDecoder().decode(CompanionCommand.self, from: data)
+            #if os(iOS)
+            let received = Date()
+            if let name = command.diagnosticName {
+                let age = sentAt.map { String(format: "%.1f s old", received.timeIntervalSince1970 - $0) } ?? "undated"
+                Diagnostics.log(.companion, "\(name) from Watch, \(age), \(Self.appState)")
+            }
+            #endif
             if command.expires, !isAcceptable(sentAt) {
                 return try JSONEncoder().encode(CompanionReply(snapshot: nil, error: "The Watch's request expired."))
             }
             let reply = await onCommand?(command) ?? CompanionReply(snapshot: nil, error: "Remote playback is unavailable.")
+            #if os(iOS)
+            if let name = command.diagnosticName {
+                let took = Int(Date().timeIntervalSince(received) * 1000)
+                Diagnostics.log(.companion, "\(name) answered in \(took) ms: \(reply.error ?? "ok")")
+            }
+            #endif
             return try JSONEncoder().encode(reply)
         } catch {
             return (try? JSONEncoder().encode(CompanionReply(snapshot: nil, error: error.localizedDescription))) ?? Data()
         }
     }
+
+    #if os(iOS)
+    /// Whether the iPhone app was woken in the background and whether the iPhone is locked, for the diagnostics
+    /// of a Watch command.
+    static var appState: String {
+        let state = switch UIApplication.shared.applicationState {
+        case .active: "app active"
+        case .inactive: "app inactive"
+        case .background: "app in background"
+        @unknown default: "app state unknown"
+        }
+        return UIApplication.shared.isProtectedDataAvailable ? state : state + ", locked"
+    }
+    #endif
 }
 
 private final class CompanionWCDelegate: NSObject, WCSessionDelegate {
@@ -562,6 +614,29 @@ private extension CompanionCommand {
         case .episodes, .listening, .catalogPage: false
         }
     }
+
+    /// The command's name for logs, without episode identifiers.
+    var logName: String {
+        switch self {
+        case .togglePlayPause: "Play/Pause"
+        case .skip: "Skip"
+        case .select: "Play episode"
+        case .takeOverIfIdle: "Take over"
+        case .setRate: "Speed"
+        case .setVolume: "Volume"
+        case .episodes: "Older episodes"
+        case .listening: "Listening sync"
+        case .catalogPage: "Catalog page"
+        }
+    }
+
+    /// The playback commands worth a diagnostics line. Crown volume steps and sync traffic are too frequent.
+    var diagnosticName: String? {
+        switch self {
+        case .setVolume, .episodes, .listening, .catalogPage: nil
+        case .togglePlayPause, .skip, .select, .takeOverIfIdle, .setRate: logName
+        }
+    }
 }
 
 #if DEBUG
@@ -598,6 +673,10 @@ enum CompanionFixtureCommands {
             guard !current.isPlaying else { return .init(snapshot: current, error: nil) }
             guard start.isFinite, start >= 0 else {
                 return .init(snapshot: current, error: "Invalid playback position.")
+            }
+            // A locked iPhone whose audio never starts refuses after its confirmation wait.
+            if ProcessInfo.processInfo.arguments.contains("--watch-phone-silent") {
+                return .init(snapshot: current, error: "iPhone didn't start playing.")
             }
             return select(id, at: start, in: current)
         case .setRate(let requested):

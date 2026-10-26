@@ -277,6 +277,30 @@ final class WatchPhoneRouteUITests: WatchUITestCase, @unchecked Sendable {
         assertPlaying(true)
     }
 
+    /// A locked iPhone may never start its audio: choosing it must leave the Watch playing, still the route,
+    /// with the reason shown.
+    @MainActor
+    func testPlayOnBackToSilentIPhoneKeepsWatchPlaying() {
+        launch(flags: ["--watch-companion-fixture", "--watch-phone-silent"])
+        tap("watch.episode.river-trail")
+        tap("watch.episode.play")
+        assertPlaying(true)
+        tap("watch.player.options")
+        tap("watch.options.route.watch")
+        let watchRow = app.buttons["watch.options.route.watch"]
+        let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isSelected == true"), object: watchRow)
+        XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 10), .completed)
+        tap("watch.options.route.phone")
+        XCTAssertTrue(app.staticTexts["iPhone didn't start playing."].waitForExistence(timeout: 10))
+        app.buttons["OK"].firstMatch.tap()
+        XCTAssertTrue(watchRow.waitForExistence(timeout: 5))
+        XCTAssertTrue(watchRow.isSelected)
+        XCTAssertTrue(app.buttons["watch.options.route.phone"].exists)
+        tap("watch.back")
+        assertLabel("watch.player.title", "Following the river trail")
+        assertPlaying(true)
+    }
+
     @MainActor
     func testPlaybackSpeedCommandsReachableIPhone() {
         launch(flags: ["--watch-companion-fixture"])

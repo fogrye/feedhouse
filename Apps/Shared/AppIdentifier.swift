@@ -13,4 +13,5 @@ enum AppIdentifier {
 extension Logger {
     static let playback = Logger(subsystem: AppIdentifier.base, category: "playback")
     static let downloads = Logger(subsystem: AppIdentifier.base, category: "downloads")
+    static let companion = Logger(subsystem: AppIdentifier.base, category: "companion")
 }
