@@ -33,7 +33,8 @@ final class WatchPlaybackProxy {
     private var holdsPhoneRoute = false
     @ObservationIgnored private var holdRelease: Task<Void, Never>?
     /// The listener moved playback to the Watch from Play On; a reachable iPhone no longer takes it over until
-    /// they choose the iPhone again. Lasts until relaunch, when a nearby iPhone is preferred again.
+    /// they choose the iPhone again, and Play On keeps the iPhone row while WatchConnectivity reports it away
+    /// (the app is inactive behind the audio route picker, for one). Lasts until relaunch.
     private(set) var prefersWatch = false
 
     private struct Pending {
@@ -237,30 +238,35 @@ final class WatchPlaybackProxy {
 
     // MARK: Play On
 
-    /// Moves playback from the iPhone to the Watch: the iPhone pauses, then the Watch plays its episode from the
-    /// iPhone's position. A paused iPhone session only switches the route; nothing plays. Returns false, with
-    /// the route unchanged, when the Watch doesn't have the episode or the iPhone didn't pause.
-    func moveToWatch() async -> Bool {
-        guard isPhone else { prefersWatch = true; return true }
-        guard !isBusy else { return false }
-        guard let id = session.remote?.episodeID else { prefersWatch = true; return true }
-        guard library.episode(id: id) != nil else { return false }
+    /// Moves playback from the iPhone to the Watch. The iPhone pauses first; the Watch then takes its episode at
+    /// the iPhone's position (`WatchPlayer.cue`), so the player shows it even while the Watch waits for
+    /// headphones, and plays it if the iPhone was playing. Nil on success; otherwise why, with the route unchanged.
+    func moveToWatch() async -> String? {
+        guard isPhone else { prefersWatch = true; return nil }
+        guard !isBusy else { return "Wait for the iPhone to answer, then try again." }
+        guard let id = session.remote?.episodeID else { prefersWatch = true; return nil }
+        guard library.episode(id: id) != nil else { return "This episode isn't on the Watch yet." }
         let wasPlaying = state.isPlayingOrStarting
-        let start = position(at: Date())
         if wasPlaying {
-            guard await session.togglePlayPause(), session.remote?.isPlaying != true else { return false }
+            guard await session.togglePlayPause(), session.remote?.isPlaying != true else {
+                return session.commandError ?? "The iPhone didn't pause."
+            }
         }
+        // Paused now, so the iPhone's reported position is exact.
+        await player.cue(id, at: position(at: Date()))
         prefersWatch = true
-        guard wasPlaying else { return true }
-        await player.play(id, from: start)
-        return true
+        if wasPlaying { await player.play(id) }
+        return nil
     }
 
-    /// Returns playback to the iPhone: a Watch episode that is playing moves there at the Watch's position.
-    func moveToPhone() async {
+    /// Returns playback to the iPhone. A Watch episode that is playing moves there at the Watch's position; one
+    /// still waiting for an audio route is stopped. Nil on success; otherwise why, with the Watch keeping it.
+    func moveToPhone() async -> String? {
+        guard session.isReachable else { return "iPhone isn't in reach." }
+        if player.isLoading { await player.pause() }
         prefersWatch = false
-        guard session.isReachable, let id = watchPlayingEpisode, phoneCanTakeOver else { return }
-        await handOff(id)
+        if let id = watchPlayingEpisode, phoneCanTakeOver { await handOff(id) }
+        return isPhone ? nil : session.commandError ?? "The iPhone didn't take over."
     }
 
     // MARK: Handoff
@@ -272,9 +278,15 @@ final class WatchPlaybackProxy {
     var phoneCanTakeOver: Bool { !prefersWatch && session.remote != nil && session.remote?.isPlaying != true }
 
     /// The Watch keeps playing until the iPhone accepts; it replies while still loading, so a reply that names
-    /// this episode or reports playing is enough to stop the Watch.
+    /// this episode or reports playing is enough to stop the Watch. Meanwhile the Watch saves no progress, so
+    /// nothing it sends later is newer than the iPhone's start (`WatchPlayer.beginHandoff`).
     func handOff(_ id: EpisodeID) async {
-        guard await session.takeOverIfIdle(id, at: player.position) else { return }
-        if session.remote?.episodeID == id || session.remote?.isPlaying == true { await player.pause() }
+        player.beginHandoff()
+        guard await session.takeOverIfIdle(id, at: player.position),
+              session.remote?.episodeID == id || session.remote?.isPlaying == true else {
+            player.cancelHandoff()
+            return
+        }
+        player.finishHandoff()
     }
 }

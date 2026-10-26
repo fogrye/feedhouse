@@ -31,8 +31,9 @@ final class WatchPlayer {
     @ObservationIgnored private var pendingSeek: TimeInterval?
     @ObservationIgnored private var lastCheckpointPosition: TimeInterval = 0
     @ObservationIgnored private var lastCheckpointAt = Date.distantPast
-    /// Where an episode moved from the iPhone starts once Choose Device unblocks it.
-    @ObservationIgnored private var blockedStart: TimeInterval?
+    /// The iPhone is taking this episode over. The Watch plays on until it confirms but records no progress: the
+    /// iPhone saves its start, and a newer Watch cursor would pull the iPhone back when it lands there.
+    @ObservationIgnored private var isHandingOff = false
     #if DEBUG
     @ObservationIgnored private var fixtureOutputChosen = false
     #endif
@@ -118,8 +119,7 @@ final class WatchPlayer {
         updateNowPlaying()
     }
 
-    /// `start` overrides the stored progress, for an episode moved from the iPhone at its live position.
-    func play(_ id: EpisodeID, from start: TimeInterval? = nil) async {
+    func play(_ id: EpisodeID) async {
         guard let episode = library.episode(id: id) else {
             rejectUnavailable(id, message: "Episode unavailable")
             return
@@ -134,10 +134,6 @@ final class WatchPlayer {
         }
         if !isLoading, episodeID == id, canReuseCurrentItem(localURL: localURL), selection != nil, !episode.isPlayed,
            library.snapshot.didReachEnd == false {
-            if let start {
-                position = start
-                hasReadyPosition = false
-            }
             if !isPlaying { await resume() }
             return
         }
@@ -153,7 +149,6 @@ final class WatchPlayer {
             try await configureAudio()
         } catch {
             guard currentGeneration == generation else { return }
-            blockedStart = start
             rejectUnavailable(id, issue: .needsOutput(id))
             return
         }
@@ -166,16 +161,16 @@ final class WatchPlayer {
         episodeID = id
         requestedEpisodeID = nil
         // The same episode reinstalls at the live position (a download replacing a stream, a failed item).
-        let savedPosition = start ?? (episode.isPlayed ? 0 : (isSameEpisode ? position : episode.progress))
+        let savedPosition = episode.isPlayed ? 0 : (isSameEpisode ? position : episode.progress)
         position = savedPosition
         duration = episode.duration ?? 0
         isStreaming = localURL == nil
         install(url: url, at: savedPosition)
         do {
             if episode.isPlayed { _ = try await library.beginListeningPass(id, at: Date()) }
-            selection = try await library.selectPlaybackEpisode(id, position: start)
+            selection = try await library.selectPlaybackEpisode(id)
             guard currentGeneration == generation else { return }
-            let start = start ?? (episode.isPlayed ? 0 : selection?.position ?? savedPosition)
+            let start = episode.isPlayed ? 0 : selection?.position ?? savedPosition
             position = start
             await seekEngine(to: start)
             guard currentGeneration == generation else { return }
@@ -192,6 +187,40 @@ final class WatchPlayer {
         }
     }
 
+    /// Makes `id` the Watch's paused episode at `start` without activating audio, for playback moving here from
+    /// the iPhone: the player shows it at once, also while the Watch then waits for headphones, and Play or
+    /// Choose Device starts it from there. The position is saved as a seek, so relaunch and the iPhone see it.
+    func cue(_ id: EpisodeID, at start: TimeInterval) async {
+        guard let episode = library.episode(id: id) else { return }
+        generation &+= 1
+        let currentGeneration = generation
+        requestedEpisodeID = nil
+        isLoading = false
+        engine.pause()
+        isPlaying = false
+        if episodeID != id { await checkpoint(reason: .switchEpisode) }
+        guard currentGeneration == generation else { return }
+        issue = nil
+        error = nil
+        selection = nil
+        episodeID = id
+        position = start
+        duration = episode.duration ?? 0
+        let localURL = downloads.localURL(for: id)
+        isStreaming = localURL == nil
+        // A stream is created only once audio is active (`play`), so none is kept from the previous episode.
+        if let localURL { install(url: localURL, at: start) } else { removeItem() }
+        do {
+            selection = try await library.selectPlaybackEpisode(id, position: start)
+            guard currentGeneration == generation else { return }
+            await checkpoint(reason: .seek)
+        } catch {
+            guard currentGeneration == generation else { return }
+            self.error = error.localizedDescription
+        }
+        updateNowPlaying()
+    }
+
     func toggle() async {
         if isPlaying || isLoading { await pause() }
         else if let episodeID { await play(episodeID) }
@@ -205,6 +234,23 @@ final class WatchPlayer {
         isPlaying = false
         isLoading = false
         await checkpoint(reason: .pause)
+        updateNowPlaying()
+    }
+
+    /// Starts a handoff to the iPhone: from now until `finishHandoff` or `cancelHandoff`, no checkpoint is saved.
+    func beginHandoff() { isHandingOff = true }
+
+    /// The iPhone refused or didn't answer, so the Watch keeps playing and recording progress.
+    func cancelHandoff() { isHandingOff = false }
+
+    /// The iPhone confirmed: stop without a checkpoint, leaving the iPhone's start as the newest cursor.
+    func finishHandoff() {
+        generation &+= 1
+        requestedEpisodeID = nil
+        engine.pause()
+        isPlaying = false
+        isLoading = false
+        isHandingOff = false
         updateNowPlaying()
     }
 
@@ -271,9 +317,7 @@ final class WatchPlayer {
         #endif
         do { try await configureAudio() } catch { return false }
         issue = nil
-        let start = blockedStart
-        blockedStart = nil
-        await play(id, from: start)
+        await play(id)
         return issue == nil && error == nil
     }
 
@@ -400,6 +444,15 @@ final class WatchPlayer {
         }
     }
 
+    private func removeItem() {
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        endObserver = nil
+        statusObserver = nil
+        engine.replaceCurrentItem(with: nil)
+        hasReadyPosition = false
+        pendingSeek = nil
+    }
+
     private func seekEngine(to seconds: TimeInterval) async {
         pendingSeek = seconds
         let completed = await engine.seek(to: CMTime(seconds: seconds, preferredTimescale: 600),
@@ -425,7 +478,7 @@ final class WatchPlayer {
     }
 
     private func checkpoint(reason: PlaybackCheckpointReason) async {
-        guard let selection else { return }
+        guard let selection, !isHandingOff else { return }
         let seconds = engine.currentTime().seconds
         if hasReadyPosition && seconds.isFinite && seconds >= 0 { position = seconds }
         let checkpoint = PlaybackCheckpoint(token: selection.token, position: position,

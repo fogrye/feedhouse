@@ -30,7 +30,8 @@ struct WatchPlaybackOptionsView: View {
             .accessibilityIdentifier("watch.options.upNext")
             WatchSectionHeader("Play On")
             // One row per device; the Watch row names its audio output and, once chosen, opens the device picker.
-            if playback.isReachable {
+            // A chosen Watch keeps the iPhone row while WatchConnectivity reports it away, so the move can be undone.
+            if playback.isReachable || playback.prefersWatch {
                 Button { move(toWatch: false) } label: {
                     WatchSelectableRow(title: "iPhone", isSelected: isPhone)
                         .watchPlatter(singleLine: true)
@@ -74,15 +75,9 @@ struct WatchPlaybackOptionsView: View {
         isMoving = true
         Task {
             defer { isMoving = false }
-            if toWatch {
-                guard await playback.moveToWatch() else {
-                    navigation.error = playback.phoneError ?? "Couldn't move playback to the Watch."
-                    return
-                }
-                outputName = runtime.player.outputName
-            } else {
-                await playback.moveToPhone()
-            }
+            let error = if toWatch { await playback.moveToWatch() } else { await playback.moveToPhone() }
+            if let error { navigation.error = error }
+            outputName = runtime.player.outputName
         }
     }
 }

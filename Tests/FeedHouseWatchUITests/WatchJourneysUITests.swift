@@ -236,6 +236,45 @@ final class WatchPhoneRouteUITests: WatchUITestCase, @unchecked Sendable {
         XCTAssertTrue(app.staticTexts["Plays on iPhone while it's in reach, to save Watch battery."]
             .waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["watch.options.route.watch"].isSelected)
+        // Back on the iPhone, the player's controls command the iPhone.
+        tap("watch.back")
+        assertLabel("watch.player.title", "Following the river trail")
+        assertPlaying(true)
+        tap("watch.player.toggle")
+        assertPlaying(false)
+        tap("watch.player.toggle")
+        assertPlaying(true)
+    }
+
+    /// A real Watch may need headphones before it plays: the move must still leave the iPhone's episode on the
+    /// Watch, and choosing iPhone again must hand the controls back.
+    @MainActor
+    func testPlayOnWithoutWatchAudioRouteKeepsEpisodeAndReturnsToPhone() {
+        launch(flags: ["--watch-companion-fixture", "--watch-no-audio-route"])
+        tap("watch.episode.river-trail")
+        tap("watch.episode.play")
+        assertLabel("watch.player.title", "Following the river trail")
+        assertPlaying(true)
+        tap("watch.player.options")
+        tap("watch.options.route.watch")
+        XCTAssertTrue(app.buttons["watch.issue.chooseDevice"].waitForExistence(timeout: 10))
+        tap("watch.back")
+        XCTAssertTrue(app.buttons["watch.options.route.watch"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["watch.options.route.watch"].isSelected)
+        XCTAssertTrue(app.buttons["watch.options.route.phone"].exists)
+        tap("watch.back")
+        // The episode stays on the Watch, paused where the iPhone was.
+        assertLabel("watch.player.title", "Following the river trail")
+        assertPlaying(false)
+        tap("watch.player.options")
+        tap("watch.options.route.phone")
+        XCTAssertTrue(app.staticTexts["Plays on iPhone while it's in reach, to save Watch battery."]
+            .waitForExistence(timeout: 10))
+        tap("watch.back")
+        assertLabel("watch.player.title", "Following the river trail")
+        assertPlaying(false)
+        tap("watch.player.toggle")
+        assertPlaying(true)
     }
 
     @MainActor
