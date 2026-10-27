@@ -36,6 +36,8 @@ final class WatchPlaybackProxy {
     /// they choose the iPhone again, and Play On keeps the iPhone row while WatchConnectivity reports it away
     /// (the app is inactive behind the audio route picker, for one). Lasts until relaunch.
     private(set) var prefersWatch = false
+    /// Applies the iPhone's newer copy of the shared session (`WatchCompanion`), awaiting any adoption under way.
+    @ObservationIgnored var adoptPhoneSession: @MainActor () async -> Void = {}
 
     private struct Pending {
         var state: CompanionPlaybackState
@@ -243,9 +245,10 @@ final class WatchPlaybackProxy {
     /// be relied on. Choosing it while it can't be reached says so.
     var showsPhoneRoute: Bool { session.remote != nil || session.isReachable || prefersWatch }
 
-    /// Moves playback from the iPhone to the Watch. The iPhone pauses first; the Watch then takes its episode at
-    /// the iPhone's position (`WatchPlayer.cue`), so the player shows it even while the Watch waits for
-    /// headphones, and plays it if the iPhone was playing. Nil on success; otherwise why, with the route unchanged.
+    /// Moves playback from the iPhone to the Watch. A playing iPhone pauses first; the Watch then adopts the
+    /// iPhone's session from the reply, so the iPhone's episode becomes current here with its Up Next, shown even
+    /// while the Watch then waits for headphones, and plays it if the iPhone was playing. Nil on success;
+    /// otherwise why, with the route unchanged.
     func moveToWatch() async -> String? {
         guard isPhone else { prefersWatch = true; return nil }
         guard !isBusy else { return "Wait for the iPhone to answer, then try again." }
@@ -257,8 +260,15 @@ final class WatchPlaybackProxy {
                 return session.commandError ?? "The iPhone didn't pause."
             }
         }
-        // Paused now, so the iPhone's reported position is exact.
-        await player.cue(id, at: position(at: Date()))
+        await adoptPhoneSession()
+        // An iPhone build without the shared session: its episode at the progress the Watch last heard.
+        if player.episodeID != id { await player.adopt(id) }
+        if wasPlaying, player.episodeID == id, let paused = session.remote?.position {
+            // The reply reports where the iPhone paused; its pause checkpoint may not have reached the iPhone's
+            // library, and so the session's listening state, yet. Saved here as a seek to that same position,
+            // which can't pull the paused iPhone anywhere.
+            await player.seek(to: paused)
+        }
         prefersWatch = true
         if wasPlaying { await player.play(id) }
         return nil

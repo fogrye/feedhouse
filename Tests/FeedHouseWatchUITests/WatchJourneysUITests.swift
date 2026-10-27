@@ -90,6 +90,22 @@ final class WatchLocalPlaybackUITests: WatchUITestCase, @unchecked Sendable {
         XCTAssertLessThan(app.buttons["watch.library"].frame.minY, episode.frame.minY)
     }
 
+    /// Returning to the app while it plays opens the player, wherever the listener left it.
+    @MainActor
+    func testReturningWhilePlayingOpensThePlayer() {
+        launch()
+        tap("watch.nowPlaying")
+        tap("watch.player.toggle")
+        assertPlaying(true)
+        tap("watch.back")
+        XCTAssertTrue(app.buttons["watch.library"].waitForExistence(timeout: 5))
+        XCUIDevice.shared.press(.home)
+        sleep(2)
+        app.activate()
+        assertPlaying(true)
+        XCTAssertTrue(app.buttons["watch.player.title"].exists)
+    }
+
     @MainActor
     func testPlayedAndUnplayedStatePersist() {
         launch()
@@ -224,6 +240,11 @@ final class WatchPhoneRouteUITests: WatchUITestCase, @unchecked Sendable {
                                                  object: app.buttons["watch.options.route.watch"])
         XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 10), .completed)
         XCTAssertTrue(app.buttons["watch.options.route.phone"].exists)
+        // The Watch continues the iPhone's session, Up Next included.
+        tap("watch.options.upNext")
+        XCTAssertTrue(app.buttons["watch.upNext.episode.forest-remembers"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["watch.upNext.episode.river-trail"].exists)
+        tap("watch.back")
         tap("watch.back")
         assertLabel("watch.player.title", "Following the river trail")
         assertPlaying(true)
@@ -244,6 +265,38 @@ final class WatchPhoneRouteUITests: WatchUITestCase, @unchecked Sendable {
         assertPlaying(false)
         tap("watch.player.toggle")
         assertPlaying(true)
+    }
+
+    /// When an episode ends on the Watch, the shared Up Next goes on there as it does on the iPhone.
+    @MainActor
+    func testWatchContinuesThroughUpNextWhenAnEpisodeEnds() {
+        launch(flags: ["--watch-companion-fixture"])
+        tap("watch.episode.river-trail")
+        tap("watch.episode.play")
+        assertPlaying(true)
+        tap("watch.player.options")
+        tap("watch.options.route.watch")
+        let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isSelected == true"),
+                                                 object: app.buttons["watch.options.route.watch"])
+        XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 10), .completed)
+        tap("watch.options.upNext")
+        let upNext = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'watch.upNext.episode.'"))
+        XCTAssertTrue(upNext.firstMatch.waitForExistence(timeout: 5))
+        let next = upNext.firstMatch.identifier
+        tap("watch.back")
+        tap("watch.back")
+        assertPlaying(true)
+        // The fixture episode is two minutes long.
+        for _ in 0..<4 { tap("watch.player.forward") }
+        let advanced = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label != %@", "Following the river trail"),
+            object: app.buttons["watch.player.title"]
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [advanced], timeout: 15), .completed)
+        assertPlaying(true)
+        tap("watch.player.options")
+        tap("watch.options.upNext")
+        XCTAssertFalse(app.buttons[next].waitForExistence(timeout: 2), "\(next) should be playing, not up next")
     }
 
     /// A real Watch may need headphones before it plays: the move must still leave the iPhone's episode on the

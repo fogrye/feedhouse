@@ -154,7 +154,7 @@ struct WatchSpeedPickerView: View {
     }
 }
 
-/// The queue of the current session on either device. Tapping plays on the current route (design 08d).
+/// Up Next of the shared session, as the device that plays holds it. Tapping plays on the current route (design 08d).
 struct WatchUpNextView: View {
     let playback: WatchPlaybackProxy
     @Environment(WatchNavigation.self) private var navigation
@@ -178,8 +178,7 @@ struct WatchUpNextView: View {
                                                  : "watch.upNext.episode.\(item.episodeID.guid)")
             }
             if queue.isEmpty {
-                WatchStateMessage(title: "Up Next is empty",
-                                  message: isPhone ? "Add episodes to Up Next on iPhone." : "Nothing is queued on this Watch.",
+                WatchStateMessage(title: "Up Next is empty", message: "Add episodes to Up Next on iPhone.",
                                   symbol: "list.bullet")
             }
             if let error = playback.phoneError {

@@ -12,6 +12,12 @@ final class PhoneCompanion {
     private let player: PlayerProxy
     private let controller: PlaybackController
     private let inbox: CompanionListeningInbox
+    /// The iPhone's copy of the playback session it shares with the Watch.
+    private let replica: CompanionSessionReplica
+    /// Whether the player was playing (or starting) at the last session observation; a change is a use.
+    private var wasPlaying = false
+    /// The latest session adoption; adoptions run one after another.
+    private var adoptTask: Task<Void, Never>?
     /// The content of the catalog the watch last got, and the episodes in it.
     private var lastCatalog: [Podcast]?
     private var catalogEpisodeIDs: Set<EpisodeID> = []
@@ -33,11 +39,13 @@ final class PhoneCompanion {
 
     init(library: LibraryStore, player: PlayerProxy, controller: PlaybackController) {
         let pendingKey = "FeedHouse.phone.companion.pendingListening"
+        let sessionKey = "FeedHouse.phone.companion.session"
         let activeEpisode: @MainActor () -> EpisodeID? = { [weak controller] in controller?.activeEpisodeID }
         #if DEBUG
         if ProcessInfo.processInfo.environment["FEEDHOUSE_UI_TESTING"] == "1" &&
             !ProcessInfo.processInfo.arguments.contains("--phone-companion-paired-smoke") {
             session = CompanionSession(testFixture: nil)
+            replica = CompanionSessionReplica(defaultsKey: nil, initialChangedAt: Date())
             inbox = CompanionListeningInbox(
                 library: library, defaultsKey: pendingKey, restoring: false, keepsMissingEpisodes: true,
                 activeEpisode: activeEpisode
@@ -49,6 +57,7 @@ final class PhoneCompanion {
         }
         #endif
         session = CompanionSession()
+        replica = CompanionSessionReplica(defaultsKey: sessionKey, initialChangedAt: Date())
         self.library = library
         self.player = player
         self.controller = controller
@@ -64,6 +73,9 @@ final class PhoneCompanion {
         guard !isStarted else { return }
         isStarted = true
         session.onListening = { [weak self] updates in self?.enqueue(updates) }
+        session.onSession = { [weak self] incoming in
+            Task { @MainActor [weak self] in await self?.receive(incoming) }
+        }
         session.onCommand = { [weak self] command in
             guard let self else { return CompanionReply(snapshot: nil, error: "Player unavailable.") }
             return await self.execute(command)
@@ -86,6 +98,8 @@ final class PhoneCompanion {
         }
         observePlayer()
         observeLibrary()
+        observeSession()
+        recordSession()
         publishObserved(force: true)
         Task { await inbox.apply() }
     }
@@ -123,8 +137,76 @@ final class PhoneCompanion {
             },
             rate: playback.rate, capturedAt: Date(),
             // Two decimals: finer steps than the watch can draw would only add packets.
-            volume: (outputVolume * 100).rounded() / 100
+            volume: (outputVolume * 100).rounded() / 100,
+            session: sharedSession()
         )
+    }
+
+    /// The shared session with this library's listening state of its episode, so the Watch resumes there.
+    private func sharedSession() -> CompanionPlaybackSession? {
+        guard var shared = replica.session else { return nil }
+        shared.listening = shared.episodeID.flatMap { library.episode(id: $0)?.listening }
+        return shared
+    }
+
+    private func localSession() -> CompanionSessionReplica.Local {
+        CompanionSessionReplica.Local(episodeID: player.playback.identity?.episodeID, queue: player.queue.map(\.episodeID))
+    }
+
+    /// The player's state and Up Next, not its clock: only those change the shared session.
+    private func observeSession() {
+        withObservationTracking {
+            _ = player.playback
+            _ = player.queue
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.observeSession()
+                self.recordSession()
+            }
+        }
+    }
+
+    /// Stamps the shared session when the listener changed the episode or Up Next here, or played or paused, and
+    /// publishes it: the snapshot observer may have published before this ran.
+    private func recordSession() {
+        let playing = switch player.playback.state {
+        case .loading, .buffering, .playing: true
+        case .idle, .paused, .failed: false
+        }
+        let used = playing != wasPlaying
+        wasPlaying = playing
+        guard replica.observe(localSession(), used: used, holds: { [library] in library.episode(id: $0) != nil }) != nil
+        else { return }
+        publishObserved()
+    }
+
+    /// The Watch's session: its listening state of its episode merges by its own clock, so the player opens where
+    /// the Watch is; when the session is newer and this player isn't playing, its episode and Up Next replace
+    /// this player's. Taking them has no suspension point, so no change made here can fall between.
+    func receive(_ incoming: CompanionPlaybackSession) async {
+        let previous = adoptTask
+        let task = Task {
+            await previous?.value
+            await self.adopt(incoming)
+        }
+        adoptTask = task
+        await task.value
+    }
+
+    private func adopt(_ incoming: CompanionPlaybackSession) async {
+        if let id = incoming.episodeID, let listening = incoming.listening,
+           (listening.updatedAt ?? .distantPast) > (library.episode(id: id)?.listening.updatedAt ?? .distantPast) {
+            inbox.enqueue([CompanionListeningUpdate(episodeID: id, state: listening)])
+            await inbox.apply()
+        }
+        // A change made here that the observer hasn't recorded yet is newer; record it before comparing.
+        recordSession()
+        guard replica.isNewer(incoming), controller.activeEpisodeID == nil else { return }
+        controller.adoptSession(current: incoming.episodeID, upcoming: incoming.queue)
+        replica.adopted(incoming, local: localSession())
+        Diagnostics.log(.companion, "Took the Watch's session: \(incoming.queue.count) up next, \(CompanionSession.appState)")
+        publishObserved(force: true)
     }
 
     private func observePlayer() {
@@ -269,6 +351,8 @@ final class PhoneCompanion {
             catalogEpisodeIDs.formUnion(fitted.episodeIDs)
             return CompanionReply(snapshot: nil, error: nil, page: fitted)
         }
+        // Stamped now rather than by the observer, so the reply already carries this use of the session.
+        recordSession()
         if let error = player.actionError {
             publishObserved(force: true)
             return CompanionReply(snapshot: snapshot(), error: String(describing: error))

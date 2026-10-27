@@ -33,6 +33,8 @@ struct CompanionRemoteSnapshot: Codable, Equatable, Sendable {
     var capturedAt: Date?
     /// The iPhone's output volume (0–1), so the watch can show the level its Crown sets; absent from older builds.
     var volume: Double?
+    /// The iPhone's copy of the shared session; absent from builds that predate it.
+    var session: CompanionPlaybackSession?
 }
 
 enum CompanionCommand: Codable, Sendable {
@@ -65,6 +67,8 @@ struct CompanionReply: Codable {
 private enum CompanionPacket: Codable {
     case remote(CompanionRemoteSnapshot)
     case listening([CompanionListeningUpdate])
+    /// The Watch's copy of the shared session; the iPhone's travels in its snapshots.
+    case session(CompanionPlaybackSession)
 }
 
 @MainActor @Observable
@@ -102,6 +106,11 @@ final class CompanionSession {
     @ObservationIgnored var onCatalog: (@MainActor (CompanionCatalog) -> Void)? {
         didSet { deliverPendingCatalog() }
     }
+    /// The other device's copy of the shared session, from its snapshots (iPhone) or session packets (Watch).
+    /// Only the newest one waiting is kept.
+    @ObservationIgnored var onSession: (@MainActor (CompanionPlaybackSession) -> Void)? {
+        didSet { deliverPendingSession() }
+    }
     @ObservationIgnored var onCommand: (@MainActor (CompanionCommand) async -> CompanionReply)?
     /// `true` after session activation or a new watch install, when the other side may have nothing yet;
     /// `false` when the paired device only came back into reach.
@@ -118,6 +127,7 @@ final class CompanionSession {
     @ObservationIgnored private var counterpartFailed = false
     @ObservationIgnored private var pendingListening: [CompanionListeningUpdate] = []
     @ObservationIgnored private var pendingCatalog: CompanionCatalog?
+    @ObservationIgnored private var pendingSession: CompanionPlaybackSession?
     /// Nil when no activation is waiting; otherwise whether any waiting one was for a new session.
     @ObservationIgnored private var pendingActivation: Bool?
     #if DEBUG
@@ -133,6 +143,7 @@ final class CompanionSession {
         connectivity = nil
         testFixtureEnabled = true
         remote = testFixture
+        pendingSession = testFixture?.session
     }
     #endif
 
@@ -171,6 +182,21 @@ final class CompanionSession {
         guard let connectivity, canDeliver else { return }
         do {
             let packet = try JSONEncoder().encode(CompanionPacket.remote(snapshot))
+            try connectivity.updateApplicationContext(["packet": packet])
+            if connectivity.isReachable {
+                connectivity.sendMessage(["packet": packet], replyHandler: nil, errorHandler: { @Sendable _ in })
+            }
+        } catch {
+            transportError = error.localizedDescription
+        }
+    }
+
+    /// The Watch's copy of the shared session, like the iPhone's snapshot: application context for background
+    /// delivery, so the iPhone gets it when its app next runs, and a message while the iPhone is reachable.
+    func publishSession(_ session: CompanionPlaybackSession) {
+        guard let connectivity, canDeliver else { return }
+        do {
+            let packet = try JSONEncoder().encode(CompanionPacket.session(session))
             try connectivity.updateApplicationContext(["packet": packet])
             if connectivity.isReachable {
                 connectivity.sendMessage(["packet": packet], replyHandler: nil, errorHandler: { @Sendable _ in })
@@ -245,7 +271,10 @@ final class CompanionSession {
             }
             let reply = CompanionFixtureCommands.apply(command, to: current)
             commandError = reply.error
-            if reply.error == nil { remote = reply.snapshot }
+            if reply.error == nil {
+                remote = reply.snapshot
+                receiveSession(reply.snapshot?.session)
+            }
             return reply.error == nil
         }
         #endif
@@ -267,7 +296,10 @@ final class CompanionSession {
             let acknowledgement = try JSONDecoder().decode(CompanionReply.self, from: data)
             commandError = acknowledgement.error
             guard acknowledgement.error == nil else { return false }
-            if let snapshot = acknowledgement.snapshot { remote = snapshot }
+            if let snapshot = acknowledgement.snapshot {
+                remote = snapshot
+                receiveSession(snapshot.session)
+            }
             return true
         } catch {
             commandError = error.localizedDescription
@@ -416,6 +448,19 @@ final class CompanionSession {
         onCatalog(catalog)
     }
 
+    private func receiveSession(_ session: CompanionPlaybackSession?) {
+        guard let session else { return }
+        if let pending = pendingSession, pending.changedAt > session.changedAt { return }
+        pendingSession = session
+        deliverPendingSession()
+    }
+
+    private func deliverPendingSession() {
+        guard let onSession, let session = pendingSession else { return }
+        pendingSession = nil
+        onSession(session)
+    }
+
     fileprivate func receive(_ data: Data) {
         do {
             switch try JSONDecoder().decode(CompanionPacket.self, from: data) {
@@ -423,9 +468,12 @@ final class CompanionSession {
                 // Messages and application context can arrive out of order.
                 if let incoming = snapshot.capturedAt, let current = remote?.capturedAt, incoming < current { return }
                 remote = snapshot
+                receiveSession(snapshot.session)
             case .listening(let updates):
                 pendingListening += updates
                 deliverPendingListening()
+            case .session(let session):
+                receiveSession(session)
             }
         } catch { transportError = error.localizedDescription }
     }
@@ -662,6 +710,7 @@ enum CompanionFixtureCommands {
             }
             next.state = playing ? .paused : .playing
             next.isPlaying = !playing
+            next.session = session(of: next, at: now)
         case .skip(let seconds):
             guard current.episodeID != nil, seconds.isFinite, seconds != 0 else {
                 return .init(snapshot: current, error: "Nothing is available to skip.")
@@ -711,7 +760,17 @@ enum CompanionFixtureCommands {
         next.position = position
         next.isPlaying = true
         next.state = .playing
+        next.session = session(of: next, at: Date())
         return CompanionReply(snapshot: next, error: nil)
+    }
+
+    /// Like the iPhone, playing, pausing or choosing an episode makes its session the newest.
+    static func session(of snapshot: CompanionRemoteSnapshot, at date: Date) -> CompanionPlaybackSession {
+        CompanionPlaybackSession(
+            episodeID: snapshot.episodeID,
+            queue: QueueState(current: snapshot.episodeID, upcoming: snapshot.queue.map(\.episodeID)).upcoming,
+            changedAt: date
+        )
     }
 }
 #endif

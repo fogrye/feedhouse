@@ -181,6 +181,8 @@ private enum Action: CustomStringConvertible {
     case remote(Ref, position: Int)
     /// A paired Watch's listening update for the episode.
     case companion(Ref, position: Int)
+    /// A paired Watch's newer playback session, which `PhoneCompanion` takes only while the player is stopped.
+    case watchSession(Ref, upNext: [Ref])
     /// A subscription change pulled from the sync server.
     case serverSubscription(show: Int, subscribed: Bool)
     /// What the download service records once a download finishes, and when one is removed.
@@ -214,6 +216,7 @@ private enum Action: CustomStringConvertible {
         case let .refresh(show, change): "refresh show \(show), which \(change)"
         case let .remote(ref, position): "remote play \(ref) at \(position)s"
         case let .companion(ref, position): "Watch update \(ref) at \(position)s"
+        case let .watchSession(ref, upNext): "Watch session \(ref), Up Next \(upNext)"
         case let .serverSubscription(show, subscribed): "server \(subscribed ? "adds" : "removes") show \(show)"
         case .download(let ref): "download \(ref)"
         case .removeDownload(let ref): "remove the download of \(ref)"
@@ -455,7 +458,7 @@ private final class SequenceApp {
         let queued = queue.randomElement(using: &rng).map(ref) ?? episode
         let show = Int.random(in: 0..<shows.count, using: &rng)
         let duration = store.episode(id: id(episode))?.duration.map(Int.init) ?? 600
-        switch Int.random(in: 0..<108, using: &rng) {
+        switch Int.random(in: 0..<110, using: &rng) {
         case 0..<12: return .play(episode)
         case 12..<14: return .playAt(episode, Int.random(in: 0...duration, using: &rng))
         case 14..<19: return .playQueued(queued)
@@ -486,6 +489,9 @@ private final class SequenceApp {
         case 99..<100: return .removeDownload(store.downloads.keys.randomElement(using: &rng).map(ref) ?? episode)
         case 100..<102: return .serverSubscription(show: show, subscribed: Bool.random(using: &rng))
         case 102..<104: return all.filter(\.isPlayed).randomElement(using: &rng).map { Action.playThenPause(ref($0.id)) } ?? .play(episode)
+        case 104..<106:
+            let upNext = (0..<Int.random(in: 0...3, using: &rng)).map { _ in ref(all.randomElement(using: &rng)!.id) }
+            return .watchSession(episode, upNext: upNext)
         default: return .relaunch(background: Bool.random(using: &rng))
         }
     }
@@ -582,6 +588,8 @@ private final class SequenceApp {
             try await pullRemotePlay(id(ref), position: position)
         case let .companion(ref, position):
             try await receiveCompanionUpdate(id(ref), position: position)
+        case let .watchSession(ref, upNext):
+            controller.adoptSession(current: id(ref), upcoming: upNext.map(id))
         case let .serverSubscription(show, subscribed):
             syncCursor += 1
             _ = try await store.commitRemoteSubscriptions(

@@ -40,7 +40,6 @@ struct WatchHomeView: View {
                         WatchGlassIcon(symbol: "waveform", tint: WatchStyle.accent)
                     }
                     .buttonStyle(.plain)
-                    .watchTrailingBarItem()
                     .accessibilityLabel("Now Playing")
                     .accessibilityIdentifier("watch.nowPlaying")
                 }

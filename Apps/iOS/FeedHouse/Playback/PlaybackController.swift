@@ -390,6 +390,24 @@ final class PlaybackController {
         publish()
     }
 
+    /// The Watch's newer copy of the shared session, while this player isn't playing: its episode becomes current,
+    /// paused at its saved progress, and its Up Next, less episodes this library doesn't have, replaces this one.
+    /// The replaced episode gets no checkpoint: nothing played here since its last one.
+    func adoptSession(current episodeID: EpisodeID?, upcoming: [EpisodeID]) {
+        guard activeEpisodeID == nil else { return }
+        let known = upcoming.filter { library.episode(id: $0) != nil }
+        if let episodeID, episodeID != current?.episodeID, let source = source(for: episodeID) {
+            queue = QueueState(current: episodeID, upcoming: known)
+            start(source, position: source.restoredPosition, shouldPlay: false, capturePreviousPosition: false)
+            return
+        }
+        let updated = QueueState(current: queue.current, upcoming: known)
+        guard updated != queue else { return }
+        queue = updated
+        persist()
+        publish()
+    }
+
     func saveForBackground() {
         statisticsCheckpoint()
         listeningStatistics.flush()

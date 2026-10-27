@@ -45,6 +45,7 @@ private struct WatchRootView: View {
     let companion: WatchCompanion
     @State private var navigation = WatchNavigation()
     @State private var handingOff = false
+    @Environment(\.scenePhase) private var scenePhase
 
     private var playback: WatchPlaybackProxy { companion.playback }
 
@@ -83,6 +84,29 @@ private struct WatchRootView: View {
         }
         .onChange(of: playback.isReachable, initial: true) { _, _ in handoffIfNeeded() }
         .onChange(of: playback.watchPlayingEpisode) { _, _ in handoffIfNeeded() }
+        .task { await showPlayerIfPlaying() }
+        .onChange(of: scenePhase) { previous, phase in
+            if phase == .active, previous == .background { Task { await showPlayerIfPlaying() } }
+        }
+    }
+
+    /// Opened while something plays, on either device: the player is what the listener came for. Only a launch
+    /// or a return from the background counts, not a wrist raise, which only wakes the app. The iPhone's state
+    /// arrives a moment after the app opens, so this watches for 2 s, and gives up once the listener navigates.
+    private func showPlayerIfPlaying() async {
+        let path = navigation.path
+        for _ in 0..<10 {
+            guard navigation.path == path, path.last != .player, path.last != .playbackIssue else { return }
+            if playback.state.isPlayingOrStarting {
+                if let index = path.lastIndex(of: .player) {
+                    navigation.path.removeSubrange((index + 1)...)
+                } else {
+                    navigation.path.append(.player)
+                }
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(200))
+        }
     }
 
     private func handoffIfNeeded() {

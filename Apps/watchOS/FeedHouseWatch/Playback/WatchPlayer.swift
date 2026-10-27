@@ -187,23 +187,20 @@ final class WatchPlayer {
         }
     }
 
-    /// Makes `id` the Watch's paused episode at `start` without activating audio, for playback moving here from
-    /// the iPhone: the player shows it at once, also while the Watch then waits for headphones, and Play or
-    /// Choose Device starts it from there. The position is saved as a seek, so relaunch and the iPhone see it.
-    func cue(_ id: EpisodeID, at start: TimeInterval) async {
-        guard let episode = library.episode(id: id) else { return }
+    /// Makes `id` the Watch's paused episode at its saved progress, without activating audio or saving progress:
+    /// the shared session moved here from the iPhone, whose listening state already merged. The player shows it
+    /// at once, also while the Watch then waits for headphones; Play or Choose Device starts it from there.
+    func adopt(_ id: EpisodeID) async {
+        guard !isPlaying, !isLoading, let episode = library.episode(id: id) else { return }
+        guard episodeID != id || library.session.current != id else { return }
         generation &+= 1
         let currentGeneration = generation
         requestedEpisodeID = nil
-        isLoading = false
-        engine.pause()
-        isPlaying = false
-        if episodeID != id { await checkpoint(reason: .switchEpisode) }
-        guard currentGeneration == generation else { return }
         issue = nil
         error = nil
         selection = nil
         episodeID = id
+        let start = episode.isPlayed ? 0 : episode.progress
         position = start
         duration = episode.duration ?? 0
         let localURL = downloads.localURL(for: id)
@@ -211,9 +208,9 @@ final class WatchPlayer {
         // A stream is created only once audio is active (`play`), so none is kept from the previous episode.
         if let localURL { install(url: localURL, at: start) } else { removeItem() }
         do {
-            selection = try await library.selectPlaybackEpisode(id, position: start)
+            let selected = try await library.selectPlaybackEpisode(id)
             guard currentGeneration == generation else { return }
-            await checkpoint(reason: .seek)
+            selection = selected
         } catch {
             guard currentGeneration == generation else { return }
             self.error = error.localizedDescription
@@ -288,8 +285,14 @@ final class WatchPlayer {
     }
 
     func skip(_ seconds: TimeInterval) async {
-        guard seconds.isFinite, episodeID != nil, !isLoading else { return }
-        let target = max(0, min(duration > 0 ? duration : .greatestFiniteMagnitude, position + seconds))
+        guard seconds.isFinite else { return }
+        await seek(to: position + seconds)
+    }
+
+    /// Saved as a seek, so the cursor can move back.
+    func seek(to requested: TimeInterval) async {
+        guard requested.isFinite, episodeID != nil, !isLoading else { return }
+        let target = max(0, min(duration > 0 ? duration : .greatestFiniteMagnitude, requested))
         await seekEngine(to: target)
         position = target
         await checkpoint(reason: .seek)
@@ -509,12 +512,22 @@ final class WatchPlayer {
         return false
     }
 
+    /// Up Next continues on the Watch as it does on the iPhone: the next episode it holds starts.
     private func finish() async {
-        guard episodeID != nil else { return }
+        guard let id = episodeID else { return }
         isPlaying = false
         position = duration
         await checkpoint(reason: .ended)
         updateNowPlaying()
+        let next = QueueRules.complete(id, in: QueueState(current: id, upcoming: library.session.queue))
+        guard let nextID = next.current, nextID != id else { return }
+        do {
+            try await library.setQueue(next.upcoming)
+        } catch {
+            self.error = error.localizedDescription
+            return
+        }
+        await play(nextID)
     }
 
     private func configureAudio() async throws {

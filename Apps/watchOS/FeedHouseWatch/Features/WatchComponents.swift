@@ -473,8 +473,9 @@ extension DownloadItemState {
 
 /// The design's one-row navigation bar (Watch/Nav Bar/Root, Child, Back Only) on the system bar, which every
 /// screen keeps visible so pushes and pops never toggle it: a glass back button with the accent title beside
-/// it, and the system clock at the trailing edge. Screens with a trailing control (`watchTrailingBarItem`)
-/// get the clock centred between the two, as in Watch/Nav Bar/Player.
+/// it, and the system clock at the trailing edge. Screens with a trailing control get the clock centred
+/// between the two, as in Watch/Nav Bar/Player. Both controls stay inside their bar slots: the glass grows
+/// while pressed, and shifted out of its slot it ran into the rounded corner and was cut off at the slot's edge.
 ///
 /// watchOS shows one leading toolbar item and puts a native title under the clock, so the title lives in the
 /// back button's label: tapping it goes back too.
@@ -497,11 +498,10 @@ private struct WatchHeaderModifier: ViewModifier {
                             }
                         }
                         .buttonStyle(.plain)
-                        .offset(x: -10, y: -8)
                         .accessibilityLabel("Back")
                         .accessibilityIdentifier("watch.back")
                     } else {
-                        titleText.offset(x: 2, y: -8)
+                        titleText.offset(x: 2)
                     }
                 }
             }
@@ -522,10 +522,5 @@ private struct WatchHeaderModifier: ViewModifier {
 extension View {
     func watchHeader(_ title: String? = nil, showsBack: Bool = true) -> some View {
         modifier(WatchHeaderModifier(title: title, showsBack: showsBack))
-    }
-
-    /// Moves a trailing toolbar item onto the clock's line, like the leading item.
-    func watchTrailingBarItem() -> some View {
-        offset(x: 10, y: -8)
     }
 }

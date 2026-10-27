@@ -30,12 +30,18 @@ class WatchUITestCase: XCTestCase, @unchecked Sendable {
     }
 
     /// Screens are short, non-lazy scroll views: the element exists once the screen loads and at most a
-    /// few swipes bring it on screen.
+    /// few swipes bring it on screen. A row scrolled partly under the navigation bar counts as off screen: a tap
+    /// there lands on Back.
     @MainActor
     func scrollTo(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertTrue(element.waitForExistence(timeout: 10), "Missing \(element): \(app.debugDescription)",
                       file: file, line: line)
-        for _ in 0..<3 where !element.isHittable {
+        let header = app.navigationBars.firstMatch
+        func underHeader() -> Bool {
+            guard header.exists, !header.buttons[element.identifier].exists else { return false }
+            return element.frame.minY < header.frame.maxY
+        }
+        for _ in 0..<3 where !element.isHittable || underHeader() {
             if element.frame.maxY < app.frame.midY { app.swipeDown() } else { app.swipeUp() }
         }
     }

@@ -81,7 +81,6 @@ struct WatchPlayerView: View {
                     WatchGlassIcon(symbol: "ellipsis", size: 20, weight: .bold)
                 }
                 .buttonStyle(.plain)
-                .watchTrailingBarItem()
                 .accessibilityLabel("Playback Options")
                 .accessibilityIdentifier("watch.player.options")
             }
