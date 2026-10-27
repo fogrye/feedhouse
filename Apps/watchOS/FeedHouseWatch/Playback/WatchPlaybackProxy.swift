@@ -36,12 +36,6 @@ final class WatchPlaybackProxy {
     @ObservationIgnored private var holdRelease: Task<Void, Never>?
     @ObservationIgnored private var isAppActive = true
     @ObservationIgnored private var wasLinkReachable: Bool
-    /// When the app went inactive on the iPhone's route. The iPhone's position doesn't advance past it until a
-    /// snapshot captured later arrives, the link shows nothing was missed (`settleFreeze()`), or the hold ends.
-    private var frozenAt: Date?
-    /// The link went down at some point while frozen, so a pause or seek on the iPhone may not have arrived.
-    @ObservationIgnored private var linkDroppedWhileFrozen = false
-    @ObservationIgnored private var unfreezeFallback: Task<Void, Never>?
     /// The listener moved playback to the Watch from Play On; a reachable iPhone no longer takes it over until
     /// they choose the iPhone again, and Play On keeps the iPhone row while WatchConnectivity reports it away
     /// (the app is inactive behind the audio route picker, for one). Lasts until relaunch.
@@ -125,17 +119,16 @@ final class WatchPlaybackProxy {
     var volume: Double? { isPhone ? session.remote?.volume : player.volume }
 
     /// The playback position at `now`. The iPhone's is its last reported position advanced by wall-clock time
-    /// while it plays (a snapshot without `capturedAt` stays as reported), but not past `frozenAt`; the Watch's
-    /// is read live from its engine. Only the readout leaf calls this, so only it redraws with the clock.
+    /// while it plays (a snapshot without `capturedAt` stays as reported); the Watch's is read live from its
+    /// engine. Only the readout leaf calls this, so only it redraws with the clock. Always On keeps extrapolating,
+    /// as Apple's Always On guidance asks; if the iPhone paused meanwhile, its next snapshot corrects the ring in
+    /// one step on wake (nothing animates).
     func position(at now: Date) -> TimeInterval {
         guard isPhone else { return player.livePosition }
         guard selecting == nil else { return 0 }
         let base = pending?.position ?? session.remote?.position ?? 0
         let stamp = pending?.at ?? session.remote?.capturedAt
-        // While frozen the clock stops at the moment the app went inactive: the iPhone may have paused since,
-        // and the always-on screen is rendered ahead of time.
-        let clock = frozenAt.map { min(now, $0) } ?? now
-        let advanced = state == .playing ? base + max(0, clock.timeIntervalSince(stamp ?? clock)) * rate : base
+        let advanced = state == .playing ? base + max(0, now.timeIntervalSince(stamp ?? now)) * rate : base
         return min(max(advanced, 0), duration > 0 ? duration : .infinity)
     }
 
@@ -241,35 +234,25 @@ final class WatchPlaybackProxy {
     /// inactive, and for `wakeGrace` once it is active. A link that returns ends the hold at once.
     ///
     /// Called from the application delegate, which runs before WatchConnectivity's reachability callback
-    /// reaches the main actor. The position also freezes here (`position(at:)`).
+    /// reaches the main actor.
     func applicationWillResignActive() {
         isAppActive = false
         holdRelease?.cancel()
         holdRelease = nil
-        unfreezeFallback?.cancel()
-        unfreezeFallback = nil
         guard isPhone else { return }
         startHold(reason: "app inactive")
-        if frozenAt == nil {
-            frozenAt = Date()
-            linkDroppedWhileFrozen = !session.isReachable
-            Logger.companion.notice("iPhone position frozen: app inactive")
-        }
     }
 
     func applicationDidBecomeActive() {
         isAppActive = true
-        settleFreeze()
         guard holdsPhoneRoute else { return }
         if session.isReachable { endHold(reason: "link up on activation") } else { scheduleRelease() }
     }
 
-    /// Re-registered after every change, as `WatchCompanion` does: the link and the iPhone's newest snapshot are
-    /// the only inputs to the hold and the freeze.
+    /// Re-registered after every change, as `WatchCompanion` does: the link is the only input to the hold.
     private func observeLink() {
         withObservationTracking {
             _ = session.isReachable
-            _ = session.remote?.capturedAt
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 self?.linkChanged()
@@ -287,39 +270,6 @@ final class WatchPlaybackProxy {
         } else if wasReachable, !prefersWatch, !(player.isPlaying || player.isLoading) {
             startHold(reason: "link down")
         }
-        guard let frozenAt else { return }
-        if !reachable { linkDroppedWhileFrozen = true }
-        if let captured = session.remote?.capturedAt, captured > frozenAt {
-            unfreeze(reason: "fresh snapshot")
-        } else {
-            settleFreeze()
-        }
-    }
-
-    /// Ends a freeze once the app is active with the link up. A link that never dropped delivered any pause or
-    /// seek as it happened, so the extrapolation was right all along. One that dropped and returned brings a
-    /// fresh snapshot, since the iPhone publishes on reconnection; when none newer than the freeze arrives within
-    /// 2 s (an iPhone build without `capturedAt`, clock skew), the freeze ends anyway.
-    private func settleFreeze() {
-        guard frozenAt != nil, isAppActive, session.isReachable else { return }
-        guard linkDroppedWhileFrozen else {
-            unfreeze(reason: "link stayed up")
-            return
-        }
-        guard unfreezeFallback == nil else { return }
-        unfreezeFallback = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(2))
-            guard !Task.isCancelled else { return }
-            self?.unfreeze(reason: "link back without a newer snapshot")
-        }
-    }
-
-    private func unfreeze(reason: String) {
-        unfreezeFallback?.cancel()
-        unfreezeFallback = nil
-        guard frozenAt != nil else { return }
-        frozenAt = nil
-        Logger.companion.notice("iPhone position unfrozen: \(reason, privacy: .public)")
     }
 
     private func startHold(reason: String) {
@@ -338,8 +288,6 @@ final class WatchPlaybackProxy {
         guard holdsPhoneRoute else { return }
         holdsPhoneRoute = false
         Logger.companion.notice("iPhone route released: \(reason, privacy: .public)")
-        // The Watch's own state is shown from here, so a frozen iPhone position has nothing left to guard.
-        if !session.isReachable { unfreeze(reason: "route released") }
     }
 
     private func scheduleRelease() {

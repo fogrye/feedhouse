@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import OSLog
 
 @MainActor
 final class AVPlayerPlaybackEngine: PlaybackEngine {
@@ -199,7 +200,8 @@ final class AVPlayerPlaybackEngine: PlaybackEngine {
         do {
             try AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
         } catch {
-            // AVPlayer can still play with the system's existing audio session configuration.
+            // AVPlayer can still play with the system's existing audio session configuration; say so in the log.
+            Logger.playback.error("audio session category failed: \(error.localizedDescription, privacy: .public)")
         }
     }
 

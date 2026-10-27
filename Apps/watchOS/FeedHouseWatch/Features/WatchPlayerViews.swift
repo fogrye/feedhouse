@@ -6,6 +6,7 @@ struct WatchPlayerView: View {
     let runtime: WatchRuntime
     let companion: WatchCompanion
     @Environment(WatchNavigation.self) private var navigation
+    @Environment(\.isLuminanceReduced) private var isLuminanceReduced
 
     private var playback: WatchPlaybackProxy { companion.playback }
     private var compact: Bool { WKInterfaceDevice.current().screenBounds.width < 180 }
@@ -28,6 +29,8 @@ struct WatchPlayerView: View {
                 artwork
                     .frame(width: compact ? 50 : 68, height: compact ? 50 : 68)
                     .clipShape(RoundedRectangle(cornerRadius: compact ? 10 : 12))
+                    // Always On: dim large bright content (Apple, "Designing your app for the Always On state").
+                    .opacity(isLuminanceReduced ? 0.75 : 1)
                     .allowsHitTesting(false)
                     .accessibilityLabel("Podcast artwork")
                     .accessibilityIdentifier("watch.player.artwork")
@@ -113,7 +116,7 @@ struct WatchPlayerView: View {
             Button {
                 navigation.path.append(playback.isPhone ? .upNext : .episode(id))
             } label: {
-                WatchMarqueeText(text: title, font: .system(size: compact ? 15 : 17, weight: .semibold))
+                WatchMarqueeText(text: title, font: WatchFont.playerTitle(compact: compact))
                     .id(id)
                     .contentShape(Rectangle())
             }
@@ -171,7 +174,9 @@ struct WatchPlayerView: View {
                         .contentTransition(.symbolEffect(.replace))
                         .frame(width: primarySize, height: primarySize)
                 }
-                .background(WatchStyle.primary, in: Circle())
+                // Always On: a dimmed fill with an outline instead of the solid accent disc.
+                .background(WatchStyle.primary.opacity(isLuminanceReduced ? 0.6 : 1), in: Circle())
+                .overlay(Circle().stroke(WatchStyle.primary, lineWidth: isLuminanceReduced ? 1.5 : 0))
                 .accessibilityLabel(toggleLabel)
                 .accessibilityIdentifier("watch.player.toggle")
                 .accessibilityValue(state.isPlayingOrStarting ? "Playing" : "Paused")
@@ -195,6 +200,8 @@ struct WatchPlayerView: View {
 
 /// When a readout redraws on its own: `first` seconds from now, then every `every` seconds, or once for a static
 /// view. A paused player needs no schedule: observation redraws the readout when the state or position changes.
+/// While always-on the system lowers the rate on its own (up to once a second with the Watch's audio session,
+/// about once a minute otherwise); the schedule doesn't second-guess it.
 struct WatchReadoutSchedule: TimelineSchedule {
     struct Cadence: Equatable {
         let first: TimeInterval
@@ -221,12 +228,12 @@ struct WatchReadoutSchedule: TimelineSchedule {
 ///
 /// The ring has about 480 pixels of circumference, so it only moves when the position has advanced by
 /// `duration / 480`; the time left changes once a minute of media. Nothing animates: a jump (seek, wake, a
-/// correction from the iPhone) lands at once instead of sweeping backwards. Always-on updates once a minute.
+/// correction from the iPhone) lands at once instead of sweeping backwards. Always On keeps this schedule and the
+/// system decides how often it renders.
 private struct WatchPlaybackReadout: View {
     enum Kind { case ring, remaining }
     let kind: Kind
     let playback: WatchPlaybackProxy
-    @Environment(\.isLuminanceReduced) private var isLuminanceReduced
 
     var body: some View {
         TimelineView(schedule) { context in
@@ -242,7 +249,6 @@ private struct WatchPlaybackReadout: View {
     private var schedule: WatchReadoutSchedule {
         // Without a duration the ring and the time left have nothing to show moving.
         guard playback.state == .playing, playback.duration > 0 else { return .once }
-        if isLuminanceReduced { return .everyMinute }
         let rate = max(playback.rate, 0.1)
         switch kind {
         case .ring:

@@ -65,6 +65,10 @@ enum WatchFont {
     static var metaMedium: Font { .footnote.weight(.medium) }     // Medium 14
     static var section: Font { scaled(13, .footnote, reference: 14, weight: .semibold) }
     static var contentTitle: Font { scaled(19, .title3, reference: 20, weight: .semibold) }
+    /// The player's title: 17pt semibold, 15pt on compact watches, scaled with the user's text size.
+    static func playerTitle(compact: Bool) -> Font {
+        compact ? scaled(15, .headline, reference: 17, weight: .semibold) : title
+    }
     /// Row titles use a 21pt line height; SF Compact 17 sets 19.5 by default.
     static let rowTitleLineSpacing: CGFloat = 1.5
 
