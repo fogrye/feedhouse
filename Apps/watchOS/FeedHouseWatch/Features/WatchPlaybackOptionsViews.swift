@@ -1,4 +1,5 @@
 import SwiftUI
+import WatchKit
 import FeedHouseCore
 
 /// Speed, Up Next and the current output for whichever device is playing (design 08).
@@ -81,76 +82,116 @@ struct WatchPlaybackOptionsView: View {
     }
 }
 
-/// Digital Crown speed picker, 0.5–2× in 0.25 steps. Done applies; Back cancels (design 08b).
+/// Crown speed picker (design 08b, 08e): 0.1 steps from 0.5× to 3×, applied as it turns so the listener hears it,
+/// with the time left at that speed under the number. A fast spin skips to the next preset (the long ticks).
+/// Back closes; there is no Done.
 struct WatchSpeedPickerView: View {
     let playback: WatchPlaybackProxy
-    @Environment(WatchNavigation.self) private var navigation
-    @State private var crown: Double = 2
+    @State private var crown: Double = 5
+    @State private var lastStep = Date.distantPast
+    @State private var apply: Task<Void, Never>?
     @FocusState private var focused: Bool
 
     private let options = CompanionPlaybackRate.options
     private var index: Int { min(max(Int(crown.rounded()), 0), options.count - 1) }
+    private var rate: Double { options[index] }
 
     var body: some View {
-        // Watch/Picker/Speed: 176 × 96 at 16pt margins; values on a 22/23/22pt rhythm.
-        WatchPage(spacing: 0) {
-            WatchSectionHeader("Playback Speed", isFirst: true)
-                .padding(.bottom, 8)
-            VStack(spacing: 8) {
-                neighbour(index - 1)
-                Text(WatchStyle.rate(options[index]))
-                    .font(WatchFont.contentTitle)
-                    .frame(height: 23)
+        ZStack(alignment: .trailing) {
+            VStack(spacing: 2) {
+                Text(WatchStyle.rate(rate))
+                    .font(.system(size: 56, weight: .semibold, design: .default).monospacedDigit())
                     .contentTransition(.numericText())
-                neighbour(index + 1)
+                    .minimumScaleFactor(0.6)
+                    .lineLimit(1)
+                Text(timeLeft)
+                    .font(WatchFont.body)
+                    .foregroundStyle(.secondary)
             }
-            .frame(maxWidth: .infinity, minHeight: 96)
-            .background(WatchStyle.platter, in: RoundedRectangle(cornerRadius: WatchStyle.rowRadius))
-            .overlay(RoundedRectangle(cornerRadius: WatchStyle.rowRadius)
-                .strokeBorder(focused ? WatchStyle.accent : WatchStyle.hairline, lineWidth: focused ? 2 : 0.5))
-            .focusable()
-            .focused($focused)
-            .digitalCrownRotation($crown, from: 0, through: Double(options.count - 1), by: 1,
-                                  sensitivity: .low, isContinuous: false, isHapticFeedbackEnabled: true)
-            .animation(.snappy, value: index)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Playback Speed")
-            .accessibilityValue(WatchStyle.rate(options[index]))
-            .accessibilityAdjustableAction { direction in
-                switch direction {
-                case .increment: crown = Double(min(index + 1, options.count - 1))
-                case .decrement: crown = Double(max(index - 1, 0))
-                @unknown default: break
-                }
-            }
-            .accessibilityIdentifier("watch.speed.picker")
-            .padding(.horizontal, 8)
-            .padding(.bottom, 12)
-            Button("Done") {
-                Task {
-                    await playback.setRate(options[index])
-                    if navigation.path.last == .speed { navigation.path.removeLast() }
-                }
-            }
-            .buttonStyle(.watchPrimary)
-            .disabled(playback.isBusy)
-            .accessibilityIdentifier("watch.speed.done")
+            .frame(maxWidth: .infinity)
+            WatchSpeedRuler(value: crown, count: options.count,
+                            presets: Set(CompanionPlaybackRate.presets.map(CompanionPlaybackRate.nearestIndex(to:))))
+                .frame(width: 26)
         }
-        .watchHeader()
+        .padding(.horizontal, 15)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .focusable()
+        .focused($focused)
+        .digitalCrownRotation($crown, from: 0, through: Double(options.count - 1), by: 1,
+                              sensitivity: .medium, isContinuous: false, isHapticFeedbackEnabled: true)
+        .onChange(of: index) { old, new in step(from: old, to: new) }
+        .animation(.snappy, value: index)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Playback Speed")
+        .accessibilityValue(WatchStyle.rate(rate))
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: crown = Double(min(index + 1, options.count - 1))
+            case .decrement: crown = Double(max(index - 1, 0))
+            @unknown default: break
+            }
+        }
+        .accessibilityIdentifier("watch.speed.picker")
+        .watchHeader("Speed")
         .onAppear {
-            let current = playback.rate
-            crown = Double(options.firstIndex(of: current) ?? options.firstIndex(of: 1) ?? 0)
+            crown = Double(CompanionPlaybackRate.nearestIndex(to: playback.rate))
             focused = true
         }
     }
 
-    @ViewBuilder
-    private func neighbour(_ offset: Int) -> some View {
-        Text(options.indices.contains(offset) ? WatchStyle.rate(options[offset]) : " ")
-            .font(WatchFont.body)
-            .frame(height: 22)
-            .foregroundStyle(.secondary)
-            .onTapGesture { if options.indices.contains(offset) { crown = Double(offset) } }
+    private var timeLeft: String {
+        let remaining = max(0, playback.duration - playback.position(at: Date())) / rate
+        return "\(max(1, Int((remaining / 60).rounded()))) min left"
+    }
+
+    /// Steps closer than 60 ms apart are a fast spin: it lands on the next preset, with a stronger tap.
+    private func step(from old: Int, to new: Int) {
+        let now = Date()
+        defer { lastStep = now }
+        if abs(new - old) == 1, now.timeIntervalSince(lastStep) < 0.06 {
+            let presets = CompanionPlaybackRate.presets.map(CompanionPlaybackRate.nearestIndex(to:))
+            let target = new > old ? presets.first { $0 >= new } : presets.last { $0 <= new }
+            if let target, target != new {
+                crown = Double(target)
+                WKInterfaceDevice.current().play(.directionUp)
+                return
+            }
+        }
+        // Applied a moment after the Crown settles, so a spin sends one speed, not every step.
+        let chosen = options[new]
+        apply?.cancel()
+        guard abs(chosen - playback.rate) > 0.001 else { return }
+        apply = Task {
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled else { return }
+            await playback.setRate(chosen)
+        }
+    }
+}
+
+/// The tick ruler on the speed picker's trailing edge: one tick per step, long ones at presets, the current step
+/// a Petrol bar at the centre, scrolling with the Crown.
+private struct WatchSpeedRuler: View {
+    let value: Double
+    let count: Int
+    let presets: Set<Int>
+    private let spacing: CGFloat = 9
+
+    var body: some View {
+        Canvas { context, size in
+            let centre = size.height / 2
+            for index in 0..<count {
+                let y = centre + (CGFloat(index) - value) * spacing
+                guard y > 2, y < size.height - 2 else { continue }
+                let long = presets.contains(index)
+                let width: CGFloat = long ? 22 : 10
+                let rect = CGRect(x: size.width - width, y: y - 1, width: width, height: 2)
+                context.fill(Path(roundedRect: rect, cornerRadius: 1), with: .color(.white.opacity(long ? 0.55 : 0.35)))
+            }
+            let mark = CGRect(x: size.width - 30, y: centre - 2.5, width: 30, height: 5)
+            context.fill(Path(roundedRect: mark, cornerRadius: 2.5), with: .color(WatchStyle.accent))
+        }
+        .accessibilityHidden(true)
     }
 }
 

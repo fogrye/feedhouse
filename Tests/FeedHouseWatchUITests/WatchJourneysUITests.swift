@@ -143,17 +143,21 @@ final class WatchLocalPlaybackUITests: WatchUITestCase, @unchecked Sendable {
         let picker = app.descendants(matching: .any)["watch.speed.picker"]
         XCTAssertTrue(picker.waitForExistence(timeout: 5))
         XCTAssertEqual(picker.value as? String, "1×")
-        picker.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)).tap()
-        XCTAssertEqual(picker.value as? String, "1.25×")
+        // Speed applies as the Crown turns; Back closes, there is no Done.
+        XCUIDevice.shared.rotateDigitalCrown(delta: 0.15)
+        let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value != %@", "1×"), object: picker)
+        XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 5), .completed)
+        let chosen = picker.value as? String ?? ""
         screenshot("Playback speed picker")
-        tap("watch.speed.done")
+        sleep(1)
+        tap("watch.back")
         XCTAssertTrue(app.buttons["watch.options.speed"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["watch.options.speed"].label.contains("1.25×"))
+        XCTAssertTrue(app.buttons["watch.options.speed"].label.contains(chosen), chosen)
 
         launch(reset: false)
         tap("watch.nowPlaying")
         tap("watch.player.options")
-        XCTAssertTrue(app.buttons["watch.options.speed"].label.contains("1.25×"))
+        XCTAssertTrue(app.buttons["watch.options.speed"].label.contains(chosen), chosen)
     }
 }
 
@@ -385,11 +389,14 @@ final class WatchPhoneRouteUITests: WatchUITestCase, @unchecked Sendable {
         tap("watch.options.speed")
         let picker = app.descendants(matching: .any)["watch.speed.picker"]
         XCTAssertTrue(picker.waitForExistence(timeout: 5))
-        picker.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).tap()
-        XCTAssertEqual(picker.value as? String, "0.75×")
-        tap("watch.speed.done")
+        XCUIDevice.shared.rotateDigitalCrown(delta: -0.15)
+        let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value != %@", "1×"), object: picker)
+        XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 5), .completed)
+        let chosen = picker.value as? String ?? ""
+        sleep(1)
+        tap("watch.back")
         XCTAssertTrue(app.buttons["watch.options.speed"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["watch.options.speed"].label.contains("0.75×"))
+        XCTAssertTrue(app.buttons["watch.options.speed"].label.contains(chosen), chosen)
     }
 }
 

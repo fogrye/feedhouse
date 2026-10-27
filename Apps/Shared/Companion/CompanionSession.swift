@@ -52,9 +52,17 @@ enum CompanionCommand: Codable, Sendable {
     case catalogPage(generation: UUID?, index: Int)
 }
 
+/// Speeds the Watch sets (design 08b/08e): 0.1 steps from 0.5× to 3× plus the presets, which are the iPhone's
+/// speed menu and where a fast Crown spin lands.
 enum CompanionPlaybackRate {
-    static let options: [Double] = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
-    static func isValid(_ rate: Double) -> Bool { options.contains(rate) }
+    static let presets: [Double] = [0.5, 1, 1.25, 1.5, 2]
+    static let options: [Double] = Array(Set((5...30).map { Double($0) / 10 } + presets)).sorted()
+    /// Any speed in range: the iPhone's dial sets speeds between the Watch's steps.
+    static func isValid(_ rate: Double) -> Bool { rate.isFinite && rate >= 0.5 && rate <= 3 }
+    /// The step nearest to `rate`, for a speed set elsewhere (the iPhone's 1.25×).
+    static func nearestIndex(to rate: Double) -> Int {
+        options.indices.min { abs(options[$0] - rate) < abs(options[$1] - rate) } ?? 5
+    }
 }
 
 struct CompanionReply: Codable {

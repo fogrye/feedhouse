@@ -7,7 +7,7 @@ struct PlaybackSpeedOption: Hashable {
 }
 
 enum PlaybackSpeedRates {
-    static let presets: [Double] = [0.5, 1, 1.25, 1.5, 2]
+    static let presets = CompanionPlaybackRate.presets
     static let range = 0.5 ... 3.0
     static let stepHeight: CGFloat = 44
     static let spinMultipliers: [CGFloat] = [1, 2.5, 4]

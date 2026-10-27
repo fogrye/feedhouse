@@ -471,14 +471,11 @@ extension DownloadItemState {
     }
 }
 
-/// The design's one-row navigation bar (Watch/Nav Bar/Root, Child, Back Only) on the system bar, which every
-/// screen keeps visible so pushes and pops never toggle it: a glass back button with the accent title beside
-/// it, and the system clock at the trailing edge. Screens with a trailing control get the clock centred
-/// between the two, as in Watch/Nav Bar/Player. Both controls stay inside their bar slots: the glass grows
-/// while pressed, and shifted out of its slot it ran into the rounded corner and was cut off at the slot's edge.
-///
-/// watchOS shows one leading toolbar item and puts a native title under the clock, so the title lives in the
-/// back button's label: tapping it goes back too.
+/// The design's navigation bar (Watch/Nav Bar/Root, Child, Back Only, Player) on the system bar, which every
+/// screen keeps visible so pushes and pops never toggle it: a glass back button in the leading corner, the system
+/// clock, and the title under the clock in the accent colour (`navigationTitle`): centred on Home, trailing on
+/// pushed screens. Screens with a trailing control get the clock centred between the two. Both controls stay
+/// inside their bar slots: the glass grows while pressed, and shifted out of its slot it was cut off.
 private struct WatchHeaderModifier: ViewModifier {
     let title: String?
     let showsBack: Bool
@@ -487,35 +484,21 @@ private struct WatchHeaderModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .navigationBarBackButtonHidden(true)
+            .navigationTitle(title ?? "")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     if showsBack {
-                        Button { dismiss() } label: {
-                            HStack(spacing: 4) {
-                                WatchGlassIcon.back
-                                titleText
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Back")
-                        .accessibilityIdentifier("watch.back")
+                        Button { dismiss() } label: { WatchGlassIcon.back }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Back")
+                            .accessibilityIdentifier("watch.back")
                     } else {
-                        titleText.offset(x: 2)
+                        // An empty leading slot centres the clock and title between the corners, as on Home.
+                        Color.clear.frame(width: 44, height: 44).accessibilityHidden(true)
                     }
                 }
             }
-    }
-
-    @ViewBuilder
-    private var titleText: some View {
-        if let title {
-            Text(title)
-                .font(.headline)
-                .foregroundStyle(WatchStyle.accent)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-        }
     }
 }
 
