@@ -300,15 +300,24 @@ final class DownloadService {
         }
     }
 
+    /// URLSession reports progress for every chunk written, many times a second, and each publish redraws every
+    /// view observing downloads. Only a step a progress readout can show goes out: 1%, or 1 MB of a download whose
+    /// size is unknown, whose readout counts bytes.
     func receiveProgress(episodeID: EpisodeID, task: URLSessionTask, bytesWritten: Int64, bytesExpected: Int64) {
         guard isCurrent(task, for: episodeID), episodeOperations[episodeID] == nil else { return }
         guard library.episode(id: episodeID) != nil else {
             publish(episodeID, state: .failed(.invalidTaskIdentity))
             return
         }
+        let fraction = progress(bytesWritten, expected: bytesExpected)
+        if let shown = items[episodeID], case .downloading(let shownFraction) = shown.state,
+           shown.bytesExpected == bytesExpected, shown.bytesWritten > 0,
+           bytesExpected > 0 ? abs(fraction - shownFraction) < 0.01 : bytesWritten - shown.bytesWritten < 1_000_000 {
+            return
+        }
         publish(
             episodeID,
-            state: .downloading(progress: progress(bytesWritten, expected: bytesExpected)),
+            state: .downloading(progress: fraction),
             bytesWritten: bytesWritten,
             bytesExpected: bytesExpected
         )
