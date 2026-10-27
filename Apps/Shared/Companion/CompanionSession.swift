@@ -89,6 +89,9 @@ final class CompanionSession {
     private(set) var isCommandPending = false
     private(set) var commandError: String?
     private(set) var transportError: String?
+    /// The last command went out but no answer came back: the iPhone may have acted on it. Unlike a refusal,
+    /// nothing should then start on the Watch, or both devices could play.
+    private(set) var commandOutcomeUnknown = false
 
     /// WatchConnectivity's own view of the link, ignoring an earlier unanswered exchange (`isReachable` does
     /// not): a command the listener asks for explicitly is worth sending.
@@ -275,6 +278,13 @@ final class CompanionSession {
                 remote = reply.snapshot
                 receiveSession(reply.snapshot?.session)
             }
+            // The iPhone acted, as its later snapshot shows, but its answer never came.
+            if reply.error == nil, case .takeOverIfIdle = command,
+               ProcessInfo.processInfo.arguments.contains("--watch-phone-answer-lost") {
+                commandError = "iPhone didn't answer."
+                commandOutcomeUnknown = true
+                return false
+            }
             return reply.error == nil
         }
         #endif
@@ -287,10 +297,12 @@ final class CompanionSession {
         guard !isCommandPending else { return false }
         isCommandPending = true
         commandError = nil
+        commandOutcomeUnknown = false
         defer { isCommandPending = false }
         do {
             guard let data = try await transport(command, timeout: Self.commandTimeout) else {
                 commandError = "iPhone returned an invalid response."
+                commandOutcomeUnknown = true
                 return false
             }
             let acknowledgement = try JSONDecoder().decode(CompanionReply.self, from: data)
@@ -303,6 +315,9 @@ final class CompanionSession {
             return true
         } catch {
             commandError = error.localizedDescription
+            // The message may have reached the iPhone and only its answer got lost.
+            commandOutcomeUnknown = error is CompanionTransportError || error is DecodingError
+                || (error as? WCError)?.code == .messageReplyTimedOut
             return false
         }
     }

@@ -299,6 +299,29 @@ final class WatchPhoneRouteUITests: WatchUITestCase, @unchecked Sendable {
         XCTAssertFalse(app.buttons[next].waitForExistence(timeout: 2), "\(next) should be playing, not up next")
     }
 
+    /// The iPhone takes playback back but its answer never arrives: the Watch must not start again, or both
+    /// devices play.
+    @MainActor
+    func testPlayOnBackToIPhoneWhoseAnswerIsLostKeepsTheWatchQuiet() {
+        launch(flags: ["--watch-companion-fixture", "--watch-phone-answer-lost"])
+        tap("watch.episode.river-trail")
+        tap("watch.episode.play")
+        assertPlaying(true)
+        tap("watch.player.options")
+        tap("watch.options.route.watch")
+        let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isSelected == true"),
+                                                 object: app.buttons["watch.options.route.watch"])
+        XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 10), .completed)
+        tap("watch.options.route.phone")
+        XCTAssertTrue(app.staticTexts["iPhone didn't answer."].waitForExistence(timeout: 10))
+        app.buttons["OK"].firstMatch.tap()
+        // The iPhone route shows only while the Watch isn't playing itself.
+        let phone = app.buttons["watch.options.route.phone"]
+        XCTAssertTrue(phone.waitForExistence(timeout: 5))
+        XCTAssertTrue(phone.isSelected)
+        XCTAssertFalse(app.buttons["watch.options.route.watch"].isSelected)
+    }
+
     /// A real Watch may need headphones before it plays: the move must still leave the iPhone's episode on the
     /// Watch, and choosing iPhone again must hand the controls back.
     @MainActor

@@ -98,10 +98,14 @@ final class WatchPairedPlayOnUITests: WatchUITestCase, @unchecked Sendable {
     @MainActor
     private func startOnPhone() {
         app.launch()
-        if app.buttons["watch.nowPlaying"].waitForExistence(timeout: 10) {
-            tap("watch.nowPlaying")
-            XCTAssertTrue(app.buttons["watch.player.toggle"].waitForExistence(timeout: 10))
-            if app.buttons["watch.player.toggle"].value as? String == "Paused" { tap("watch.player.toggle") }
+        // The player opens on its own when something already plays.
+        let toggle = app.buttons["watch.player.toggle"], nowPlaying = app.buttons["watch.nowPlaying"]
+        let shown = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in toggle.exists || nowPlaying.exists },
+                                              object: nil)
+        if XCTWaiter.wait(for: [shown], timeout: 10) == .completed {
+            if !toggle.exists { tap("watch.nowPlaying") }
+            XCTAssertTrue(toggle.waitForExistence(timeout: 10))
+            if toggle.value as? String == "Paused" { tap("watch.player.toggle") }
         } else {
             // New Releases rows read "· N min"; started episodes read "· N min left" and may be near their end.
             let row = app.buttons.matching(NSPredicate(

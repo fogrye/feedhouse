@@ -139,7 +139,8 @@ final class WatchPlaybackProxy {
 
     /// One intent for the one button: pause while playing or starting, otherwise play (retry after a failure).
     /// Toward the iPhone the button changes at once, as it does on the iPhone, and the reply replaces it. When
-    /// the iPhone fails a play, the Watch plays instead; a failed pause is undone and the error stays visible.
+    /// the iPhone refuses a play, the Watch plays instead; when its answer doesn't come, the iPhone may be
+    /// playing, so the Watch doesn't. A failed pause is undone and the error stays visible.
     func togglePlayPause() async {
         guard isPhone else { await player.toggle(); return }
         guard !isBusy else { return }
@@ -150,7 +151,8 @@ final class WatchPlaybackProxy {
         let succeeded = await session.togglePlayPause()
         pending = nil
         // A command dropped because another was in flight leaves no error and changes nothing.
-        guard !succeeded, session.commandError != nil, !wasPlayingOrStarting, let id else { return }
+        guard !succeeded, session.commandError != nil, !session.commandOutcomeUnknown, !wasPlayingOrStarting,
+              let id else { return }
         session.clearCommandError()
         await player.play(id)
     }
@@ -168,7 +170,7 @@ final class WatchPlaybackProxy {
 
     /// Plays an episode on whichever device plays. `present` shows the player: at once toward the iPhone, which
     /// draws the episode loading until it answers, and after a successful start on the Watch. Returns false when
-    /// nothing started; the iPhone refusing or not answering falls back to the Watch.
+    /// nothing started; the iPhone refusing falls back to the Watch, its answer not coming doesn't.
     @discardableResult
     func play(_ id: EpisodeID, present: @MainActor () -> Void) async -> Bool {
         guard isPhone else {
@@ -183,7 +185,7 @@ final class WatchPlaybackProxy {
         let accepted = await session.select(id)
         selecting = nil
         if accepted { return true }
-        guard session.commandError != nil else { return false }
+        guard session.commandError != nil, !session.commandOutcomeUnknown else { return false }
         session.clearCommandError()
         await player.play(id)
         return player.error == nil && player.issue == nil
@@ -275,9 +277,10 @@ final class WatchPlaybackProxy {
     }
 
     /// Returns playback to the iPhone. A playing Watch pauses first, so the two never play at once, and the
-    /// iPhone takes its episode at that position; the iPhone answers only once its audio runs, and if it can't
-    /// the Watch plays on. A Watch start still waiting for an audio route is stopped. Nil on success; otherwise
-    /// why, with the Watch keeping playback.
+    /// iPhone takes its episode at that position; the iPhone answers only once its audio runs. If it refuses,
+    /// the Watch plays on; if its answer doesn't come, it may be playing, so the Watch stays paused. A Watch
+    /// start still waiting for an audio route is stopped, and a stream is dropped once the iPhone has it. Nil
+    /// on success; otherwise why.
     func moveToPhone() async -> String? {
         guard session.canSend else { return "iPhone isn't in reach. Open FeedHouse on iPhone and try again." }
         if player.isLoading { await player.pause() }
@@ -285,18 +288,28 @@ final class WatchPlaybackProxy {
             prefersWatch = false
             return nil
         }
-        // Paused, with its checkpoint, before the iPhone starts: the iPhone's start stays the newer cursor.
+        // Paused, with its checkpoint, before the iPhone starts: the iPhone's start stays the newer cursor. The
+        // stream goes too, so the takeover doesn't wait behind it on the link.
         await player.pause()
+        player.releaseStream()
         prefersWatch = false
-        if session.remote?.isPlaying == true { return nil }
+        guard session.remote?.isPlaying != true else {
+            player.finishHandoff()
+            return nil
+        }
         guard await session.takeOverIfIdle(id, at: player.position),
               session.remote?.episodeID == id || session.remote?.isPlaying == true else {
             let error = session.commandError ?? "The iPhone didn't take over."
+            guard !session.commandOutcomeUnknown else {
+                player.finishHandoff()
+                return error
+            }
             session.clearCommandError()
             prefersWatch = true
             await player.play(id)
             return error
         }
+        player.finishHandoff()
         return nil
     }
 

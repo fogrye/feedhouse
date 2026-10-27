@@ -240,7 +240,8 @@ final class WatchPlayer {
     /// The iPhone refused or didn't answer, so the Watch keeps playing and recording progress.
     func cancelHandoff() { isHandingOff = false }
 
-    /// The iPhone confirmed: stop without a checkpoint, leaving the iPhone's start as the newest cursor.
+    /// The iPhone took over: stop without a checkpoint, leaving the iPhone's start as the newest cursor, and
+    /// drop a stream (`releaseStream`).
     func finishHandoff() {
         generation &+= 1
         requestedEpisodeID = nil
@@ -248,7 +249,17 @@ final class WatchPlayer {
         isPlaying = false
         isLoading = false
         isHandingOff = false
+        releaseStream()
         updateNowPlaying()
+    }
+
+    /// Drops a paused stream. AVPlayer reads a streamed episode far ahead (most of a 27-minute episode within
+    /// seconds in the simulator, ignoring `preferredForwardBufferDuration`) and keeps reading while paused.
+    /// Without Wi-Fi the Watch streams over the iPhone's Bluetooth link, which WatchConnectivity shares, so a
+    /// command to the iPhone sent meanwhile is held up. Playing here again reopens the stream where it was.
+    func releaseStream() {
+        guard isStreaming, !isPlaying, !isLoading, engine.currentItem != nil else { return }
+        removeItem()
     }
 
     /// A failed item, a stream once a download exists, and a local item whose file is gone are not resumable.
