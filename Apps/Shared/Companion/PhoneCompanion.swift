@@ -18,11 +18,14 @@ final class PhoneCompanion {
     private var wasPlaying = false
     /// The latest session adoption; adoptions run one after another.
     private var adoptTask: Task<Void, Never>?
-    /// The content of the catalog the watch last got, and the episodes in it.
-    private var lastCatalog: [Podcast]?
+    /// `contentDigest` of the iPhone's current catalog, in every snapshot, so a reachable watch learns of a change
+    /// at once. Starts as the digest of the last catalog file the watch received, and follows every catalog cut
+    /// since (a file export or a pull's page 0).
+    private var catalogDigest = UserDefaults.standard.string(forKey: PhoneCompanion.deliveredCatalogDigestKey)
+    /// The episodes in the catalogs the watch has got.
     private var catalogEpisodeIDs: Set<EpisodeID> = []
     /// The pages the watch is pulling, under the generation page 0 returned.
-    private var servedCatalog: (generation: UUID, createdAt: Date, pages: [[CompanionCatalog.Feed]])?
+    private var servedCatalog: (generation: UUID, createdAt: Date, digest: String?, pages: [[CompanionCatalog.Feed]])?
     private var catalogTask: Task<Void, Never>?
     private var lastPublished: CompanionRemoteSnapshot?
     private var lastPublishedAt = Date.distantPast
@@ -35,7 +38,10 @@ final class PhoneCompanion {
     private var outputVolume = Double(AVAudioSession.sharedInstance().outputVolume)
     /// Live packets are at most this far apart; the last state of a burst goes out after the gap.
     private static let minPublishGap: TimeInterval = 0.25
-    private static let positionPublishInterval: TimeInterval = 5
+    /// How far the position may be from where the watch extrapolates the last snapshot before another goes out.
+    private static let positionTolerance: TimeInterval = 2
+    /// `contentDigest` of the last catalog file the watch received.
+    private static let deliveredCatalogDigestKey = "FeedHouse.phone.companion.deliveredCatalogDigest"
 
     init(library: LibraryStore, player: PlayerProxy, controller: PlaybackController) {
         let pendingKey = "FeedHouse.phone.companion.pendingListening"
@@ -80,7 +86,16 @@ final class PhoneCompanion {
             guard let self else { return CompanionReply(snapshot: nil, error: "Player unavailable.") }
             return await self.execute(command)
         }
-        session.onActivated = { [weak self] isNewSession in self?.export(resend: isNewSession) }
+        session.onActivated = { [weak self] watchInstalled in self?.export(resend: watchInstalled) }
+        session.onCatalogTransferFinished = { digest, delivered in
+            let defaults = UserDefaults.standard
+            if delivered {
+                defaults.set(digest, forKey: Self.deliveredCatalogDigestKey)
+            } else if digest == nil || digest == defaults.string(forKey: Self.deliveredCatalogDigestKey) {
+                // Lost: the next activation queues it again.
+                defaults.removeObject(forKey: Self.deliveredCatalogDigestKey)
+            }
+        }
         library.onCompanionListeningChanged = { [weak self] change in
             // The watch holds only the catalog's episodes; others reach it with the catalog that adds them.
             guard let self, change.origin != .companion, self.catalogEpisodeIDs.contains(change.episodeID) else { return }
@@ -138,7 +153,8 @@ final class PhoneCompanion {
             rate: playback.rate, capturedAt: Date(),
             // Two decimals: finer steps than the watch can draw would only add packets.
             volume: (outputVolume * 100).rounded() / 100,
-            session: sharedSession()
+            session: sharedSession(),
+            catalogDigest: catalogDigest
         )
     }
 
@@ -244,19 +260,31 @@ final class PhoneCompanion {
         }
     }
 
+    /// Whether `current` must go out after `last`: any field but the position changed, or the position is
+    /// off where the watch extrapolates `last` (it advances the position with the clock while `last` was
+    /// playing), as after a seek, a stall or drift. Steady playback sends nothing. The session's listening
+    /// state is not a field here: it advances with the periodic checkpoint and rides along with the next
+    /// snapshot that goes out for another reason, the pause of a listener included.
+    static func shouldPublish(_ current: CompanionRemoteSnapshot, after last: CompanionRemoteSnapshot?) -> Bool {
+        guard let last else { return true }
+        var previous = last, next = current
+        previous.position = 0
+        next.position = 0
+        previous.capturedAt = nil
+        next.capturedAt = nil
+        previous.session?.listening = nil
+        next.session?.listening = nil
+        if previous != next { return true }
+        var expected = last.position
+        if last.state == .playing, let from = last.capturedAt, let to = current.capturedAt {
+            expected += max(0, to.timeIntervalSince(from)) * (last.rate ?? 1)
+        }
+        return abs(current.position - expected) > positionTolerance
+    }
+
     private func publishObserved(force: Bool = false, explicit: CompanionRemoteSnapshot? = nil) {
         let current = explicit ?? snapshot()
-        // Any field but the position.
-        let structuralChange = lastPublished.map {
-            var previous = $0, next = current
-            previous.position = 0
-            next.position = 0
-            previous.capturedAt = nil
-            next.capturedAt = nil
-            return previous != next
-        } ?? true
-        guard force || structuralChange || Date().timeIntervalSince(lastPublishedAt) >= Self.positionPublishInterval
-        else { return }
+        guard force || Self.shouldPublish(current, after: lastPublished) else { return }
         let gap = Date().timeIntervalSince(lastPublishedAt)
         if gap >= Self.minPublishGap {
             trailingPublish?.cancel()
@@ -341,8 +369,8 @@ final class PhoneCompanion {
             inbox.enqueue(updates)
             await inbox.apply()
             return CompanionReply(snapshot: nil, error: nil)
-        case .catalogPage(let generation, let index):
-            return await catalogPage(generation: generation, index: index)
+        case .catalogPage(let generation, let index, let known):
+            return await catalogPage(generation: generation, index: index, known: known)
         case .episodes(let feedID, let date, let limit):
             guard let page = try? await library.companionPage(feedID: feedID, before: date, limit: max(1, min(limit, 50)))
             else { return CompanionReply(snapshot: nil, error: "iPhone couldn't read the library.") }
@@ -404,15 +432,21 @@ final class PhoneCompanion {
         return CompanionReply(snapshot: snapshot(), error: "iPhone didn't start playing.")
     }
 
-    /// Page 0 builds the catalog and keeps its pages for the later ones; a newer catalog replaces the older.
-    private func catalogPage(generation: UUID?, index: Int) async -> CompanionReply {
+    /// Page 0 builds the catalog and keeps its pages for the later ones; a newer catalog replaces the older. Page
+    /// 0 asked with the digest this catalog still has answers that nothing changed, and serves no pages.
+    private func catalogPage(generation: UUID?, index: Int, known: String?) async -> CompanionReply {
         if generation == nil {
             guard index == 0, let catalog = try? await library.companionCatalog(perFeed: 10) else {
                 return CompanionReply(snapshot: nil, error: "iPhone couldn't read the library.")
             }
-            let generation = UUID()
-            servedCatalog = (generation, catalog.createdAt, CompanionCatalog.pages(catalog.feeds))
+            // From the whole catalog: a page may lose descriptions.
+            let digest = catalog.contentDigest
+            noteCatalogDigest(digest)
             catalogEpisodeIDs.formUnion(catalog.episodeIDs)
+            if let known, known == digest {
+                return CompanionReply(snapshot: nil, error: nil, catalogUnchanged: true)
+            }
+            servedCatalog = (UUID(), catalog.createdAt, digest, CompanionCatalog.pages(catalog.feeds))
         }
         guard let served = servedCatalog, generation == nil || served.generation == generation,
               served.pages.indices.contains(index) else {
@@ -420,28 +454,44 @@ final class PhoneCompanion {
         }
         let page = CompanionCatalogPage(
             generation: served.generation, index: index, count: served.pages.count,
-            createdAt: served.createdAt, feeds: served.pages[index]
+            createdAt: served.createdAt, digest: served.digest, feeds: served.pages[index]
         )
         return CompanionReply(snapshot: nil, error: nil, catalogPage: page)
     }
 
-    /// The watch coming back into reach gets only what changed; a new session or install gets everything again.
+    /// Snapshots carry the digest of the newest catalog cut; a change goes out at once.
+    private func noteCatalogDigest(_ digest: String?) {
+        guard digest != catalogDigest else { return }
+        catalogDigest = digest
+        publishObserved()
+    }
+
+    /// The watch coming back into reach gets only what changed; a new install gets everything again.
     private func export(resend: Bool) {
         session.publish(snapshot())
         exportCatalog(immediately: true, resend: resend)
     }
 
     /// Debounced by default: a refresh or a sync changes the library in bursts, and each catalog reads every
-    /// followed feed. The catalog travels only when its content changed, unless `resend`.
+    /// followed feed. The catalog file travels only when its content differs from the last one the watch received
+    /// (which survives relaunches), unless `resend`, a watch install. The new digest goes out in a snapshot at once,
+    /// so a reachable watch pulls the change without waiting for the next activation.
     private func exportCatalog(immediately: Bool = false, resend: Bool = false) {
         catalogTask?.cancel()
         catalogTask = Task { [weak self] in
             if !immediately { try? await Task.sleep(for: .seconds(5)) }
             guard !Task.isCancelled, let self,
-                  let catalog = try? await self.library.companionCatalog(perFeed: 10) else { return }
-            // Only a queued transfer counts as sent; otherwise the next change or activation retries.
-            if resend || catalog.contentKey != self.lastCatalog, self.session.transferCatalog(catalog) {
-                self.lastCatalog = catalog.contentKey
+                  var catalog = try? await self.library.companionCatalog(perFeed: 10) else { return }
+            let digest = catalog.contentDigest
+            catalog.digest = digest
+            self.noteCatalogDigest(digest)
+            // Without a digest the content can't be compared, so it travels.
+            let delivered = UserDefaults.standard.string(forKey: Self.deliveredCatalogDigestKey)
+            let reason: String? =
+                if resend { "watch installed" } else if digest == nil || digest != delivered { "changed" } else { nil }
+            // Only a queued transfer counts; otherwise the next change or activation retries.
+            if let reason, self.session.transferCatalog(catalog) {
+                Diagnostics.log(.companion, "Queued the catalog file (\(reason)): \(catalog.feeds.count) feeds")
             }
             // The watch keeps episodes from earlier catalogs and pages, so they stay in the set.
             self.catalogEpisodeIDs.formUnion(catalog.episodeIDs)

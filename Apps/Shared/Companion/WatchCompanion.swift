@@ -32,12 +32,18 @@ final class WatchCompanion {
     static let lastListeningSyncKey = "FeedHouse.watch.companion.lastListeningSyncAt"
     /// Seconds since 1970 of the newest complete catalog imported; an older one arriving later is ignored.
     private static let lastCatalogCreatedAtKey = "FeedHouse.watch.companion.lastCatalogCreatedAt"
+    /// `CompanionCatalog.contentDigest` of the newest complete catalog imported, which the iPhone's snapshots
+    /// are compared with. Absent after an import without one.
+    private static let lastCatalogDigestKey = "FeedHouse.watch.companion.lastCatalogDigest"
     private static let pendingListeningKey = "FeedHouse.watch.companion.pendingListening"
     private static let sessionKey = "FeedHouse.watch.companion.session"
     private static let syncInterval: TimeInterval = 30
     private static let listeningChunk = 50
     @ObservationIgnored private var syncTask: Task<Void, Never>?
     @ObservationIgnored private var lastSyncAt: Date?
+    /// The last catalog digest seen in the iPhone's snapshots. Every snapshot and reply replaces `session.remote`,
+    /// so only a new value is news.
+    @ObservationIgnored private var lastRemoteCatalogDigest: String?
     /// The latest catalog import; imports run one after another.
     @ObservationIgnored private var importTask: Task<Void, Never>?
     @ObservationIgnored private var applyTask: Task<Void, Never>?
@@ -134,6 +140,7 @@ final class WatchCompanion {
         }
         session.start()
         observeRemoteArtwork()
+        observeRemoteCatalogDigest()
         observePlayer()
         observeLibrary()
         observeSession()
@@ -150,29 +157,47 @@ final class WatchCompanion {
         }
     }
 
-    /// Pushes the watch's listening changes to the iPhone and pulls its complete catalog, both as message replies.
-    /// One at a time and at most every 30 seconds unless `force`; any failure abandons the pull and the next
-    /// trigger retries.
-    func sync(force: Bool = false) async {
+    /// Pushes the watch's listening changes to the iPhone, then pulls its complete catalog as message replies,
+    /// asking with the digest of the catalog it imported: an unchanged catalog costs one small reply, and the
+    /// iPhone builds the catalog fresh for it, so no library change it doesn't observe can be missed. `force`
+    /// (Refresh Library) pulls whatever the digest. One at a time and at most every 30 seconds unless `force` or
+    /// `immediately`; any failure abandons the pull and the next trigger retries.
+    func sync(force: Bool = false, immediately: Bool = false) async {
         guard !isFixture else { return }
         if let syncTask {
             await syncTask.value
             return
         }
-        if !force, let lastSyncAt, Date().timeIntervalSince(lastSyncAt) < Self.syncInterval { return }
+        if !force, !immediately, let lastSyncAt, Date().timeIntervalSince(lastSyncAt) < Self.syncInterval { return }
         guard session.isReachable else { return }
-        let task = Task { await self.performSync() }
+        let task = Task { await self.performSync(force: force) }
         syncTask = task
         await task.value
-        syncTask = nil
+        if syncTask == task { syncTask = nil }
     }
 
-    private func performSync() async {
+    /// The digest of the complete catalog imported, while it can be trusted: not after six hours without one from
+    /// the iPhone, when the watch's own feed refresh may have changed its library and a full import undoes that.
+    private var importedDigest: String? {
+        guard Self.catalogIsRecent else { return nil }
+        return UserDefaults.standard.string(forKey: Self.lastCatalogDigestKey)
+    }
+
+    private func importedCatalogMatches(_ digest: String?) -> Bool { digest != nil && digest == importedDigest }
+
+    private func performSync(force: Bool) async {
         let started = Date()
-        guard await pushListening(), let catalog = await pullCatalog() else { return }
+        guard await pushListening(), let pull = await pullCatalog(known: force ? nil : importedDigest) else { return }
         // A checkpoint stamped just before the sync may not be in the snapshot yet; resending it is harmless.
         UserDefaults.standard.set(started.timeIntervalSince1970 - 5, forKey: Self.lastListeningSyncKey)
-        await enqueueImport(CompanionCatalog(feeds: catalog.feeds, complete: true, createdAt: catalog.createdAt)).value
+        switch pull {
+        case .unchanged:
+            Logger.companion.debug("catalog unchanged on the iPhone: nothing pulled")
+            // The iPhone just confirmed its catalog; the watch's own feed refresh keeps waiting.
+            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.lastCatalogKey)
+        case .pulled(let catalog):
+            await enqueueImport(catalog).value
+        }
         lastSyncAt = started
     }
 
@@ -195,17 +220,29 @@ final class WatchCompanion {
         return true
     }
 
-    /// Every page of one catalog generation with the creation time of the catalog it was cut from, or nil when any
-    /// page fails.
-    private func pullCatalog() async -> (feeds: [CompanionCatalog.Feed], createdAt: Date)? {
-        guard let first = await session.catalogPage(generation: nil, index: 0) else { return nil }
+    private enum CatalogPull {
+        case unchanged
+        case pulled(CompanionCatalog)
+    }
+
+    /// Every page of one catalog generation, as a complete catalog with the creation time and digest of the one
+    /// it was cut from; `.unchanged` when the iPhone's catalog still has the digest `known`; nil when any page
+    /// fails. One notice per pull: how many pages, how many bytes, how long.
+    private func pullCatalog(known: String?) async -> CatalogPull? {
+        let started = ContinuousClock.now
+        guard let reply = await session.catalogPage(generation: nil, index: 0, known: known) else { return nil }
+        guard case .page(let first, var bytes) = reply else { return .unchanged }
         var feeds = first.feeds
         for index in 1..<max(first.count, 1) {
-            guard let page = await session.catalogPage(generation: first.generation, index: index),
-                  page.generation == first.generation, page.index == index else { return nil }
+            let reply = await session.catalogPage(generation: first.generation, index: index)
+            guard case .page(let page, let size)? = reply, page.generation == first.generation, page.index == index
+            else { return nil }
             feeds += page.feeds
+            bytes += size
         }
-        return (feeds, first.createdAt)
+        let milliseconds = Int((ContinuousClock.now - started) / .milliseconds(1))
+        Logger.companion.notice("catalog pulled: \(first.count) pages, \(bytes) bytes, \(milliseconds) ms")
+        return .pulled(CompanionCatalog(feeds: feeds, complete: true, createdAt: first.createdAt, digest: first.digest))
     }
 
     /// Holds a WatchConnectivity background task open until the content it was woken for has arrived and been
@@ -261,6 +298,14 @@ final class WatchCompanion {
         let last = UserDefaults.standard.double(forKey: Self.lastCatalogCreatedAtKey)
         // A complete catalog older than one already imported (a late file transfer) must not undo it.
         if catalog.complete, catalog.createdAt.timeIntervalSince1970 <= last { return }
+        // The catalog the watch holds again (a forced sync, or a file queued for an install it already had): no
+        // import, prune or artwork work, which listening changes never needed.
+        if catalog.complete, importedCatalogMatches(catalog.digest) {
+            Logger.companion.debug("catalog import skipped: same content as the one imported")
+            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.lastCatalogKey)
+            UserDefaults.standard.set(catalog.createdAt.timeIntervalSince1970, forKey: Self.lastCatalogCreatedAtKey)
+            return
+        }
         do {
             try await library.importCompanionCatalog(catalog, activeEpisodeID: player.activeEpisodeID)
             if catalog.complete {
@@ -277,6 +322,8 @@ final class WatchCompanion {
                 } ?? []
                 try await library.pruneEpisodes(keeping: catalog.episodeIDs.union(inFlight),
                                                 activeEpisodeID: player.activeEpisodeID)
+                // Only now: an import that failed half way must be pulled again.
+                UserDefaults.standard.set(catalog.digest, forKey: Self.lastCatalogDigestKey)
             }
         } catch {
             session.reportImportFailure(error)
@@ -305,6 +352,28 @@ final class WatchCompanion {
                 guard let self else { return }
                 self.observeRemoteArtwork()
                 if let url = self.session.remote?.artworkURL { self.artwork.prefetch([url], maxPixelSize: 256) }
+            }
+        }
+    }
+
+    /// A new digest in the iPhone's snapshots means its library changed; the watch pulls it now rather than at
+    /// its next activation. A sync already under way may be bringing that very catalog, so it finishes first. A
+    /// digest seen before is ignored, so a pull that keeps failing waits for the next activation instead of
+    /// repeating with every snapshot.
+    private func observeRemoteCatalogDigest() {
+        withObservationTracking {
+            _ = session.remote?.catalogDigest
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.observeRemoteCatalogDigest()
+                let digest = self.session.remote?.catalogDigest
+                guard digest != self.lastRemoteCatalogDigest else { return }
+                self.lastRemoteCatalogDigest = digest
+                guard digest != nil, !self.importedCatalogMatches(digest) else { return }
+                await self.syncTask?.value
+                guard !self.importedCatalogMatches(digest) else { return }
+                await self.sync(immediately: true)
             }
         }
     }

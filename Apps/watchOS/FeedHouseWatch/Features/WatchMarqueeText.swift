@@ -39,18 +39,22 @@ struct WatchMarqueeText: View {
                     .init(color: motion.overflows ? .clear : .black, location: 1)
                 ], startPoint: .leading, endPoint: .trailing)
             }
+            // One pass, then rest at the start: a loop that never ends keeps the screen rendering every frame.
+            // It scrolls again when the title changes, the scene turns active again, or always-on ends, because
+            // those change `motion` and restart this task.
             .task(id: motion) {
-                var transaction = Transaction(animation: nil)
-                transaction.disablesAnimations = true
-                withTransaction(transaction) { offset = 0 }
+                var reset = Transaction(animation: nil)
+                reset.disablesAnimations = true
+                withTransaction(reset) { offset = 0 }
                 guard motion.overflows, motion.isActive else { return }
                 do { try await Task.sleep(for: .seconds(2)) } catch { return }
-                guard !Task.isCancelled else { return }
                 // Match the iPhone marquee's speed, gap, and initial reading delay.
                 let distance = motion.textWidth + 24
-                withAnimation(.linear(duration: Double(distance / 28)).repeatForever(autoreverses: false)) {
-                    offset = -distance
-                }
+                let duration = Double(distance / 28)
+                withAnimation(.linear(duration: duration)) { offset = -distance }
+                do { try await Task.sleep(for: .seconds(duration)) } catch { return }
+                // The second copy of the title now sits where the first began, so the jump back is invisible.
+                withTransaction(reset) { offset = 0 }
             }
         }
         .accessibilityElement(children: .ignore)

@@ -30,8 +30,11 @@ QA = "xyz.kuvshynov.FeedHouse.qa"
 LISTENER = "xyz.kuvshynov.FeedHouse"
 STORE = "Library/Application Support/Library.store"
 DERIVED = ROOT / ".build/DeviceDerived"
+# QA has no iCloud. An empty CODE_SIGN_ENTITLEMENTS no longer keeps Xcode 27's automatic signing from asking for the
+# iCloud container of Apps/iOS/FeedHouse/Supporting/FeedHouse.entitlements, so QA signs with an empty entitlements file.
+QA_ENTITLEMENTS = ROOT / ".build/Device/qa.entitlements"
 QA_SETTINGS = [f"FEEDHOUSE_BUNDLE_ID={QA}", "INFOPLIST_KEY_CFBundleDisplayName=FeedHouse QA",
-               "FEEDHOUSE_ICLOUD_ENTITLEMENTS="]
+               f"FEEDHOUSE_ICLOUD_ENTITLEMENTS={QA_ENTITLEMENTS}"]
 
 
 def run(*args, **kwargs):
@@ -56,6 +59,11 @@ def device():
 
 def xcodebuild(action, udid, configuration="Debug", extra=(), scheme="FeedHouse"):
     run("xcodegen", "generate", "--quiet")
+    QA_ENTITLEMENTS.parent.mkdir(parents=True, exist_ok=True)
+    QA_ENTITLEMENTS.write_text('<?xml version="1.0" encoding="UTF-8"?>\n'
+                               '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
+                               '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
+                               '<plist version="1.0"><dict/></plist>\n')
     run("xcodebuild", action, "-project", "FeedHouse.xcodeproj", "-scheme", scheme,
         "-configuration", configuration, "-destination", f"id={udid}", "-derivedDataPath", DERIVED,
         "-allowProvisioningUpdates", *QA_SETTINGS, *extra)

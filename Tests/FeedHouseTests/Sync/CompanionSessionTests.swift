@@ -137,4 +137,60 @@ final class CompanionSessionTests: XCTestCase {
         XCTAssertEqual(proxy.playback.identity?.episodeID, episode("c"))
         XCTAssertEqual(proxy.queue.map(\.episodeID), [episode("d"), episode("b")])
     }
+
+    private let clock = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func snapshot(
+        _ position: TimeInterval, _ state: CompanionPlaybackState, after seconds: TimeInterval = 0,
+        rate: Double = 1, title: String = "Episode"
+    ) -> CompanionRemoteSnapshot {
+        CompanionRemoteSnapshot(
+            episodeID: id("a"), title: title, podcastTitle: "Show", position: position, duration: 3_600,
+            isPlaying: state == .playing, state: state, queue: [], rate: rate,
+            capturedAt: clock.addingTimeInterval(seconds)
+        )
+    }
+
+    /// The Watch advances a playing snapshot with its own clock, so the iPhone sends again only for a seek, a
+    /// stall or drift past 2 s.
+    func testPlayingPhonePublishesOnlyWhenThePositionLeavesTheWatchsExtrapolation() {
+        let last = snapshot(100, .playing, rate: 1.5)
+        XCTAssertTrue(PhoneCompanion.shouldPublish(snapshot(100, .playing), after: nil))
+        // A minute of steady playback at 1.5×, then drift under the tolerance.
+        XCTAssertFalse(PhoneCompanion.shouldPublish(snapshot(190, .playing, after: 60, rate: 1.5), after: last))
+        XCTAssertFalse(PhoneCompanion.shouldPublish(snapshot(191.5, .playing, after: 60, rate: 1.5), after: last))
+        // A seek forward or back, and a stall (the clock stopped while the state stayed playing).
+        XCTAssertTrue(PhoneCompanion.shouldPublish(snapshot(400, .playing, after: 60, rate: 1.5), after: last))
+        XCTAssertTrue(PhoneCompanion.shouldPublish(snapshot(40, .playing, after: 60, rate: 1.5), after: last))
+        XCTAssertTrue(PhoneCompanion.shouldPublish(snapshot(100, .playing, after: 60, rate: 1.5), after: last))
+    }
+
+    func testPausedPhonePublishesNothingUntilItsPositionMoves() {
+        let last = snapshot(100, .paused)
+        XCTAssertFalse(PhoneCompanion.shouldPublish(snapshot(100, .paused, after: 600), after: last))
+        XCTAssertFalse(PhoneCompanion.shouldPublish(snapshot(101, .paused, after: 600), after: last))
+        XCTAssertTrue(PhoneCompanion.shouldPublish(snapshot(130, .paused, after: 600), after: last))
+    }
+
+    func testStructuralChangesPublishButListeningCheckpointsDoNot() {
+        let last = snapshot(100, .playing)
+        XCTAssertTrue(PhoneCompanion.shouldPublish(snapshot(101, .paused, after: 1), after: last))
+        XCTAssertTrue(PhoneCompanion.shouldPublish(snapshot(101, .playing, after: 1, rate: 2), after: last))
+        XCTAssertTrue(PhoneCompanion.shouldPublish(snapshot(101, .playing, after: 1, title: "Next"), after: last))
+        var digest = snapshot(101, .playing, after: 1)
+        digest.catalogDigest = "abc"
+        XCTAssertTrue(PhoneCompanion.shouldPublish(digest, after: last))
+
+        // The session's listening state moves with every periodic checkpoint.
+        var before = snapshot(100, .playing)
+        before.session = CompanionPlaybackSession(episodeID: id("a"), queue: [], changedAt: clock)
+        var after = snapshot(160, .playing, after: 60)
+        after.session = CompanionPlaybackSession(
+            episodeID: id("a"), queue: [], changedAt: clock,
+            listening: ListeningState(passID: UUID(), position: 160, furthestPosition: 160, updatedAt: clock)
+        )
+        XCTAssertFalse(PhoneCompanion.shouldPublish(after, after: before))
+        after.session?.changedAt = clock.addingTimeInterval(30)
+        XCTAssertTrue(PhoneCompanion.shouldPublish(after, after: before))
+    }
 }

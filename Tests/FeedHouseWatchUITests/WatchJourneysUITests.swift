@@ -326,10 +326,10 @@ final class WatchPhoneRouteUITests: WatchUITestCase, @unchecked Sendable {
         XCTAssertFalse(app.buttons["watch.options.route.watch"].isSelected)
     }
 
-    /// A real Watch may need headphones before it plays: the move must still leave the iPhone's episode on the
-    /// Watch, and choosing iPhone again must hand the controls back.
+    /// A real Watch needs headphones before it plays: without an output the move must leave the iPhone playing,
+    /// still the route, and say why, rather than stop the iPhone with nothing playing anywhere.
     @MainActor
-    func testPlayOnWithoutWatchAudioRouteKeepsEpisodeAndReturnsToPhone() {
+    func testPlayOnWithoutWatchAudioRouteKeepsTheIPhonePlaying() {
         launch(flags: ["--watch-companion-fixture", "--watch-no-audio-route"])
         tap("watch.episode.river-trail")
         tap("watch.episode.play")
@@ -337,23 +337,13 @@ final class WatchPhoneRouteUITests: WatchUITestCase, @unchecked Sendable {
         assertPlaying(true)
         tap("watch.player.options")
         tap("watch.options.route.watch")
-        XCTAssertTrue(app.buttons["watch.issue.chooseDevice"].waitForExistence(timeout: 10))
-        tap("watch.back")
-        XCTAssertTrue(app.buttons["watch.options.route.watch"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["watch.options.route.watch"].isSelected)
-        XCTAssertTrue(app.buttons["watch.options.route.phone"].exists)
-        tap("watch.back")
-        // The episode stays on the Watch, paused where the iPhone was.
-        assertLabel("watch.player.title", "Following the river trail")
-        assertPlaying(false)
-        tap("watch.player.options")
-        tap("watch.options.route.phone")
-        XCTAssertTrue(app.staticTexts["Plays on iPhone while it's in reach, to save Watch battery."]
+        XCTAssertTrue(app.staticTexts["Connect Bluetooth headphones to play on Apple Watch. The iPhone keeps playing."]
             .waitForExistence(timeout: 10))
+        app.buttons["OK"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["watch.options.route.phone"].isSelected)
+        XCTAssertFalse(app.buttons["watch.options.route.watch"].isSelected)
         tap("watch.back")
         assertLabel("watch.player.title", "Following the river trail")
-        assertPlaying(false)
-        tap("watch.player.toggle")
         assertPlaying(true)
     }
 

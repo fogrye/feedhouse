@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import FeedHouseCore
 
@@ -17,15 +18,31 @@ struct CompanionCatalog: Codable, Equatable, Sendable {
     let complete: Bool
     /// When the iPhone cut this catalog.
     let createdAt: Date
+    /// `contentDigest` of the whole complete catalog, so the watch can tell it already holds this content. Nil
+    /// for a page from "Load more" and from iPhone builds that predate it.
+    var digest: String?
 
-    init(feeds: [Feed], complete: Bool, createdAt: Date = Date()) {
+    init(feeds: [Feed], complete: Bool, createdAt: Date = Date(), digest: String? = nil) {
         self.feeds = feeds
         self.complete = complete
         self.createdAt = createdAt
+        self.digest = digest
     }
 
     /// What the watch stores, without listening state, so a playback checkpoint doesn't resend the catalog.
     var contentKey: [Podcast] { feeds.map(\.podcast) }
+
+    /// SHA-256 (hex) of `contentKey`, stable across launches and devices: sorted keys and a fixed date format.
+    /// Listening state and `createdAt` aren't in it, so playback progress never changes it. Compute it from the
+    /// whole catalog, before `pages` cuts it, since a page may lose descriptions. Nil if the content can't be
+    /// encoded, which makes the watch pull instead of trusting a digest.
+    var contentDigest: String? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        encoder.dateEncodingStrategy = .secondsSince1970
+        guard let data = try? encoder.encode(contentKey) else { return nil }
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
 
     var episodeIDs: Set<EpisodeID> {
         Set(feeds.flatMap { feed in feed.podcast.episodes.map { EpisodeID(feedID: feed.feedID, guid: $0.guid) } })
@@ -41,6 +58,8 @@ struct CompanionCatalogPage: Codable, Equatable, Sendable {
     let count: Int
     /// The `createdAt` of the catalog this page's generation was cut from.
     let createdAt: Date
+    /// The `contentDigest` of the whole catalog this page's generation was cut from; absent from older builds.
+    var digest: String? = nil
     let feeds: [CompanionCatalog.Feed]
 }
 

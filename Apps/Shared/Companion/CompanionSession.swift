@@ -35,6 +35,10 @@ struct CompanionRemoteSnapshot: Codable, Equatable, Sendable {
     var volume: Double?
     /// The iPhone's copy of the shared session; absent from builds that predate it.
     var session: CompanionPlaybackSession?
+    /// `CompanionCatalog.contentDigest` of the iPhone's current catalog; absent from builds that predate it and
+    /// until the iPhone has cut its first catalog. The watch pulls the catalog only when this differs from the
+    /// one it imported.
+    var catalogDigest: String?
 }
 
 enum CompanionCommand: Codable, Sendable {
@@ -48,8 +52,9 @@ enum CompanionCommand: Codable, Sendable {
     /// received user-info transfers before replying.
     case listening([CompanionListeningUpdate])
     /// One page of the iPhone's complete catalog. A nil generation builds a new catalog and returns page 0;
-    /// later pages pass page 0's generation. An unknown or stale generation is an error reply.
-    case catalogPage(generation: UUID?, index: Int)
+    /// later pages pass page 0's generation. An unknown or stale generation is an error reply. `known` is the
+    /// digest of the catalog the watch holds: when the iPhone's still has it, the reply says so and carries none.
+    case catalogPage(generation: UUID?, index: Int, known: String? = nil)
 }
 
 /// Speeds the Watch sets (design 08b/08e): 0.1 steps from 0.5× to 3× plus the presets, which are the iPhone's
@@ -70,6 +75,8 @@ struct CompanionReply: Codable {
     let error: String?
     var page: CompanionCatalog?
     var catalogPage: CompanionCatalogPage?
+    /// Page 0 was asked with the digest the iPhone's catalog still has: nothing to pull.
+    var catalogUnchanged: Bool?
 }
 
 private enum CompanionPacket: Codable {
@@ -123,11 +130,14 @@ final class CompanionSession {
         didSet { deliverPendingSession() }
     }
     @ObservationIgnored var onCommand: (@MainActor (CompanionCommand) async -> CompanionReply)?
-    /// `true` after session activation or a new watch install, when the other side may have nothing yet;
-    /// `false` when the paired device only came back into reach.
-    @ObservationIgnored var onActivated: (@MainActor (_ isNewSession: Bool) -> Void)? {
+    /// Fires after session activation, a new watch install and whenever the paired device comes back into reach.
+    /// `watchInstalled` is true only for the install, when the watch has no catalog however recent the last one
+    /// sent was.
+    @ObservationIgnored var onActivated: (@MainActor (_ watchInstalled: Bool) -> Void)? {
         didSet { deliverPendingActivation() }
     }
+    /// A catalog file reached the watch (`delivered`) or failed, with the `digest` it was queued under.
+    @ObservationIgnored var onCatalogTransferFinished: (@MainActor (_ digest: String?, _ delivered: Bool) -> Void)?
 
     @ObservationIgnored private let connectivity: WCSession?
     @ObservationIgnored private var delegate: CompanionWCDelegate?
@@ -139,7 +149,7 @@ final class CompanionSession {
     @ObservationIgnored private var pendingListening: [CompanionListeningUpdate] = []
     @ObservationIgnored private var pendingCatalog: CompanionCatalog?
     @ObservationIgnored private var pendingSession: CompanionPlaybackSession?
-    /// Nil when no activation is waiting; otherwise whether any waiting one was for a new session.
+    /// Nil when no activation is waiting; otherwise whether any waiting one was for a watch install.
     @ObservationIgnored private var pendingActivation: Bool?
     #if DEBUG
     @ObservationIgnored private var testFixtureEnabled = false
@@ -231,16 +241,22 @@ final class CompanionSession {
     }
 
     /// A file transfer has no size limit and queues while the watch is away. Only the newest catalog matters, so
-    /// an undelivered older one is cancelled. True only when a transfer was queued.
+    /// an undelivered older one is cancelled, and one already queued with the same digest is kept. True when a
+    /// transfer of this catalog is queued; `onCatalogTransferFinished` reports how it ends.
     @discardableResult
     func transferCatalog(_ catalog: CompanionCatalog) -> Bool {
         guard let connectivity, canDeliver else { return false }
+        let outstanding = connectivity.outstandingFileTransfers
+        if let digest = catalog.digest,
+           outstanding.contains(where: { $0.file.metadata?["digest"] as? String == digest }) {
+            return true
+        }
         do {
             let url = FileManager.default.temporaryDirectory
                 .appendingPathComponent("companion-catalog-\(UUID().uuidString).json")
             try JSONEncoder().encode(catalog).write(to: url)
-            for transfer in connectivity.outstandingFileTransfers { transfer.cancel() }
-            connectivity.transferFile(url, metadata: nil)
+            for transfer in outstanding { transfer.cancel() }
+            connectivity.transferFile(url, metadata: catalog.digest.map { ["digest": $0] })
             return true
         } catch {
             transportError = error.localizedDescription
@@ -269,8 +285,23 @@ final class CompanionSession {
     func sendListening(_ updates: [CompanionListeningUpdate]) async -> Bool {
         await request(.listening(updates)) != nil
     }
-    func catalogPage(generation: UUID?, index: Int) async -> CompanionCatalogPage? {
-        await request(.catalogPage(generation: generation, index: index))?.catalogPage
+
+    enum CatalogPageReply {
+        /// Page 0 was asked with the digest of the iPhone's current catalog.
+        case unchanged
+        case page(CompanionCatalogPage, bytes: Int)
+    }
+
+    /// One page of the complete catalog and the size of the reply that carried it. Page 0 asked with `known`, the
+    /// digest of the catalog the watch holds, is `.unchanged` while the iPhone's catalog still has it; an iPhone
+    /// build that predates the digest sends page 0 regardless.
+    func catalogPage(generation: UUID?, index: Int, known: String? = nil) async -> CatalogPageReply? {
+        guard let result = await exchange(.catalogPage(generation: generation, index: index, known: known)) else {
+            return nil
+        }
+        if result.reply.catalogUnchanged == true { return .unchanged }
+        guard let page = result.reply.catalogPage else { return nil }
+        return .page(page, bytes: result.bytes)
     }
 
     private func send(_ command: CompanionCommand) async -> Bool {
@@ -333,11 +364,16 @@ final class CompanionSession {
     /// Sync and paging traffic: it neither blocks nor is blocked by a Play/Pause command and never surfaces as
     /// `commandError`. Nil when unreachable, on any transport or decoding failure, or when the reply is an error.
     private func request(_ command: CompanionCommand) async -> CompanionReply? {
+        await exchange(command)?.reply
+    }
+
+    /// `request` with the encoded size of the reply, for the log of a catalog pull.
+    private func exchange(_ command: CompanionCommand) async -> (reply: CompanionReply, bytes: Int)? {
         #if DEBUG
         if testFixtureEnabled {
             guard let current = remote else { return nil }
             let reply = CompanionFixtureCommands.apply(command, to: current)
-            return reply.error == nil ? reply : nil
+            return reply.error == nil ? (reply, 0) : nil
         }
         #endif
         guard let connectivity, connectivity.activationState == .activated, connectivity.isReachable else {
@@ -347,7 +383,7 @@ final class CompanionSession {
         do {
             guard let data = try await transport(command, timeout: Self.requestTimeout) else { return nil }
             let reply = try JSONDecoder().decode(CompanionReply.self, from: data)
-            return reply.error == nil ? reply : nil
+            return reply.error == nil ? (reply, data.count) : nil
         } catch {
             return nil
         }
@@ -410,7 +446,7 @@ final class CompanionSession {
     fileprivate func watchStateChanged() {
         let deliverable = canDeliver
         defer { wasDeliverable = deliverable }
-        if deliverable && !wasDeliverable { announceActivation(isNewSession: true) }
+        if deliverable && !wasDeliverable { announceActivation(watchInstalled: true) }
     }
     #endif
 
@@ -432,7 +468,7 @@ final class CompanionSession {
                 + (counterpartFailed ? ", last exchange failed)" : ")")
             Logger.companion.notice("\(detail, privacy: .public)")
         }
-        if announcing && isReachable && !wasReachable { announceActivation(isNewSession: false) }
+        if announcing && isReachable && !wasReachable { announceActivation(watchInstalled: false) }
     }
 
     fileprivate func activated(error: Error?) {
@@ -441,21 +477,21 @@ final class CompanionSession {
         guard error == nil else { return }
         wasDeliverable = canDeliver
         if let data = connectivity?.receivedApplicationContext["packet"] as? Data { receive(data) }
-        announceActivation(isNewSession: true)
+        announceActivation(watchInstalled: false)
     }
 
-    private func announceActivation(isNewSession: Bool) {
+    private func announceActivation(watchInstalled: Bool) {
         if let onActivated {
-            onActivated(isNewSession)
+            onActivated(watchInstalled)
         } else {
-            pendingActivation = (pendingActivation ?? false) || isNewSession
+            pendingActivation = (pendingActivation ?? false) || watchInstalled
         }
     }
 
     private func deliverPendingActivation() {
-        guard let onActivated, let isNewSession = pendingActivation else { return }
+        guard let onActivated, let watchInstalled = pendingActivation else { return }
         pendingActivation = nil
-        onActivated(isNewSession)
+        onActivated(watchInstalled)
     }
 
     private func deliverPendingListening() {
@@ -591,6 +627,9 @@ private final class CompanionWCDelegate: NSObject, WCSessionDelegate {
 
     func session(_ session: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: Error?) {
         try? FileManager.default.removeItem(at: fileTransfer.file.fileURL)
+        let digest = fileTransfer.file.metadata?["digest"] as? String
+        let delivered = error == nil
+        Task { @MainActor [weak owner] in owner?.onCatalogTransferFinished?(digest, delivered) }
     }
 
     /// A pushed state update; unlike a command it has no reply.

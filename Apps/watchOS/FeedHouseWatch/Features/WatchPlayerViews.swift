@@ -85,7 +85,6 @@ struct WatchPlayerView: View {
                 .accessibilityIdentifier("watch.player.options")
             }
         }
-        .task { companion.activate() }
     }
 
     @ViewBuilder
@@ -194,21 +193,67 @@ struct WatchPlayerView: View {
     }
 }
 
-/// The only views that read the clock: the ring and the time left, redrawn once a second so the rest of the
-/// player stays still. The proxy extrapolates the iPhone's position; the Watch's is published each second by its
-/// player.
+/// When a readout redraws on its own: `first` seconds from now, then every `every` seconds, or once for a static
+/// view. A paused player needs no schedule: observation redraws the readout when the state or position changes.
+struct WatchReadoutSchedule: TimelineSchedule {
+    struct Cadence: Equatable {
+        let first: TimeInterval
+        let every: TimeInterval
+    }
+
+    let cadence: Cadence?
+
+    static let once = WatchReadoutSchedule(cadence: nil)
+    static let everyMinute = WatchReadoutSchedule(cadence: Cadence(first: 60, every: 60))
+
+    func entries(from start: Date, mode: Mode) -> AnySequence<Date> {
+        guard let cadence else { return AnySequence([start]) }
+        return AnySequence(sequence(state: 0) { index -> Date? in
+            defer { index += 1 }
+            return index == 0 ? start : start.addingTimeInterval(cadence.first + Double(index - 1) * cadence.every)
+        })
+    }
+}
+
+/// The only views that read the clock: the ring and the time left, redrawn on a schedule that follows what the
+/// eye can see so the rest of the player stays still. The proxy extrapolates the iPhone's position between its
+/// reports; the Watch's is read from its player.
+///
+/// The ring has about 480 pixels of circumference, so it only moves when the position has advanced by
+/// `duration / 480`; the time left changes once a minute of media. Nothing animates: a jump (seek, wake, a
+/// correction from the iPhone) lands at once instead of sweeping backwards. Always-on updates once a minute.
 private struct WatchPlaybackReadout: View {
     enum Kind { case ring, remaining }
     let kind: Kind
     let playback: WatchPlaybackProxy
+    @Environment(\.isLuminanceReduced) private var isLuminanceReduced
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
-            let now = context.date
+        TimelineView(schedule) { context in
+            // A redraw from observation arrives between ticks, when the tick's own date is already stale.
+            let now = max(context.date, Date())
             switch kind {
             case .ring: ring(now: now)
             case .remaining: remaining(now: now)
             }
+        }
+    }
+
+    private var schedule: WatchReadoutSchedule {
+        // Without a duration the ring and the time left have nothing to show moving.
+        guard playback.state == .playing, playback.duration > 0 else { return .once }
+        if isLuminanceReduced { return .everyMinute }
+        let rate = max(playback.rate, 0.1)
+        switch kind {
+        case .ring:
+            let every = min(max(playback.duration / 480 / rate, 1), 15)
+            return WatchReadoutSchedule(cadence: .init(first: every, every: every))
+        case .remaining:
+            let left = playback.duration - playback.position(at: Date())
+            guard left.isFinite, left > 0 else { return .once }
+            // The text shows ceil(left / 60), so it next changes when the media has advanced to the minute below.
+            let untilChange = left - 60 * (ceil(left / 60) - 1)
+            return WatchReadoutSchedule(cadence: .init(first: untilChange / rate + 0.1, every: 60 / rate))
         }
     }
 
@@ -224,17 +269,15 @@ private struct WatchPlaybackReadout: View {
 
     private func ring(now: Date) -> some View {
         let current = playback.position(at: now)
-        let isPlaying = playback.state == .playing
-        // Aim one tick ahead so the one-second linear animation lands as the next tick starts.
-        let target = isPlaying ? playback.position(at: now.addingTimeInterval(1)) : current
-        let fraction = min(max(target / max(playback.duration, 1), 0), 1)
+        let fraction = min(max(current / max(playback.duration, 1), 0), 1)
         return ZStack {
             Circle().stroke(WatchStyle.platter, lineWidth: 4)
             Circle().trim(from: 0, to: fraction)
                 .stroke(WatchStyle.accent, style: StrokeStyle(lineWidth: 4, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-                .animation(isPlaying ? .linear(duration: 1) : nil, value: fraction)
         }
+        // A sweep would render every frame for as long as the player is visible.
+        .transaction { $0.animation = nil }
         .padding(2)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Playback progress")
@@ -357,16 +400,28 @@ private struct WatchCrownVolumeControl: WKInterfaceObjectRepresentable {
     let isFocused: Bool
     @Environment(\.scenePhase) private var scenePhase
 
+    /// Remembers what the control was last told. `focus()` and `resignFocus()` each take or release a Crown detent
+    /// assertion, and SwiftUI updates this view far more often than the wanted focus changes.
+    final class Coordinator {
+        var isFocused = false
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
     func makeWKInterfaceObject(context: Context) -> WKInterfaceVolumeControl {
         WKInterfaceVolumeControl(origin: origin)
     }
 
     func updateWKInterfaceObject(_ control: WKInterfaceVolumeControl, context: Context) {
-        if scenePhase == .active && isFocused { control.focus() }
-        else { control.resignFocus() }
+        let wanted = scenePhase == .active && isFocused
+        guard wanted != context.coordinator.isFocused else { return }
+        context.coordinator.isFocused = wanted
+        if wanted { control.focus() } else { control.resignFocus() }
     }
 
-    static func dismantleWKInterfaceObject(_ control: WKInterfaceVolumeControl, coordinator: ()) {
+    static func dismantleWKInterfaceObject(_ control: WKInterfaceVolumeControl, coordinator: Coordinator) {
+        guard coordinator.isFocused else { return }
+        coordinator.isFocused = false
         control.resignFocus()
     }
 }

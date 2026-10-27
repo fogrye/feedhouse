@@ -104,9 +104,7 @@ struct WatchSpeedPickerView: View {
                     .contentTransition(.numericText())
                     .minimumScaleFactor(0.6)
                     .lineLimit(1)
-                Text(timeLeft)
-                    .font(WatchFont.body)
-                    .foregroundStyle(.secondary)
+                WatchSpeedTimeLeft(playback: playback, rate: rate)
             }
             .frame(maxWidth: .infinity)
             WatchSpeedRuler(value: crown, count: options.count,
@@ -139,11 +137,6 @@ struct WatchSpeedPickerView: View {
         }
     }
 
-    private var timeLeft: String {
-        let remaining = max(0, playback.duration - playback.position(at: Date())) / rate
-        return "\(max(1, Int((remaining / 60).rounded()))) min left"
-    }
-
     /// Steps closer than 60 ms apart are a fast spin: it lands on the next preset, with a stronger tap.
     private func step(from old: Int, to new: Int) {
         let now = Date()
@@ -165,6 +158,22 @@ struct WatchSpeedPickerView: View {
             try? await Task.sleep(for: .milliseconds(150))
             guard !Task.isCancelled else { return }
             await playback.setRate(chosen)
+        }
+    }
+}
+
+/// The minutes left at the picked speed. A leaf, so the picker doesn't redraw with the playing position: it only
+/// wakes about once a minute while audio plays.
+private struct WatchSpeedTimeLeft: View {
+    let playback: WatchPlaybackProxy
+    let rate: Double
+
+    var body: some View {
+        TimelineView(playback.state == .playing ? WatchReadoutSchedule.everyMinute : .once) { context in
+            let remaining = max(0, playback.duration - playback.position(at: max(context.date, Date()))) / rate
+            Text("\(max(1, Int((remaining / 60).rounded()))) min left")
+                .font(WatchFont.body)
+                .foregroundStyle(.secondary)
         }
     }
 }

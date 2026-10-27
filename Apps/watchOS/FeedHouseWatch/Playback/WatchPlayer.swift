@@ -31,6 +31,8 @@ final class WatchPlayer {
     @ObservationIgnored private var pendingSeek: TimeInterval?
     @ObservationIgnored private var lastCheckpointPosition: TimeInterval = 0
     @ObservationIgnored private var lastCheckpointAt = Date.distantPast
+    /// What Now Playing was last told: the system extrapolates from it until the next update.
+    @ObservationIgnored private var nowPlayingAnchor: (position: TimeInterval, at: Date, rate: Double)?
     /// The iPhone is taking this episode over. The Watch plays on until it confirms but records no progress: the
     /// iPhone saves its start, and a newer Watch cursor would pull the iPhone back when it lands there.
     @ObservationIgnored private var isHandingOff = false
@@ -51,6 +53,16 @@ final class WatchPlayer {
 
     var activeEpisodeID: EpisodeID? { isPlaying || isLoading ? episodeID : nil }
 
+    /// Where playback is now, read from the engine so a readout or a handoff is exact between the 5 s ticks that
+    /// update `position`. It reads `position` first, always, so a reader is redrawn by what changes it: a seek or
+    /// skip while paused moves no engine clock a paused readout would otherwise wait for.
+    var livePosition: TimeInterval {
+        let cached = position
+        guard hasReadyPosition else { return cached }
+        let seconds = engine.currentTime().seconds
+        return seconds.isFinite && seconds >= 0 ? seconds : cached
+    }
+
     init(library: LibraryStore, downloads: DownloadService) {
         self.library = library
         self.downloads = downloads
@@ -68,7 +80,7 @@ final class WatchPlayer {
             )
             if let url = downloads.localURL(for: id) { install(url: url, at: position) }
         }
-        periodicObserver = engine.addPeriodicTimeObserver(forInterval: CMTime(seconds: 1, preferredTimescale: 600),
+        periodicObserver = engine.addPeriodicTimeObserver(forInterval: CMTime(seconds: 5, preferredTimescale: 600),
                                                           queue: .main) { [weak self] time in
             Task { @MainActor [weak self] in self?.receiveTime(time) }
         }
@@ -297,7 +309,7 @@ final class WatchPlayer {
 
     func skip(_ seconds: TimeInterval) async {
         guard seconds.isFinite else { return }
-        await seek(to: position + seconds)
+        await seek(to: livePosition + seconds)
     }
 
     /// Saved as a seek, so the cursor can move back.
@@ -320,6 +332,17 @@ final class WatchPlayer {
             error = nil
         } catch {
             self.error = error.localizedDescription
+        }
+    }
+
+    /// Activates the Watch's audio output (the system route picker when it needs headphones) without playing or
+    /// changing anything; false when no output came. Play On asks this before it stops the iPhone.
+    func prepareOutput() async -> Bool {
+        do {
+            try await configureAudio()
+            return true
+        } catch {
+            return false
         }
     }
 
@@ -477,9 +500,16 @@ final class WatchPlayer {
         }
     }
 
+    /// The periodic observer only drives checkpoints, so `position` is at most 5 s old while playing. Now
+    /// Playing needs no tick: the system extrapolates elapsed time from the rate set at each state change, and is
+    /// corrected only when the engine has drifted from that (a stalled stream that still counts as playing).
     private func receiveTime(_ time: CMTime) {
         guard isPlaying, time.seconds.isFinite, time.seconds >= 0 else { return }
         position = time.seconds
+        if let anchor = nowPlayingAnchor {
+            let expected = anchor.position + Date().timeIntervalSince(anchor.at) * anchor.rate
+            if abs(position - expected) > 2 { updateNowPlaying() }
+        }
         if !periodicCheckpointPending, Date().timeIntervalSince(lastCheckpointAt) >= 15,
            abs(position - lastCheckpointPosition) >= 10 {
             periodicCheckpointPending = true
@@ -488,7 +518,6 @@ final class WatchPlayer {
                 periodicCheckpointPending = false
             }
         }
-        updateNowPlaying()
     }
 
     private func checkpoint(reason: PlaybackCheckpointReason) async {
@@ -586,12 +615,16 @@ final class WatchPlayer {
 
     private func updateNowPlaying() {
         guard let episodeID, let episode = library.episode(id: episodeID) else {
+            nowPlayingAnchor = nil
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
             return
         }
+        let elapsed = livePosition
+        let playbackRate = isPlaying ? rate : 0
+        nowPlayingAnchor = (elapsed, Date(), playbackRate)
         var info: [String: Any] = [MPMediaItemPropertyTitle: episode.title,
-                                    MPNowPlayingInfoPropertyElapsedPlaybackTime: position,
-                                    MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? rate : 0,
+                                    MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed,
+                                    MPNowPlayingInfoPropertyPlaybackRate: playbackRate,
                                     MPNowPlayingInfoPropertyDefaultPlaybackRate: rate]
         if let title = library.podcast(feedID: episodeID.feedID)?.title {
             info[MPMediaItemPropertyAlbumTitle] = title

@@ -10,6 +10,7 @@ final class WatchRuntime {
     let player: WatchPlayer
     let rss: RSSClient
     @ObservationIgnored private var refreshing = Set<FeedID>()
+    @ObservationIgnored private var lastDownloadRestore: Date?
 
     private init(library: LibraryStore, downloads: DownloadService, rss: RSSClient, artwork: ArtworkStore) {
         self.library = library
@@ -137,11 +138,26 @@ final class WatchRuntime {
         await library.flushPersistence()
     }
 
+    /// Artwork maintenance reads and decodes every cached file, and a restore walks every stored download, so
+    /// neither runs on each wrist raise: the cache once a day (persisted, so relaunches don't repeat it), the
+    /// downloads at launch and then hourly. Download progress and completions arrive through the session's
+    /// delegate, so a restore between them finds nothing new.
     func activate() {
-        downloads.restore()
-        Task(priority: .utility) { [artwork] in await artwork.maintain() }
+        let now = Date()
+        if lastDownloadRestore.map({ now.timeIntervalSince($0) >= 3_600 }) ?? true {
+            lastDownloadRestore = now
+            downloads.restore()
+        }
+        let defaults = UserDefaults.standard
+        let lastMaintenance = defaults.object(forKey: Self.artworkMaintenanceKey) as? Date
+        if lastMaintenance.map({ now.timeIntervalSince($0) >= 86_400 }) ?? true {
+            defaults.set(now, forKey: Self.artworkMaintenanceKey)
+            Task(priority: .utility) { [artwork] in await artwork.maintain() }
+        }
         Task { try? await refresh() }
     }
+
+    private static let artworkMaintenanceKey = "FeedHouse.watch.artworkMaintainedAt"
 }
 
 private enum WatchRefreshError: LocalizedError {

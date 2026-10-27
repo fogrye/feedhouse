@@ -112,13 +112,88 @@ final class CompanionListeningTests: XCTestCase {
         let account = try await reopened.syncAccount()
         XCTAssertNil(account)
     }
-    private func catalogPodcast(episodes: Int) -> Podcast {
+    private func catalogPodcast(episodes: Int, episodeTitle: String = "Episode") -> Podcast {
         let url = URL(string: "https://example.com/catalog.xml")!
         let day = Date(timeIntervalSince1970: 1_700_000_000)
         return Podcast(requestedURL: url, effectiveURL: url, title: "Catalog", episodes: (0..<episodes).map {
-            Episode(guid: "e\($0)", title: "Episode \($0)", enclosureURL: URL(string: "https://example.com/e\($0).mp3")!,
+            Episode(guid: "e\($0)", title: "\(episodeTitle) \($0)", enclosureURL: URL(string: "https://example.com/e\($0).mp3")!,
                     publicationDate: day.addingTimeInterval(-Double($0) * 86_400), duration: 600)
         })
+    }
+
+    /// The digest is how the watch knows it already holds the iPhone's catalog, so playback progress and the cut
+    /// time must never change it, and any change to what the watch stores must.
+    func testCatalogDigestIgnoresListeningAndCreationTimeButNotContent() throws {
+        func catalog(_ podcast: Podcast, progress: TimeInterval, createdAt: Date) -> CompanionCatalog {
+            let listening = ["e0": ListeningState(passID: firstPass, position: progress, furthestPosition: progress,
+                                                  updatedAt: createdAt)]
+            return CompanionCatalog(
+                feeds: [.init(feedID: FeedID(rawValue: "feed"), podcast: podcast, listening: listening)],
+                complete: true, createdAt: createdAt
+            )
+        }
+        let cutAt = Date(timeIntervalSince1970: 1_800_000_000)
+        let base = try XCTUnwrap(catalog(catalogPodcast(episodes: 3), progress: 0, createdAt: cutAt).contentDigest)
+        XCTAssertEqual(base.count, 64)
+
+        let later = catalog(catalogPodcast(episodes: 3), progress: 240, createdAt: cutAt.addingTimeInterval(3_600))
+        XCTAssertEqual(later.contentDigest, base)
+
+        let retitled = catalog(catalogPodcast(episodes: 3, episodeTitle: "Renamed"), progress: 0, createdAt: cutAt)
+        XCTAssertNotNil(retitled.contentDigest)
+        XCTAssertNotEqual(retitled.contentDigest, base)
+        let grown = catalog(catalogPodcast(episodes: 4), progress: 0, createdAt: cutAt)
+        XCTAssertNotNil(grown.contentDigest)
+        XCTAssertNotEqual(grown.contentDigest, base)
+        XCTAssertNotEqual(grown.contentDigest, retitled.contentDigest)
+    }
+
+    /// A watch or an iPhone build that predates the digest sends none, and decodes the ones that carry it.
+    func testCatalogDigestIsAnOptionalWireField() throws {
+        let feeds = [CompanionCatalog.Feed(feedID: FeedID(rawValue: "feed"), podcast: catalogPodcast(episodes: 1), listening: [:])]
+        let without = CompanionCatalog(feeds: feeds, complete: true)
+        XCTAssertNil(try JSONDecoder().decode(CompanionCatalog.self, from: JSONEncoder().encode(without)).digest)
+        let with = CompanionCatalog(feeds: feeds, complete: true, digest: without.contentDigest)
+        XCTAssertEqual(try JSONDecoder().decode(CompanionCatalog.self, from: JSONEncoder().encode(with)).digest,
+                       without.contentDigest)
+
+        let page = CompanionCatalogPage(generation: UUID(), index: 0, count: 1, createdAt: Date(), feeds: feeds)
+        XCTAssertNil(try JSONDecoder().decode(CompanionCatalogPage.self, from: JSONEncoder().encode(page)).digest)
+    }
+
+    /// The watch asks with the digest it imported: the iPhone answers "unchanged" without pages while its catalog
+    /// still has that digest, and serves page 0 of the new catalog once the library changed. A watch build that
+    /// predates the digest asks without one and always gets pages.
+    @MainActor
+    func testCatalogPullAskedWithTheImportedDigestCostsNothingUntilTheLibraryChanges() async throws {
+        let library = try await LibraryStore.open(inMemory: true)
+        _ = try await library.follow(catalogPodcast(episodes: 3))
+        let controller = PlaybackController(library: library, engine: ManualPlaybackEngine())
+        let phone = PhoneCompanion(library: library, player: PlayerProxy(controller: controller, artworkStore: ArtworkStore()),
+                                   controller: controller)
+
+        let first = await phone.execute(.catalogPage(generation: nil, index: 0))
+        let page = try XCTUnwrap(first.catalogPage)
+        let digest = try XCTUnwrap(page.digest)
+        XCTAssertFalse(page.feeds.isEmpty)
+
+        let unchanged = await phone.execute(.catalogPage(generation: nil, index: 0, known: digest))
+        XCTAssertEqual(unchanged.catalogUnchanged, true)
+        XCTAssertNil(unchanged.catalogPage)
+
+        _ = try await library.follow(Podcast(
+            requestedURL: URL(string: "https://example.com/second.xml")!,
+            effectiveURL: URL(string: "https://example.com/second.xml")!, title: "Second",
+            episodes: [Episode(guid: "s0", title: "S0", enclosureURL: URL(string: "https://example.com/s0.mp3")!)]
+        ))
+        let changed = await phone.execute(.catalogPage(generation: nil, index: 0, known: digest))
+        XCTAssertNil(changed.catalogUnchanged)
+        XCTAssertNotEqual(try XCTUnwrap(changed.catalogPage?.digest), digest)
+
+        let legacy = Data(#"{"catalogPage":{"index":0}}"#.utf8)
+        guard case .catalogPage(nil, 0, nil) = try JSONDecoder().decode(CompanionCommand.self, from: legacy) else {
+            return XCTFail("A command without a digest must still decode")
+        }
     }
 
     /// Two libraries, as on the two devices: the watch's played state applies on the iPhone only because the
@@ -319,7 +394,7 @@ final class CompanionListeningTests: XCTestCase {
         let phone = PhoneCompanion(library: library, player: proxy, controller: controller)
         _ = await phone.execute(.select(EpisodeID(feedID: feedID, guid: "episode")))
 
-        let rejected = await phone.execute(.setRate(3))
+        let rejected = await phone.execute(.setRate(3.5))
         XCTAssertNotNil(rejected.error)
         XCTAssertEqual(rejected.snapshot?.rate, 1)
         let accepted = await phone.execute(.setRate(1.5))
