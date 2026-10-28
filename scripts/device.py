@@ -34,7 +34,7 @@ DERIVED = ROOT / ".build/DeviceDerived"
 # iCloud container of Apps/iOS/FeedHouse/Supporting/FeedHouse.entitlements, so QA signs with an empty entitlements file.
 QA_ENTITLEMENTS = ROOT / ".build/Device/qa.entitlements"
 QA_SETTINGS = [f"FEEDHOUSE_BUNDLE_ID={QA}", "INFOPLIST_KEY_CFBundleDisplayName=FeedHouse QA",
-               f"FEEDHOUSE_ICLOUD_ENTITLEMENTS={QA_ENTITLEMENTS}"]
+               f"FEEDHOUSE_ICLOUD_ENTITLEMENTS={QA_ENTITLEMENTS}", "FEEDHOUSE_APP_ICON=AppIconQA"]
 
 
 def run(*args, **kwargs):
