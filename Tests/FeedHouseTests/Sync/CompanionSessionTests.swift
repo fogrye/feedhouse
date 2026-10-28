@@ -138,6 +138,53 @@ final class CompanionSessionTests: XCTestCase {
         XCTAssertEqual(proxy.queue.map(\.episodeID), [episode("d"), episode("b")])
     }
 
+    /// The Watch gives way, and stops being the chosen route, only to an iPhone that plays after the Watch's last
+    /// use. Stale copies, the Watch's own stamp, an iPhone that only queued or paused, and a snapshot a newer one
+    /// replaced never count, and neither does the copy the Watch already took.
+    func testWatchGivesWayOnlyToAnIPhoneThatStartedPlayingAfterItsLastUse() throws {
+        let replica = CompanionSessionReplica(defaultsKey: nil, initialChangedAt: .distantPast)
+        let start = Date(timeIntervalSince1970: 1_000)
+        let holdsAll: (EpisodeID) -> Bool = { _ in true }
+        _ = replica.observe(local("a", ["b"]), used: false, holds: holdsAll, at: start)
+        // Play On moved playback to the Watch: it plays "a", the newest use of the session.
+        let watchPlayed = try XCTUnwrap(replica.observe(local("a", ["b"]), used: true, holds: holdsAll,
+                                                        at: start.addingTimeInterval(10)))
+
+        func reported(_ session: CompanionPlaybackSession, _ state: CompanionPlaybackState) -> CompanionRemoteSnapshot {
+            var phone = snapshot(0, state)
+            phone.session = session
+            return phone
+        }
+        func phoneSession(_ current: String, _ queue: [String], at seconds: TimeInterval) -> CompanionPlaybackSession {
+            CompanionPlaybackSession(episodeID: id(current), queue: queue.map(id), changedAt: start.addingTimeInterval(seconds))
+        }
+
+        // A playing iPhone's older copy, repeated by every snapshot, and the Watch's own stamp: the Watch keeps its own.
+        let stale = phoneSession("c", [], at: 5)
+        XCTAssertFalse(replica.isPlayedByPhone(stale, remote: reported(stale, .playing)))
+        XCTAssertFalse(replica.isPlayedByPhone(watchPlayed, remote: reported(watchPlayed, .playing)))
+
+        // Newer, but the iPhone only reordered Up Next and sits paused.
+        let queued = phoneSession("a", ["d"], at: 20)
+        XCTAssertFalse(replica.isPlayedByPhone(queued, remote: reported(queued, .paused)))
+
+        // The listener started "c" on the iPhone after the Watch played.
+        let started = phoneSession("c", ["b"], at: 30)
+        XCTAssertTrue(replica.isPlayedByPhone(started, remote: reported(started, .playing)))
+        XCTAssertFalse(replica.isPlayedByPhone(started, remote: nil))
+        // A newer snapshot replaced that one (the iPhone paused since); it is judged by its own stamp and state.
+        XCTAssertFalse(replica.isPlayedByPhone(started, remote: reported(phoneSession("c", ["b"], at: 40), .paused)))
+
+        // Once the Watch took that copy, snapshots repeating it are no new start, and a later use of the Watch
+        // beats the iPhone's copy again.
+        replica.adopted(started, local: local("c", ["b"]))
+        XCTAssertFalse(replica.isPlayedByPhone(started, remote: reported(started, .playing)))
+        let watchAgain = try XCTUnwrap(replica.observe(local("c", ["b"]), used: true, holds: holdsAll,
+                                                       at: start.addingTimeInterval(50)))
+        XCTAssertGreaterThan(watchAgain.changedAt, started.changedAt)
+        XCTAssertFalse(replica.isPlayedByPhone(started, remote: reported(started, .playing)))
+    }
+
     private let clock = Date(timeIntervalSince1970: 1_800_000_000)
 
     private func snapshot(

@@ -74,6 +74,15 @@ final class CompanionSessionReplica {
         incoming.changedAt > (session?.changedAt ?? .distantPast)
     }
 
+    /// Whether `incoming` is the iPhone starting to play after this device last used the session: newer than this
+    /// device's copy and carried by the latest iPhone snapshot (`remote`; one a newer snapshot replaced is judged
+    /// by that one), which reports the iPhone playing. The device used last wins, so the Watch then gives way: it
+    /// stops if it plays, and the iPhone is its route again whatever Play On chose. A copy this device's own use
+    /// outdates doesn't count, nor does an iPhone that only paused, reordered Up Next or has yet to start.
+    func isPlayedByPhone(_ incoming: CompanionPlaybackSession, remote: CompanionRemoteSnapshot?) -> Bool {
+        isNewer(incoming) && remote?.isPlaying == true && remote?.session?.changedAt == incoming.changedAt
+    }
+
     /// Records what this device holds now. `used` is true when its player just started or stopped. Returns the
     /// session to send when the listener changed the episode or Up Next here or used the player; nil otherwise.
     /// The first observation after launch only sets the baseline.

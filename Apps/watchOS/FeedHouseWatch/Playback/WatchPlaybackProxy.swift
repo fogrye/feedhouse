@@ -38,7 +38,8 @@ final class WatchPlaybackProxy {
     @ObservationIgnored private var wasLinkReachable: Bool
     /// The listener moved playback to the Watch from Play On; a reachable iPhone no longer takes it over until
     /// they choose the iPhone again, and Play On keeps the iPhone row while WatchConnectivity reports it away
-    /// (the app is inactive behind the audio route picker, for one). Lasts until relaunch.
+    /// (the app is inactive behind the audio route picker, for one). Lasts until relaunch, or until the iPhone
+    /// starts playing after the Watch's last use (`phoneStartedPlaying`).
     private(set) var prefersWatch = false
     /// Applies the iPhone's newer copy of the shared session (`WatchCompanion`), awaiting any adoption under way.
     @ObservationIgnored var adoptPhoneSession: @MainActor () async -> Void = {}
@@ -398,5 +399,19 @@ final class WatchPlaybackProxy {
             return
         }
         player.finishHandoff()
+    }
+
+    /// The iPhone started playing after the Watch last used the shared session (`WatchCompanion` calls this once
+    /// the Watch has stopped, if it played): the device used last wins, so the iPhone is the route again, shown
+    /// with its own play/pause state and commanded by the Watch's controls. Play On's choice of the Watch ends,
+    /// which otherwise kept drawing the Watch's paused player under the iPhone's episode. The iPhone's snapshot
+    /// can arrive as application context while the app is inactive and the link reads unreachable; the route
+    /// then holds as it does through any link drop.
+    func phoneStartedPlaying() {
+        if prefersWatch {
+            prefersWatch = false
+            Logger.companion.notice("the iPhone started playing; the Watch is no longer the chosen route")
+        }
+        if !session.isReachable { startHold(reason: "the iPhone started playing") }
     }
 }

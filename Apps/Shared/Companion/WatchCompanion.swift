@@ -468,13 +468,16 @@ final class WatchCompanion {
             }
             // A change made here that the observer hasn't recorded yet is newer; record it before comparing.
             self.recordSession()
-            if !force, self.isPlayerActive, self.replica.isNewer(incoming), self.session.remote?.isPlaying == true,
-               self.session.remote?.session?.changedAt == incoming.changedAt {
-                // Both devices play, the iPhone started last: its answer to a handoff never arrived, so the Watch
-                // played on after the iPhone took over. The Watch stops; that's no use of its own.
-                Logger.companion.notice("the iPhone plays too and started last; the Watch stops")
-                self.player.finishHandoff()
-                self.wasPlaying = false
+            if !force, self.replica.isPlayedByPhone(incoming, remote: self.session.remote) {
+                if self.isPlayerActive {
+                    // Both devices play, the iPhone started last: its answer to a handoff never arrived, or the
+                    // listener started it by hand. The Watch stops; that's no use of its own.
+                    Logger.companion.notice("the iPhone plays too and started last; the Watch stops")
+                    self.player.finishHandoff()
+                    self.wasPlaying = false
+                }
+                // Also a Watch that only paused: whatever Play On chose, the iPhone plays, so it is the route.
+                self.playback.phoneStartedPlaying()
             }
             guard force || self.replica.isNewer(incoming), !self.isPlayerActive else { return }
             self.isAdopting = true

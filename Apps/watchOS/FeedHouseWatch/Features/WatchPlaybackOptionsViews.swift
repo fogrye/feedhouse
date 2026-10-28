@@ -117,6 +117,9 @@ struct WatchSpeedPickerView: View {
         .focused($focused)
         .digitalCrownRotation($crown, from: 0, through: Double(options.count - 1), by: 1,
                               sensitivity: .medium, isContinuous: false, isHapticFeedbackEnabled: true)
+        // The system Crown indicator would sit beside the ruler; the ruler is the only position cue.
+        .digitalCrownAccessory(.hidden)
+        .scrollIndicators(.hidden)
         .onChange(of: index) { old, new in step(from: old, to: new) }
         .animation(.snappy, value: index)
         .accessibilityElement(children: .ignore)

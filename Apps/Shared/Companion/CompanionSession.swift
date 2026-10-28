@@ -153,6 +153,8 @@ final class CompanionSession {
     @ObservationIgnored private var pendingActivation: Bool?
     #if DEBUG
     @ObservationIgnored private var testFixtureEnabled = false
+    /// `--watch-phone-starts-later`: the fixture iPhone's one later start, scheduled by the Watch's first session.
+    @ObservationIgnored private var fixturePhoneStart: Task<Void, Never>?
     #endif
 
     init() {
@@ -215,6 +217,12 @@ final class CompanionSession {
     /// The Watch's copy of the shared session, like the iPhone's snapshot: application context for background
     /// delivery, so the iPhone gets it when its app next runs, and a message while the iPhone is reachable.
     func publishSession(_ session: CompanionPlaybackSession) {
+        #if DEBUG
+        if testFixtureEnabled {
+            startFixturePhoneLater()
+            return
+        }
+        #endif
         guard let connectivity, canDeliver else { return }
         do {
             let packet = try JSONEncoder().encode(CompanionPacket.session(session))
@@ -513,6 +521,24 @@ final class CompanionSession {
         pendingSession = session
         deliverPendingSession()
     }
+
+    #if DEBUG
+    /// `--watch-phone-starts-later`, once, 8 s after the Watch first sends its session (it played): the fixture
+    /// iPhone's listener starts "What the forest remembers", as when they pick the iPhone up while the Watch plays.
+    private func startFixturePhoneLater() {
+        guard fixturePhoneStart == nil, ProcessInfo.processInfo.arguments.contains("--watch-phone-starts-later")
+        else { return }
+        fixturePhoneStart = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(8))
+            guard !Task.isCancelled, let self, let current = self.remote,
+                  let item = current.queue.first(where: { $0.episodeID.guid == "forest-remembers" }) else { return }
+            let reply = CompanionFixtureCommands.apply(.select(item.episodeID), to: current)
+            guard reply.error == nil, let snapshot = reply.snapshot else { return }
+            self.remote = snapshot
+            self.receiveSession(snapshot.session)
+        }
+    }
+    #endif
 
     private func deliverPendingSession() {
         guard let onSession, let session = pendingSession else { return }
