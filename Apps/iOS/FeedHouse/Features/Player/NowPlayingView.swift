@@ -427,14 +427,8 @@ private extension NowPlayingView {
         .frame(maxWidth: .infinity, minHeight: 56)
     }
     private var airPlayDockControl: some View {
-        VStack(spacing: 4) {
-            AudioRoutePicker()
-                .frame(width: 44, height: 28)
-            Text("AirPlay")
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(Color(uiColor: .secondaryLabel))
-        }
-        .frame(maxWidth: .infinity, minHeight: 56)
+        AudioRouteDockControl()
+            .frame(maxWidth: .infinity, minHeight: 56)
     }
     private var queueDockControl: some View {
         Button {
