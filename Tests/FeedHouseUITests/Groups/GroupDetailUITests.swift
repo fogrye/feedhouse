@@ -93,7 +93,7 @@ final class GroupDetailUITests: GroupsUITestCase, @unchecked Sendable {
             openUpNext()
             XCTAssertTrue(chip("Tech News").waitForNonExistence(timeout: 5), "The chip should be gone")
             XCTAssertTrue(chip("Interviews").exists)
-            XCTAssertEqual(chip("more").label, "More groups, 3")
+            XCTAssertTrue(chip("allGroups").exists, "Hidden groups stay reachable through All groups")
         }
 
         step("Switching it on again restores the chip") {
@@ -106,7 +106,7 @@ final class GroupDetailUITests: GroupsUITestCase, @unchecked Sendable {
 
             openUpNext()
             XCTAssertTrue(chip("Tech News").waitForExistence(timeout: 5), "The chip should be back")
-            XCTAssertEqual(chip("more").label, "More groups, 2")
+            XCTAssertFalse(chip("Science").exists, "Science stays hidden")
         }
     }
 

@@ -8,6 +8,10 @@ final class QueueViewModel {
     var confirmingClear = false
     var markingPlayedFailed = false
     var showsGroups = false
+    /// "Play order cleared" while its Undo toast shows.
+    var undoMessage: String?
+    /// The plan ✕ cleared, put back by Undo.
+    @ObservationIgnored private var clearedPlan: UpNextPlan?
 
     /// "Hard Fork · 58 min" (Sketch "Episode Row/Queued").
     func queueSubtitle(for row: QueueRowProjection, libraryStore: LibraryStore) -> String? {
@@ -140,26 +144,28 @@ final class QueueViewModel {
         var chips = layout.sections.map {
             UpNextGroupsBarModel.Chip(id: $0.groupID, title: $0.name, count: $0.entries.count, order: $0.order, isSelected: true)
         }
-        var more = 0
-        for group in groups.groups where !planIDs.contains(group.id) {
-            if group.isPinned {
-                chips.append(
-                    .init(
-                        id: group.id, title: group.name, count: planner.summaries[group.id]?.count ?? 0,
-                        order: nil, isSelected: false
-                    )
+        for group in groups.groups where group.isPinned && !planIDs.contains(group.id) {
+            chips.append(
+                .init(
+                    id: group.id, title: group.name, count: planner.summaries[group.id]?.count ?? 0,
+                    order: nil, isSelected: false
                 )
-            } else {
-                more += 1
-            }
+            )
         }
-        return UpNextGroupsBarModel(
-            planCount: layout.sections.count,
-            allCount: layout.total,
-            isAllSelected: !layout.hasPlan,
-            chips: chips,
-            moreCount: more
-        )
+        return UpNextGroupsBarModel(hasPlan: layout.hasPlan, chips: chips)
+    }
+
+    /// Clears the plan (✕ on the bar, or the ⋯ menu) and offers Undo.
+    func clearPlan(planner: UpNextPlanner) {
+        guard let cleared = planner.clearPlan() else { return }
+        clearedPlan = cleared
+        undoMessage = "Play order cleared"
+    }
+
+    func undoClearPlan(planner: UpNextPlanner) {
+        guard let clearedPlan else { return }
+        self.clearedPlan = nil
+        planner.restorePlan(clearedPlan)
     }
 }
 

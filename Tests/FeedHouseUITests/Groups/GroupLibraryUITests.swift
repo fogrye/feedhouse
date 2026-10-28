@@ -78,7 +78,7 @@ final class GroupLibraryUITests: GroupsUITestCase, @unchecked Sendable {
             waitForLabel(pin, equalTo: "Unpin Science from Up Next")
             openUpNext()
             XCTAssertTrue(chip("Science").waitForExistence(timeout: 5))
-            XCTAssertEqual(chip("more").label, "More groups, 1")
+            XCTAssertFalse(chip("Sports").exists, "Sports isn't pinned")
         }
 
         step("Edit switches to reordering and Done leaves it") {

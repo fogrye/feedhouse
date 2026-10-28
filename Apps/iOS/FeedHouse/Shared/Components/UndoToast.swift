@@ -68,21 +68,25 @@ private struct UndoToastModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .overlay(alignment: .bottom) {
-                if let text = message {
-                    UndoToast(
-                        message: text,
-                        accessibilityIdentifier: accessibilityIdentifier,
-                        onUndo: {
-                            message = nil
-                            onUndo()
-                        },
-                        onDismiss: { message = nil }
-                    )
-                    .padding(.bottom, dockHeight > 0 ? dockHeight + 12 : 8)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                // The animation is scoped to the toast: whatever changed the screen in the same update animates (or
+                // not) on its own terms.
+                ZStack {
+                    if let text = message {
+                        UndoToast(
+                            message: text,
+                            accessibilityIdentifier: accessibilityIdentifier,
+                            onUndo: {
+                                message = nil
+                                onUndo()
+                            },
+                            onDismiss: { message = nil }
+                        )
+                        .padding(.bottom, dockHeight > 0 ? dockHeight + 12 : 8)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
                 }
+                .animation(.snappy, value: message)
             }
-            .animation(.snappy, value: message)
     }
 }
 

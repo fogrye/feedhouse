@@ -117,6 +117,31 @@ final class UpNextPlannerTests: XCTestCase {
     }
 
     @MainActor
+    func testUndoingAClearedPlanRestoresItsGroupsStopHeadAndOrder() async throws {
+        let app = try await Harness.make(self)
+        let tech = app.groups.createGroup(name: "Tech", podcastGUIDs: [app.tech.guid])!
+        let news = app.groups.createGroup(name: "News", podcastGUIDs: [app.news.guid])!
+        app.planner.addToPlan(news.id)
+        app.planner.addToPlan(tech.id)
+        app.planner.setAfterPlan(.stop)
+        app.player.playNext(app.extra[1])
+        let planned = app.groups.plan
+        let order = app.queue
+        XCTAssertEqual(planned.headEpisodeIDs, [app.extra[1]])
+
+        let cleared = try XCTUnwrap(app.planner.clearPlan())
+        XCTAssertNil(app.planner.clearPlan(), "With no plan there is nothing to undo")
+        // Without a plan the listener's own order holds.
+        app.player.moveQueue(from: order.count - 1, to: 0)
+        XCTAssertNotEqual(app.queue, order)
+
+        app.planner.restorePlan(cleared)
+
+        XCTAssertEqual(app.groups.plan, planned)
+        XCTAssertEqual(app.queue, order)
+    }
+
+    @MainActor
     func testRemovingTheOnlyGroupLeavesItsEpisodesQueued() async throws {
         let app = try await Harness.make(self)
         let group = app.groups.createGroup(name: "Morning", podcastGUIDs: [app.tech.guid, app.news.guid])!

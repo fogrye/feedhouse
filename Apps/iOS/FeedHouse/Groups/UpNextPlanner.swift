@@ -184,9 +184,18 @@ final class UpNextPlanner: QueueOrdering {
         commit(groups.plan.groupIDs.filter { $0 != groupID })
     }
 
-    /// Leaves every episode in Up Next.
-    func clearPlan() {
+    /// Leaves every episode in Up Next. Returns the plan it replaced, for Undo; `nil` when there was none.
+    @discardableResult
+    func clearPlan() -> UpNextPlan? {
+        let previous = groups.plan
         commit([])
+        return previous.groupIDs.isEmpty ? nil : previous
+    }
+
+    /// Puts back a plan `clearPlan()` replaced. Clearing left its groups' episodes in Up Next, so nothing is queued;
+    /// Up Next returns to the plan's order.
+    func restorePlan(_ plan: UpNextPlan) {
+        groups.setPlan(plan)
     }
 
     func setAfterPlan(_ after: AfterPlan) {

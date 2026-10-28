@@ -53,6 +53,14 @@ struct QueueView: View {
                                 Label("Edit Up Next", systemImage: "arrow.up.arrow.down")
                             }
                             .accessibilityIdentifier("queue.reorder")
+                            if layout.hasPlan {
+                                Button {
+                                    withAnimation(.snappy) { viewModel.clearPlan(planner: planner) }
+                                } label: {
+                                    Label("Clear Play Order", systemImage: "xmark.circle")
+                                }
+                                .accessibilityIdentifier("queue.clearPlan")
+                            }
                             Divider()
                             Button(role: .destructive) {
                                 viewModel.confirmingClear = true
@@ -81,6 +89,9 @@ struct QueueView: View {
                 Button("Cancel", role: .cancel) {}
             } message: {
                 Text("This removes every episode from Up Next but keeps the current one.")
+            }
+            .undoToast($viewModel.undoMessage, accessibilityIdentifier: "queue.plan.undoToast") { [viewModel, planner] in
+                withAnimation(.snappy) { viewModel.undoClearPlan(planner: planner) }
             }
             .alert("Couldn’t Update Episode", isPresented: $viewModel.markingPlayedFailed) {
                 Button("OK", role: .cancel) {}
@@ -164,8 +175,9 @@ struct QueueView: View {
         if let model {
             UpNextGroupsBar(
                 model: model,
-                onSelectAll: { [planner] in planner.clearPlan() },
-                onToggle: { [planner] in planner.togglePlan($0) },
+                // Animated here, not inside the bar: the List's rows move into their sections with the chips.
+                onClear: { [viewModel, planner] in withAnimation(.snappy) { viewModel.clearPlan(planner: planner) } },
+                onToggle: { [planner] id in withAnimation(.snappy) { planner.togglePlan(id) } },
                 onOpenSheet: { [viewModel] in viewModel.showsGroups = true }
             )
             .equatable()

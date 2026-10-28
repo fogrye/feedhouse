@@ -353,25 +353,29 @@ class GroupsUITestCase: FeedHouseUITestCase, @unchecked Sendable {
         XCTAssertTrue(element("queue.list").waitForExistence(timeout: 5), "Up Next list didn't appear", file: file, line: line)
     }
 
-    /// A chip on the Up Next bar: a group's name, `all` or `more`.
+    /// A chip on the Up Next bar: a group's name, or `allGroups` for the chip that opens the Groups sheet.
     @MainActor
     func chip(_ name: String) -> XCUIElement { element("queue.chip.\(name)") }
+
+    /// Vertical middle of the Up Next bar, for dragging it sideways. All groups is always on the bar.
+    @MainActor
+    var groupsBarMidY: CGFloat { frame(of: chip("allGroups"))?.midY ?? 190 }
 
     @MainActor
     func tapChip(_ name: String, file: StaticString = #filePath, line: UInt = #line) {
         let target = chip(name)
         XCTAssertTrue(target.waitForExistence(timeout: 5), "Missing chip \(name)", file: file, line: line)
-        revealHorizontally(
-            target, atY: frame(of: element("queue.groups.button"))?.midY ?? 190, file: file, line: line
-        )
+        revealHorizontally(target, atY: groupsBarMidY, file: file, line: line)
         target.tap()
     }
 
+    /// The bar's ✕, which leads it while a plan is chosen.
+    @MainActor
+    var clearPlanButton: XCUIElement { element("queue.plan.clear") }
+
     @MainActor
     func openGroupsSheet(file: StaticString = #filePath, line: UInt = #line) {
-        let button = element("queue.groups.button")
-        XCTAssertTrue(button.waitForExistence(timeout: 5), file: file, line: line)
-        button.tap()
+        tapChip("allGroups", file: file, line: line)
         XCTAssertTrue(element("queue.groups.sheet").waitForExistence(timeout: 5), "Groups sheet didn't open", file: file, line: line)
     }
 
@@ -395,7 +399,7 @@ class GroupsUITestCase: FeedHouseUITestCase, @unchecked Sendable {
     @MainActor
     func scrollQueue(to target: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
         scrollQueueToTop()
-        let barBottom = frame(of: element("queue.groups.button"))?.maxY
+        let barBottom = frame(of: chip("allGroups"))?.maxY
         scroll(
             to: target, in: element("queue.list"), topInset: barBottom.map { $0 + 8 } ?? 180, maxDrags: 12,
             file: file, line: line

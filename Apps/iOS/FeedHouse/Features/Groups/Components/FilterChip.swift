@@ -1,21 +1,13 @@
 import SwiftUI
 
-/// A chip on the Up Next bar (Sketch "Filter Chip/Selected", "/Default", "/All/Selected", "/More Groups").
-/// A selected group chip carries its plan number in a white badge; All has none.
+/// A group chip on the Up Next bar (Sketch "Filter Chip/Selected", "/Default").
+/// A selected chip carries its plan number in a white badge.
 struct FilterChip: View, Equatable {
-    enum Style: Equatable {
-        /// Group chips and All.
-        case standard
-        /// The "More groups" chip: accent label, never selected.
-        case more
-    }
-
     let title: String
     var count: Int?
     /// 1-based place in the plan, shown in a badge while selected.
     var order: Int?
     var isSelected = false
-    var style: Style = .standard
     var accessibilityIdentifier = "queue.chip"
     let onTap: () -> Void
     /// Long-press opens the Groups sheet; `nil` disables the gesture.
@@ -23,24 +15,27 @@ struct FilterChip: View, Equatable {
 
     nonisolated static func == (lhs: FilterChip, rhs: FilterChip) -> Bool {
         lhs.title == rhs.title && lhs.count == rhs.count && lhs.order == rhs.order
-            && lhs.isSelected == rhs.isSelected && lhs.style == rhs.style
+            && lhs.isSelected == rhs.isSelected
             && lhs.accessibilityIdentifier == rhs.accessibilityIdentifier
             && (lhs.onLongPress == nil) == (rhs.onLongPress == nil)
     }
 
     var body: some View {
+        let badge = isSelected ? order : nil
         HStack(spacing: 6) {
-            if isSelected, let order {
-                Text("\(order)")
-                    .font(.system(size: 12, weight: .bold).monospacedDigit())
-                    .foregroundStyle(AppTheme.primary)
-                    .frame(width: 20, height: 20)
-                    .background(.white, in: Circle())
-                    .accessibilityHidden(true)
-            }
+            // Always in the hierarchy and collapsed when unused: the chip keeps one structure, so when it moves to
+            // its place in the plan the badge and label travel with the capsule instead of fading in apart from it.
+            Text(badge.map(String.init) ?? "")
+                .font(.system(size: 12, weight: .bold).monospacedDigit())
+                .foregroundStyle(AppTheme.primary)
+                .frame(width: badge == nil ? 0 : 20, height: 20)
+                .background(.white, in: Circle())
+                .scaleEffect(badge == nil ? 0.5 : 1)
+                .opacity(badge == nil ? 0 : 1)
+                .accessibilityHidden(true)
             Text(title)
-                .font(.subheadline.weight(isSelected || style == .more ? .semibold : .medium))
-                .foregroundStyle(labelStyle)
+                .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                .foregroundStyle(isSelected ? Color.white : Color.primary)
                 .lineLimit(1)
             if let count {
                 Text("\(count)")
@@ -49,13 +44,17 @@ struct FilterChip: View, Equatable {
                     .accessibilityHidden(true)
             }
         }
-        .padding(.leading, isSelected && order != nil ? 8 : 14)
+        // 8 + the collapsed badge + 6 puts an unbadged title 14 pt in, as in the design.
+        .padding(.leading, 8)
         .padding(.trailing, 14)
         .frame(minHeight: 36)
         .background(
             Capsule().fill(isSelected ? AppTheme.primary : Color(uiColor: .secondarySystemGroupedBackground))
         )
         .contentShape(Capsule())
+        // Moving to its place in the plan, the chip changes position, width and badge at once; without a geometry
+        // group its label and badge interpolate on their own and slide out of the capsule.
+        .geometryGroup()
         .onTapGesture(perform: onTap)
         .onLongPressGesture {
             onLongPress?()
@@ -68,11 +67,6 @@ struct FilterChip: View, Equatable {
         .accessibilityIdentifier(accessibilityIdentifier)
     }
 
-    private var labelStyle: AnyShapeStyle {
-        if isSelected { return AnyShapeStyle(Color.white) }
-        return style == .more ? AnyShapeStyle(AppTheme.labelAccent) : AnyShapeStyle(Color.primary)
-    }
-
     private var accessibilityLabel: String {
         var parts = [title]
         if let order, isSelected { parts.append("number \(order) in plan") }
@@ -81,41 +75,60 @@ struct FilterChip: View, Equatable {
     }
 }
 
-/// Fixed leading button on the Up Next bar that opens the Groups sheet (Sketch "Groups Button", "/Badge").
-/// The badge counts the groups in the plan and disappears at zero.
-struct GroupsButton: View, Equatable {
-    var planCount = 0
-    var accessibilityIdentifier = "queue.groups.button"
+/// Leads the Up Next bar while a plan is chosen (Sketch "Clear Button"); it clears the plan.
+struct ClearPlanButton: View, Equatable {
+    var accessibilityIdentifier = "queue.plan.clear"
     let action: () -> Void
 
-    nonisolated static func == (lhs: GroupsButton, rhs: GroupsButton) -> Bool {
-        lhs.planCount == rhs.planCount && lhs.accessibilityIdentifier == rhs.accessibilityIdentifier
+    nonisolated static func == (lhs: ClearPlanButton, rhs: ClearPlanButton) -> Bool {
+        lhs.accessibilityIdentifier == rhs.accessibilityIdentifier
     }
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: "line.3.horizontal.decrease")
-                .font(.system(size: 17, weight: .medium))
+            Image(systemName: "xmark")
+                .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(Color.primary)
                 .frame(width: 36, height: 36)
                 .background(Color(uiColor: .secondarySystemGroupedBackground), in: Circle())
-                .overlay(alignment: .topTrailing) {
-                    if planCount > 0 {
-                        Text("\(min(planCount, 99))")
-                            .font(.system(size: 11, weight: .bold).monospacedDigit())
-                            .foregroundStyle(.white)
-                            .frame(minWidth: 18, minHeight: 18)
-                            .background(AppTheme.primary, in: Capsule())
-                            .overlay(Capsule().strokeBorder(Color(uiColor: .systemGroupedBackground), lineWidth: 1.5))
-                            .offset(x: 4, y: -4)
-                    }
-                }
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Groups")
-        .accessibilityValue(planCount > 0 ? "\(planCount) in plan" : "")
+        .accessibilityLabel("Clear Play Order")
+        .accessibilityIdentifier(accessibilityIdentifier)
+    }
+}
+
+/// Ends the Up Next bar and opens the Groups sheet (Sketch "Shortcut Chip/All Groups"). It navigates rather than
+/// filters, so it looks like Library's shortcut pills: accent glyph, no count, never selected.
+struct AllGroupsChip: View, Equatable {
+    var accessibilityIdentifier = "queue.chip.allGroups"
+    let action: () -> Void
+
+    nonisolated static func == (lhs: AllGroupsChip, rhs: AllGroupsChip) -> Bool {
+        lhs.accessibilityIdentifier == rhs.accessibilityIdentifier
+    }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: "line.3.horizontal.decrease")
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(AppTheme.labelAccent)
+                    .frame(width: 20, height: 20)
+                    .accessibilityHidden(true)
+                Text("All groups")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Color.primary)
+                    .lineLimit(1)
+            }
+            .padding(.leading, 12)
+            .padding(.trailing, 16)
+            .frame(minHeight: 36)
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
         .accessibilityIdentifier(accessibilityIdentifier)
     }
 }
@@ -126,17 +139,17 @@ private struct FilterChipPreviewContent: View {
         VStack(alignment: .leading, spacing: 16) {
             ScrollView(.horizontal) {
                 HStack(spacing: 8) {
-                    GroupsButton(planCount: 2, action: {})
-                    FilterChip(title: "All", isSelected: true, onTap: {})
+                    ClearPlanButton(action: {})
                     FilterChip(title: "Tech News", count: 3, order: 1, isSelected: true, onTap: {})
+                    FilterChip(title: "Interviews", count: 2, order: 2, isSelected: true, onTap: {})
                     FilterChip(title: "Comedy", count: 1, onTap: {})
-                    FilterChip(title: "More groups", count: 3, style: .more, onTap: {})
+                    AllGroupsChip(action: {})
                 }
                 .padding(.horizontal)
             }
             HStack(spacing: 8) {
-                GroupsButton(action: {})
-                FilterChip(title: "All", count: 9, onTap: {})
+                FilterChip(title: "Tech News", count: 3, onTap: {})
+                AllGroupsChip(action: {})
             }
             .padding(.horizontal)
         }

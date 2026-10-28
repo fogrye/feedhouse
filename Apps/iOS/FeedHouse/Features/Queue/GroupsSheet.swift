@@ -89,6 +89,19 @@ struct GroupsSheet: View {
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
             HStack {
+                // The bar's ✕ may have scrolled away; the sheet clears the plan too.
+                if !groups.plan.groupIDs.isEmpty {
+                    Button("Clear") { withAnimation(.snappy) { planner.clearPlan() } }
+                        .font(.body)
+                        .foregroundStyle(AppTheme.labelAccent)
+                        // No taller than Done, so the rows below don't shift when Clear comes and goes.
+                        .padding(.vertical, 5)
+                        .padding(.trailing, 12)
+                        .contentShape(Rectangle())
+                        .accessibilityLabel("Clear Play Order")
+                        .accessibilityIdentifier("queue.groups.clear")
+                        .transition(.opacity)
+                }
                 Spacer()
                 Button("Done") { dismiss() }
                     .font(.body.weight(.semibold))
@@ -97,6 +110,7 @@ struct GroupsSheet: View {
                     .tint(AppTheme.primary)
                     .accessibilityIdentifier("queue.groups.done")
             }
+            .padding(.leading, 20)
             .padding(.trailing, 16)
         }
         .padding(.top, 24)
@@ -138,8 +152,11 @@ struct GroupsSheet: View {
             isPinned: group.isPinned,
             accessibilityIdentifier: "queue.groups.row.\(group.name)",
             pinAccessibilityIdentifier: "queue.groups.pin.\(group.name)",
-            onToggle: { [planner, id = group.id] in planner.togglePlan(id) },
-            onTogglePin: { [groups, id = group.id, pinned = group.isPinned] in groups.setPinned(!pinned, for: id) }
+            // Animated so the circles, the Clear button and the bar behind the sheet move rather than jump.
+            onToggle: { [planner, id = group.id] in withAnimation(.snappy) { planner.togglePlan(id) } },
+            onTogglePin: { [groups, id = group.id, pinned = group.isPinned] in
+                withAnimation(.snappy) { groups.setPinned(!pinned, for: id) }
+            }
         )
         .equatable()
         .padding(.leading, leadingInset)

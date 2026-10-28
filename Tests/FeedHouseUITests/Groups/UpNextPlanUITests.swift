@@ -7,15 +7,19 @@ final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
     func testWhatHappensWhenGroupsAreChosenInOrderOnTheUpNextBar() {
         launchGroups()
 
-        step("Up Next offers the pinned groups with All selected") {
+        step("Up Next offers the pinned groups, none chosen, then All groups") {
             openUpNext()
-            waitForSelection(chip("all"), true)
-            XCTAssertEqual(chip("all").label, "All, 9")
             for name in ["Tech News", "Design & Architecture", "Interviews"] {
                 XCTAssertTrue(chip(name).waitForExistence(timeout: 5), "Missing chip \(name)")
                 XCTAssertFalse(chip(name).isSelected, "\(name) shouldn't be chosen yet")
             }
-            XCTAssertEqual(chip("more").label, "More groups, 2")
+            XCTAssertFalse(chip("Science").exists, "Science isn't pinned")
+            XCTAssertFalse(clearPlanButton.exists, "✕ only leads the bar while a plan is chosen")
+            XCTAssertEqual(chip("allGroups").label, "All groups")
+            XCTAssertLessThan(
+                frame(of: chip("Interviews"))?.maxX ?? .infinity, frame(of: chip("allGroups"))?.minX ?? 0,
+                "All groups ends the bar"
+            )
             let subtitle = app.staticTexts["queue.subtitle"]
             XCTAssertTrue(subtitle.waitForExistence(timeout: 5))
             XCTAssertTrue(subtitle.label.contains("9 episodes"), subtitle.label)
@@ -32,11 +36,14 @@ final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
             waitUntil("Interviews should be second in the plan") {
                 self.chip("Interviews").label.hasPrefix("Interviews, number 2 in plan")
             }
-            waitForSelection(chip("all"), false)
+            XCTAssertTrue(clearPlanButton.waitForExistence(timeout: 5), "✕ should lead the bar once a plan is chosen")
+            XCTAssertLessThan(
+                frame(of: clearPlanButton)?.maxX ?? .infinity, frame(of: chip("Tech News"))?.minX ?? 0,
+                "✕ leads the chosen groups"
+            )
             waitForLabel(
                 app.staticTexts["queue.subtitle"], equalTo: "Tech News, then Interviews, then everything else"
             )
-            XCTAssertEqual(element("queue.groups.button").value as? String, "2 in plan")
 
             let sequence = queueSequence()
             XCTAssertEqual(
@@ -79,9 +86,10 @@ final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
         }
     }
 
-    /// The plan, including Stop after it, survives a relaunch; All then clears it and keeps every episode.
+    /// The plan, including Stop after it, survives a relaunch; ✕ clears it with Undo, and ⋯ Clear Play Order clears it
+    /// keeping every episode.
     @MainActor
-    func testWhatHappensToThePlanAfterARelaunchAndWhenAllIsChosen() {
+    func testWhatHappensToThePlanAfterARelaunchAndWhenItIsCleared() {
         launchGroups("--feedhouse-groups-plan")
 
         step("Stopping after the plan changes the sentence") {
@@ -104,14 +112,32 @@ final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
             waitForLabel(app.staticTexts["queue.subtitle"], equalTo: "Tech News, then Interviews, then stop")
             waitForSelection(chip("Tech News"), true)
             waitForSelection(chip("Interviews"), true)
-            XCTAssertFalse(chip("all").isSelected)
+            XCTAssertTrue(clearPlanButton.exists)
         }
 
-        step("All clears the plan and keeps every episode") {
+        step("✕ clears the plan, and Undo puts it back with Stop after it") {
+            revealHorizontally(clearPlanButton, atY: groupsBarMidY)
+            clearPlanButton.tap()
+            let toast = element("queue.plan.undoToast")
+            XCTAssertTrue(toast.waitForExistence(timeout: 5), "Missing the Undo toast")
+            XCTAssertTrue(app.staticTexts["Play order cleared"].exists)
+            XCTAssertTrue(clearPlanButton.waitForNonExistence(timeout: 5), "✕ leaves with the plan")
+            XCTAssertFalse(chip("Tech News").isSelected)
+            element("queue.plan.undoToast.undo").tap()
+            waitForLabel(app.staticTexts["queue.subtitle"], equalTo: "Tech News, then Interviews, then stop")
+            waitForSelection(chip("Tech News"), true)
+            waitForSelection(chip("Interviews"), true)
+            XCTAssertTrue(clearPlanButton.waitForExistence(timeout: 5))
+        }
+
+        step("Clear Play Order in ⋯ clears the plan and keeps every episode") {
             let before = Set(queueSequence().filter { $0.hasPrefix("row:") })
             XCTAssertGreaterThanOrEqual(before.count, 9)
-            tapChip("all")
-            waitForSelection(chip("all"), true)
+            app.buttons["queue.more"].tap()
+            let clear = app.buttons["queue.clearPlan"]
+            XCTAssertTrue(clear.waitForExistence(timeout: 5), "Missing Clear Play Order")
+            clear.tap()
+            XCTAssertTrue(clearPlanButton.waitForNonExistence(timeout: 5), "✕ leaves with the plan")
             XCTAssertFalse(chip("Tech News").isSelected)
             waitUntil("The flat subtitle should return") {
                 self.app.staticTexts["queue.subtitle"].label.contains("Tap groups to hear them first")
@@ -119,7 +145,6 @@ final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
             let sequence = queueSequence()
             XCTAssertTrue(sequence.filter { $0.hasPrefix("section:") }.isEmpty, "\(sequence)")
             XCTAssertEqual(Set(sequence.filter { $0.hasPrefix("row:") }), before)
-            XCTAssertEqual(chip("all").label, "All, \(before.count)")
         }
     }
 
@@ -144,8 +169,7 @@ final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
                 self.chip("Science").exists && self.chip("Science").label.hasPrefix("Science, number 1 in plan")
             }
             waitForSelection(chip("Science"), true)
-            XCTAssertEqual(element("queue.groups.button").value as? String, "1 in plan")
-            XCTAssertEqual(chip("more").label, "More groups, 1")
+            XCTAssertTrue(clearPlanButton.exists)
         }
 
         step("Pins add and remove chips, and Sports is caught up") {
@@ -178,9 +202,22 @@ final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
             XCTAssertTrue(chip("Sports").waitForExistence(timeout: 5), "A pinned group should get a chip")
             XCTAssertFalse(chip("Sports").isSelected)
             XCTAssertTrue(chip("Design & Architecture").waitForNonExistence(timeout: 5), "An unpinned group loses its chip")
-            XCTAssertEqual(chip("more").label, "More groups, 1")
+            XCTAssertTrue(chip("allGroups").exists)
             XCTAssertTrue(chip("Tech News").exists)
             XCTAssertTrue(chip("Interviews").exists)
+        }
+
+        step("Clear in the sheet empties the plan") {
+            openGroupsSheet()
+            let clear = element("queue.groups.clear")
+            XCTAssertTrue(clear.waitForExistence(timeout: 5), "The sheet offers Clear while a plan is chosen")
+            clear.tap()
+            let science = element("queue.groups.row.Science")
+            waitUntil("Science should leave the plan") { science.label.hasSuffix("not in plan") }
+            XCTAssertTrue(clear.waitForNonExistence(timeout: 5), "Clear leaves with the plan")
+            closeGroupsSheet()
+            XCTAssertTrue(clearPlanButton.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(chip("Science").waitForNonExistence(timeout: 5), "Science isn't pinned")
         }
     }
 
@@ -190,13 +227,14 @@ final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
         launchGroups("--feedhouse-groups-many")
         openUpNext()
 
-        step("Only the pinned groups have chips; the rest are behind More groups") {
-            XCTAssertEqual(chip("more").label, "More groups, 20")
+        step("Only the pinned groups have chips; the rest are behind All groups") {
+            XCTAssertTrue(chip("Tech News").waitForExistence(timeout: 5))
+            XCTAssertFalse(chip("Quick Hits").exists, "Quick Hits isn't pinned")
+            XCTAssertTrue(chip("allGroups").exists)
         }
 
         step("The search field filters the rows") {
-            tapChip("more")
-            XCTAssertTrue(element("queue.groups.sheet").waitForExistence(timeout: 5))
+            openGroupsSheet()
             XCTAssertTrue(element("queue.groups.row.Tech News").waitForExistence(timeout: 5))
             let search = app.textFields["Search 23 groups"]
             XCTAssertTrue(search.waitForExistence(timeout: 5), "Missing the group search field")
@@ -273,7 +311,8 @@ final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
         }
 
         step("Clearing the plan drops “from …” again") {
-            tapChip("all")
+            revealHorizontally(clearPlanButton, atY: groupsBarMidY)
+            clearPlanButton.tap()
             waitForLabel(mini, equalTo: "The platform and its people, Decoder")
         }
     }
