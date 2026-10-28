@@ -197,7 +197,24 @@ final class CompanionSession {
         counterpartFailed = false
         if connectivity.activationState != .activated { connectivity.activate() }
         updateReachability()
+        #if os(watchOS)
+        receiveLatestContext(from: connectivity)
+        #endif
     }
+
+    #if os(watchOS)
+    /// The iPhone's newest snapshot that reached this Watch as application context. While the app is inactive
+    /// (wrist down, dimmed) the delegate may not run, and the iPhone's live message can't arrive, so a start
+    /// made on the iPhone meanwhile would wait for its next snapshot; waking the app takes what the system holds.
+    /// One read per activation, no polling. A snapshot already known or older changes nothing.
+    private func receiveLatestContext(from connectivity: WCSession) {
+        guard connectivity.activationState == .activated,
+              let data = connectivity.receivedApplicationContext["packet"] as? Data,
+              case .remote(let snapshot)? = try? JSONDecoder().decode(CompanionPacket.self, from: data) else { return }
+        if let incoming = snapshot.capturedAt, let current = remote?.capturedAt, incoming <= current { return }
+        receive(data)
+    }
+    #endif
 
     /// Latest state travels twice: application context for background delivery, and a message for immediate
     /// delivery while the counterpart is reachable.
@@ -433,10 +450,18 @@ final class CompanionSession {
         return reply
     }
 
-    private func counterpartAnswered() {
+    fileprivate func counterpartAnswered() {
         guard counterpartFailed else { return }
         counterpartFailed = false
         updateReachability()
+    }
+
+    /// A message the counterpart pushed: proof the link works, whatever an earlier exchange that timed out left
+    /// behind. Without this the Watch kept reading the iPhone as unreachable, while the iPhone's snapshots arrived,
+    /// until the app next became active; the route then fell back to the Watch's own player after the hold.
+    fileprivate func receiveMessage(_ data: Data) {
+        counterpartAnswered()
+        receive(data)
     }
 
     /// Sending without an installed counterpart fails and logs on every attempt, including background clock ticks.
@@ -467,6 +492,12 @@ final class CompanionSession {
     /// `announcing: false` records a reachability change without the "came back into reach" activation, for
     /// callers that announce the transition themselves.
     fileprivate func updateReachability(announcing: Bool = true) {
+        #if DEBUG
+        if testFixtureEnabled {
+            isReachable = remote != nil && !counterpartFailed
+            return
+        }
+        #endif
         let wasReachable = isReachable
         isReachable = connectivity?.activationState == .activated && connectivity?.isReachable == true
             && !counterpartFailed
@@ -523,19 +554,24 @@ final class CompanionSession {
     }
 
     #if DEBUG
-    /// `--watch-phone-starts-later`, once, 8 s after the Watch first sends its session (it played): the fixture
-    /// iPhone's listener starts "What the forest remembers", as when they pick the iPhone up while the Watch plays.
+    /// `--watch-phone-starts-later`, once, 12 s after the Watch first sends its session (it played): an exchange has
+    /// timed out, so the link reads unreachable, and then the fixture iPhone's listener starts "What the forest
+    /// remembers" and pushes its snapshot as a live message, as when they pick the iPhone up while the Watch plays.
     private func startFixturePhoneLater() {
         guard fixturePhoneStart == nil, ProcessInfo.processInfo.arguments.contains("--watch-phone-starts-later")
         else { return }
         fixturePhoneStart = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(8))
-            guard !Task.isCancelled, let self, let current = self.remote,
+            try? await Task.sleep(for: .seconds(11))
+            guard !Task.isCancelled, let self else { return }
+            self.counterpartFailed = true
+            self.updateReachability()
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled, let current = self.remote,
                   let item = current.queue.first(where: { $0.episodeID.guid == "forest-remembers" }) else { return }
             let reply = CompanionFixtureCommands.apply(.select(item.episodeID), to: current)
-            guard reply.error == nil, let snapshot = reply.snapshot else { return }
-            self.remote = snapshot
-            self.receiveSession(snapshot.session)
+            guard reply.error == nil, let snapshot = reply.snapshot,
+                  let packet = try? JSONEncoder().encode(CompanionPacket.remote(snapshot)) else { return }
+            self.receiveMessage(packet)
         }
     }
     #endif
@@ -661,7 +697,7 @@ private final class CompanionWCDelegate: NSObject, WCSessionDelegate {
     /// A pushed state update; unlike a command it has no reply.
     func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
         guard let data = message["packet"] as? Data else { return }
-        Task { @MainActor [weak owner] in owner?.receive(data) }
+        Task { @MainActor [weak owner] in owner?.receiveMessage(data) }
     }
 
     func session(_ session: WCSession, didReceiveMessage message: [String: Any],

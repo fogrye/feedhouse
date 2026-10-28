@@ -371,34 +371,44 @@ final class WatchPhoneRouteUITests: WatchUITestCase, @unchecked Sendable {
         assertPlaying(true)
     }
 
-    /// The listener picks the iPhone up and starts another episode while the Watch plays because Play On chose it
-    /// (the fixture iPhone does so 8 s after the Watch's play): the Watch stops and the iPhone is the output again,
-    /// with its episode and play/pause state, and the Watch's controls drive it.
+    /// The Watch sits on the player, playing because Play On chose it, when the listener picks the iPhone up and
+    /// starts another episode (the fixture iPhone does so 12 s after the Watch's play, after an exchange timed out,
+    /// which left the link reading unreachable, and pushes its snapshot as a live message). The open player must
+    /// switch on its own, with no navigation: the iPhone's episode and play/pause state, the iPhone as the output
+    /// that stays (it fell back to the Watch's own paused player 10 s later when the failed exchange still counted
+    /// the iPhone as away), and its controls driving the iPhone.
     @MainActor
-    func testIPhoneStartingWhileTheWatchPlaysTakesTheRouteBack() {
+    func testIPhoneStartingWhileTheWatchPlaysSwitchesTheOpenPlayerToTheIPhone() {
         launch(flags: ["--watch-companion-fixture", "--watch-phone-starts-later"])
         tap("watch.episode.river-trail")
         tap("watch.episode.play")
         assertPlaying(true)
         tap("watch.player.options")
         tap("watch.options.route.watch")
-        let watchRow = app.buttons["watch.options.route.watch"]
-        let phoneRow = app.buttons["watch.options.route.phone"]
-        let watchSelected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isSelected == true"),
-                                                      object: watchRow)
-        XCTAssertEqual(XCTWaiter.wait(for: [watchSelected], timeout: 10), .completed)
-        let phoneSelected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isSelected == true"),
-                                                      object: phoneRow)
-        XCTAssertEqual(XCTWaiter.wait(for: [phoneSelected], timeout: 20), .completed)
-        XCTAssertFalse(watchRow.isSelected)
+        let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isSelected == true"),
+                                                 object: app.buttons["watch.options.route.watch"])
+        XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 10), .completed)
         tap("watch.back")
+        assertLabel("watch.player.title", "Following the river trail")
+        assertPlaying(true)
+
+        // From here on nothing is tapped until the player has switched by itself.
+        let switched = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label == %@", "What the forest remembers"),
+            object: app.buttons["watch.player.title"]
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [switched], timeout: 25), .completed, "The open player never switched")
+        assertPlaying(true)
+        // Past the 10 s the Watch holds the route for an iPhone that reads unreachable.
+        sleep(12)
         assertLabel("watch.player.title", "What the forest remembers")
         assertPlaying(true)
-        // The controls command the iPhone, which pauses; a Watch still chosen would draw its own, stopped player.
+        XCTAssertFalse(app.staticTexts["watch.phone.error"].exists)
+        // The controls command the iPhone: it pauses and resumes. A Watch still the route would play its own item.
         tap("watch.player.toggle")
         assertPlaying(false)
-        tap("watch.player.options")
-        XCTAssertTrue(app.buttons["watch.options.route.phone"].isSelected)
+        tap("watch.player.toggle")
+        assertPlaying(true)
     }
 
     @MainActor
