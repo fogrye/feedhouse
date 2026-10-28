@@ -15,6 +15,8 @@ enum PreviewScenario {
 final class PreviewContext {
     let library: LibraryStore
     let player: PlayerProxy
+    let groups: GroupLibrary
+    let planner: UpNextPlanner
     let downloads: DownloadService
     let mediaCache: MediaCache
     let artwork: ArtworkStore
@@ -53,6 +55,10 @@ final class PreviewContext {
         let engine = ManualPlaybackEngine(automaticallyPrepare: true)
         let controller = PlaybackController(library: library, downloads: downloads, engine: engine)
         let player = PlayerProxy(controller: controller, artworkStore: artwork)
+        let groups = GroupLibrary(defaults: resources.defaults)
+        let planner = UpNextPlanner(groups: groups, library: library)
+        controller.queueOrdering = planner
+        planner.attach(player: player, controller: controller)
         if scenario != .empty {
             engine.emitPrepared(duration: samples.episode.duration)
             if scenario == .paused {
@@ -88,6 +94,8 @@ final class PreviewContext {
         )
         self.library = library
         self.player = player
+        self.groups = groups
+        self.planner = planner
         self.downloads = downloads
         mediaCache = try MediaCache(
             directory: resources.directory.appendingPathComponent("MediaCache"),
@@ -132,6 +140,8 @@ extension View {
     func previewEnvironment(_ context: PreviewContext) -> some View {
         environment(context.library)
             .environment(context.player)
+            .environment(context.groups)
+            .environment(context.planner)
             .environment(context.downloads)
             .environment(context.mediaCache)
             .environment(context.artwork)

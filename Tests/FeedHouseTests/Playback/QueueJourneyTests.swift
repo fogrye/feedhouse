@@ -55,8 +55,9 @@ final class QueueJourneyTests: XCTestCase {
     @MainActor
     func testReorderAndClearSurviveRelaunchAndKeepTheCurrentEpisode() async throws {
         var app = try await launchWithAPausedAndBCQueued()
-        // The list's drop of the second row above the first.
-        QueueViewModel().moveQueue(from: IndexSet(integer: 1), to: 0, player: app.player)
+        // The list's drop of the second row above the first; without a plan every row is in Everything else.
+        let rest = app.player.queue.enumerated().map { QueueRowEntry(row: $1, index: $0) }
+        QueueViewModel().moveRest(from: IndexSet(integer: 1), to: 0, rest: rest, player: app.player)
         assertQueue(app, [app.c, app.b])
 
         app = try await relaunch(app)

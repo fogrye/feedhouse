@@ -49,6 +49,8 @@ struct MiniPlayer: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var colorScheme
     @Environment(PlayerMorphCoordinator.self) private var morph
+    /// Read in `body`: the planner caches the name, so this invalidates only when the name itself changes.
+    @Environment(UpNextPlanner.self) private var planner
 
     init(
         player: PlayerProxy,
@@ -119,7 +121,8 @@ struct MiniPlayer: View {
     private func miniChromeModel(for prepared: PreparedSnapshot) -> MiniPlayerChromeModel {
         MiniPlayerChromeModel(
             title: prepared.title,
-            subtitle: prepared.podcastTitle,
+            subtitle: planner.playingFromGroupName.map { "\(prepared.podcastTitle) · from \($0)" }
+                ?? prepared.podcastTitle,
             controlSymbol: miniControlIcon,
             controlLabel: miniControlLabel,
             artworkKey: prepared.artworkURL?.absoluteString
@@ -156,6 +159,7 @@ struct MiniPlayer: View {
     private func open(_ prepared: PreparedSnapshot, model: MiniPlayerChromeModel) {
         let snapshot = PlayerRenderSnapshot(prepared: prepared, playback: player.playback)
         morph.activateMiniPlacement(placement)
+        // The model's subtitle already carries "from <Group>", so the morph freezes it as the listener sees it.
         morph.cacheMiniChrome(model)
         if let artwork = snapshot.artwork {
             morph.cacheArtwork(artwork, key: model.artworkKey)
@@ -172,6 +176,7 @@ struct MiniPlayer: View {
         }
     }
 }
+
 
 /// Reads the playback clock on its own so each tick redraws only the bar, not the mini player chrome.
 private struct MiniPlayerProgressBar: View {
@@ -217,6 +222,7 @@ struct MiniPlayerChrome: View {
             Button(action: onOpen) {
                 HStack(alignment: .center, spacing: inline ? 8 : 10) {
                     artwork
+                        .accessibilityHidden(true)
                         .frame(
                             width: MiniPlayerChromeMetrics.artworkSize(for: model.placement),
                             height: MiniPlayerChromeMetrics.artworkSize(for: model.placement)
@@ -261,8 +267,8 @@ struct MiniPlayerChrome: View {
             .buttonStyle(.plain)
             .frame(minWidth: 0, maxWidth: inline ? nil : .infinity, alignment: .leading)
             .frame(width: inline ? 226 : nil, height: inline ? 56 : nil, alignment: .leading)
-            .accessibilityIdentifier("player.mini")
             .accessibilityLabel("\(model.title), \(model.subtitle)")
+            .accessibilityIdentifier("player.mini")
             .accessibilityHint("Opens Now Playing")
 
             Button(action: onPlayPause) {

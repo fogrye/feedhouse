@@ -136,6 +136,220 @@ final class DownloadAutomationTests: XCTestCase {
         XCTAssertEqual(candidates.map(\.id.guid), ["b"])
     }
 
+    // MARK: Group download overrides
+
+    private func overrideGroup(
+        _ name: String, guids: [String], autoDownload: Bool = true, keep: Int = 3, wifiOnly: Bool = true,
+        enabledAt: Date? = nil
+    ) -> PodcastGroup {
+        PodcastGroup(
+            name: name, podcastGUIDs: guids,
+            downloads: GroupDownloadSettings(
+                autoDownload: autoDownload, keepLatest: keep, wifiOnly: wifiOnly,
+                enabledAt: enabledAt ?? now.addingTimeInterval(-10 * day)
+            )
+        )
+    }
+
+    private func online(expensive: Bool = false, power: MaintenanceEnvironmentSnapshot.Power = .battery)
+        -> MaintenanceEnvironmentSnapshot {
+        var environment = MaintenanceEnvironmentSnapshot()
+        environment.networkSatisfied = true
+        environment.networkExpensive = expensive
+        environment.power = power
+        return environment
+    }
+
+    func testOverridesCoverFollowedPodcastsOfGroupsWithTheirOwnDownloadSettings() {
+        let other = FeedID(rawValue: "https://example.com/other.xml")
+        let overrides = GroupDownloadOverrides(
+            groups: [
+                overrideGroup("Mine", guids: ["guid-feed", "guid-gone"]),
+                PodcastGroup(name: "Default settings", podcastGUIDs: ["guid-other"]),
+            ],
+            podcasts: [podcast(feed, guid: "guid-feed"), podcast(other, guid: "guid-other")]
+        )
+
+        XCTAssertEqual(overrides.feedIDs, [feed])
+        XCTAssertFalse(overrides.isEmpty)
+        XCTAssertTrue(GroupDownloadOverrides(groups: [], podcasts: [podcast(feed, guid: "guid-feed")]).isEmpty)
+    }
+
+    func testGroupOverrideDownloadsWhileTheGlobalSwitchIsOff() throws {
+        let overrides = GroupDownloadOverrides(
+            groups: [overrideGroup("Mine", guids: ["guid-feed"])], podcasts: [podcast(feed, guid: "guid-feed")]
+        )
+        let entry = try XCTUnwrap(overrides.entries[feed])
+        let preferences = DownloadPreferences(autoDownload: false)
+
+        XCTAssertFalse(DownloadAutomationPolicy.mayDownloadAutomatically(preferences, environment: online()))
+        XCTAssertTrue(DownloadAutomationPolicy.mayDownloadAutomatically(entry, preferences: preferences, environment: online()))
+        // Excluding the podcast from the global switch doesn't matter: its groups decide.
+        XCTAssertEqual(overrides.feedIDs, [feed])
+    }
+
+    func testGroupOverrideCombinesGroupsByAnyOnMaxKeepEarliestStartAndWiFiUnlessAllAllowCellular() throws {
+        let early = now.addingTimeInterval(-20 * day)
+        let late = now.addingTimeInterval(-5 * day)
+        let podcasts = [podcast(feed, guid: "guid-feed")]
+        let combined = try XCTUnwrap(GroupDownloadOverrides(
+            groups: [
+                overrideGroup("Off", guids: ["guid-feed"], autoDownload: false, keep: 5, wifiOnly: false, enabledAt: late),
+                overrideGroup("On", guids: ["guid-feed"], autoDownload: true, keep: 2, wifiOnly: false, enabledAt: early),
+            ],
+            podcasts: podcasts
+        ).entries[feed])
+
+        XCTAssertTrue(combined.autoDownload)
+        XCTAssertEqual(combined.keepLatest, 5)
+        XCTAssertEqual(combined.since, early)
+        XCTAssertTrue(combined.allowsCellular)
+
+        let wifi = try XCTUnwrap(GroupDownloadOverrides(
+            groups: [
+                overrideGroup("Cellular", guids: ["guid-feed"], wifiOnly: false),
+                overrideGroup("Wi-Fi", guids: ["guid-feed"], wifiOnly: true),
+            ],
+            podcasts: podcasts
+        ).entries[feed])
+        XCTAssertFalse(wifi.allowsCellular)
+
+        let preferences = DownloadPreferences(autoDownload: false, wifiOnly: false)
+        XCTAssertFalse(DownloadAutomationPolicy.mayDownloadAutomatically(
+            wifi, preferences: preferences, environment: online(expensive: true)
+        ))
+        XCTAssertTrue(DownloadAutomationPolicy.mayDownloadAutomatically(
+            wifi, preferences: preferences, environment: online(expensive: false)
+        ))
+        XCTAssertTrue(DownloadAutomationPolicy.mayDownloadAutomatically(
+            combined, preferences: preferences, environment: online(expensive: true)
+        ))
+        // Nothing without a network, and nothing when no overriding group wants downloads.
+        XCTAssertFalse(DownloadAutomationPolicy.mayDownloadAutomatically(
+            combined, preferences: preferences, environment: MaintenanceEnvironmentSnapshot()
+        ))
+        let off = try XCTUnwrap(GroupDownloadOverrides(
+            groups: [overrideGroup("Off", guids: ["guid-feed"], autoDownload: false)], podcasts: podcasts
+        ).entries[feed])
+        XCTAssertFalse(DownloadAutomationPolicy.mayDownloadAutomatically(off, preferences: preferences, environment: online()))
+    }
+
+    func testGroupOverrideStillHonorsChargingOnly() throws {
+        let overrides = GroupDownloadOverrides(
+            groups: [overrideGroup("Mine", guids: ["guid-feed"], wifiOnly: false)],
+            podcasts: [podcast(feed, guid: "guid-feed")]
+        )
+        let entry = try XCTUnwrap(overrides.entries[feed])
+        let preferences = DownloadPreferences(autoDownload: false, chargingOnly: true)
+
+        XCTAssertFalse(DownloadAutomationPolicy.mayDownloadAutomatically(
+            entry, preferences: preferences, environment: online(power: .battery)
+        ))
+        XCTAssertTrue(DownloadAutomationPolicy.mayDownloadAutomatically(
+            entry, preferences: preferences, environment: online(power: .charging)
+        ))
+    }
+
+    func testGroupCandidatesAreTheNewestKeptUnlistenedEpisodesAfterTheEarliestStart() throws {
+        let other = FeedID(rawValue: "https://example.com/other.xml")
+        let since = now.addingTimeInterval(-10 * day)
+        let overrides = GroupDownloadOverrides(
+            groups: [overrideGroup("Mine", guids: ["guid-feed"], keep: 2, enabledAt: since)],
+            podcasts: [podcast(feed, guid: "guid-feed"), podcast(other, guid: "guid-other")]
+        )
+        let episodes = [
+            episode("a", published: now.addingTimeInterval(-1 * day)),
+            episode("b", published: now.addingTimeInterval(-2 * day)),
+            episode("c", published: now.addingTimeInterval(-3 * day)),
+            episode("beforeStart", published: since.addingTimeInterval(-day)),
+            episode("listened", published: now, furthest: 30),
+            episode("elsewhere", feed: other, published: now),
+        ]
+
+        let candidates = DownloadAutomationPolicy.groupAutoDownloadCandidates(
+            episodes: episodes, feeds: overrides.entries, handled: [], tracked: []
+        )
+        XCTAssertEqual(candidates.map(\.id.guid), ["a", "b"])
+
+        // A download the feed already holds counts toward what it keeps, so a third one isn't started.
+        let held = DownloadAutomationPolicy.groupAutoDownloadCandidates(
+            episodes: [episode("a", published: now.addingTimeInterval(-day), downloaded: true)] + episodes.dropFirst(),
+            feeds: overrides.entries, handled: [], tracked: []
+        )
+        XCTAssertEqual(held.map(\.id.guid), ["b"])
+
+        // Handled (removed by the listener) and tracked (in flight) episodes aren't started again.
+        let skipped = DownloadAutomationPolicy.groupAutoDownloadCandidates(
+            episodes: episodes, feeds: overrides.entries, handled: [id("a")], tracked: [id("b")]
+        )
+        XCTAssertTrue(skipped.isEmpty)
+        XCTAssertTrue(DownloadAutomationPolicy.groupAutoDownloadCandidates(
+            episodes: episodes, feeds: [:], handled: [], tracked: []
+        ).isEmpty)
+    }
+
+    func testGroupCleanupRemovesPlayedDownloadsOutsideTheLatestKeptEpisodes() {
+        let other = FeedID(rawValue: "https://example.com/other.xml")
+        let overrides = GroupDownloadOverrides(
+            groups: [overrideGroup("Mine", guids: ["guid-feed"], keep: 2)],
+            podcasts: [podcast(feed, guid: "guid-feed"), podcast(other, guid: "guid-other")]
+        )
+        let played = now.addingTimeInterval(-3600)
+        let episodes = [
+            episode("latestPlayed", published: now.addingTimeInterval(-1 * day), downloaded: true, completedAt: played),
+            episode("latestUnplayed", published: now.addingTimeInterval(-2 * day), downloaded: true),
+            episode("olderPlayed", published: now.addingTimeInterval(-3 * day), downloaded: true, completedAt: played),
+            episode("olderUnplayed", published: now.addingTimeInterval(-4 * day), downloaded: true),
+            episode("olderCurrent", published: now.addingTimeInterval(-5 * day), downloaded: true, completedAt: played),
+            episode("olderNotDownloaded", published: now.addingTimeInterval(-6 * day), completedAt: played),
+            episode("elsewherePlayed", feed: other, published: now.addingTimeInterval(-9 * day), downloaded: true,
+                    completedAt: played),
+        ]
+
+        let removed = DownloadAutomationPolicy.groupPlayedCleanup(
+            episodes: episodes, overrides: overrides, current: id("olderCurrent")
+        )
+        XCTAssertEqual(removed, [id("olderPlayed")])
+        XCTAssertTrue(DownloadAutomationPolicy.groupPlayedCleanup(
+            episodes: episodes, overrides: GroupDownloadOverrides(), current: nil
+        ).isEmpty)
+    }
+
+    func testOtherPodcastsBehaveAsBeforeAndOverriddenOnesSkipTheGlobalPlayedCleanup() {
+        let other = FeedID(rawValue: "https://example.com/other.xml")
+        let playedLongAgo = now.addingTimeInterval(-2 * day)
+        let episodes = [
+            episode("overridden", downloaded: true, completedAt: playedLongAgo),
+            episode("regular", feed: other, downloaded: true, completedAt: playedLongAgo),
+            episode("overriddenExpired", downloaded: true),
+        ]
+        let preferences = DownloadPreferences(playedCleanup: .afterOneDay, expiry: .thirtyDays)
+        let downloadedAt: [String: Date] = ["overriddenExpired": now.addingTimeInterval(-31 * day)]
+        func expired(overridden: Set<FeedID>) -> Set<String> {
+            Set(DownloadAutomationPolicy.expiredDownloads(
+                episodes: episodes, downloadedAt: { downloadedAt[$0.guid] }, current: nil, queued: [],
+                preferences: preferences, now: now, overridden: overridden
+            ).map(\.guid))
+        }
+
+        XCTAssertEqual(expired(overridden: []), ["overridden", "regular", "overriddenExpired"])
+        // The groups' own cleanup replaces the played setting for the overridden podcast; the expiry stays.
+        XCTAssertEqual(expired(overridden: [feed]), ["regular", "overriddenExpired"])
+
+        // Podcasts outside every override still follow the global switch and exclusions.
+        let overrides = GroupDownloadOverrides(
+            groups: [overrideGroup("Mine", guids: ["guid-feed"])],
+            podcasts: [podcast(feed, guid: "guid-feed"), podcast(other, guid: "guid-other")]
+        )
+        let globalFeeds = DownloadAutomationPolicy.autoDownloadFeeds(
+            [podcast(feed, guid: "guid-feed"), podcast(other, guid: "guid-other")], excluding: []
+        ).subtracting(overrides.feedIDs)
+        XCTAssertEqual(globalFeeds, [other])
+        XCTAssertFalse(DownloadAutomationPolicy.mayDownloadAutomatically(
+            DownloadPreferences(autoDownload: false), environment: online()
+        ))
+    }
+
     func testTransferTextKeepsOneUnitWhenBothFiguresShareIt() {
         XCTAssertEqual(DownloadsViewModel.transferText(written: 24_000_000, expected: 52_000_000), "24 of 52 MB")
         XCTAssertEqual(DownloadsViewModel.transferText(written: 500_000, expected: 52_000_000), "500 KB of 52 MB")

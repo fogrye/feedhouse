@@ -40,12 +40,16 @@ final class QueueJourneyUITests: FeedHouseUITestCase, @unchecked Sendable {
         launchOrdinaryJourney()
         step("Move C above B from Up Next") {
             assertQueue([second, third], on: .upNext)
+            let more = app.buttons["queue.more"]
             let reorder = app.buttons["queue.reorder"]
+            XCTAssertTrue(more.waitForExistence(timeout: 5))
+            more.tap()
             XCTAssertTrue(reorder.waitForExistence(timeout: 5))
             reorder.tap()
             // A tap that lands while Up Next is still settling is dropped; edit mode shows Done.
             if !app.buttons["queue.edit.done"].waitForExistence(timeout: 2) {
-                reorder.tap()
+                more.tap()
+                if reorder.waitForExistence(timeout: 5) { reorder.tap() }
             }
             XCTAssertTrue(app.buttons["queue.edit.done"].waitForExistence(timeout: 5))
             // List labels its reorder handles "Reorder" plus the row's accessibility label.

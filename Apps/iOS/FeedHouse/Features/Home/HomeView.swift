@@ -12,6 +12,8 @@ struct HomeView: View {
     @Environment(LibraryStore.self) private var libraryStore
     @Environment(PlayerProxy.self) private var player
     @Environment(EpisodeActions.self) private var episodeActions
+    @Environment(GroupLibrary.self) private var groupLibrary
+    @Environment(UpNextPlanner.self) private var planner
     @Environment(\.pushNavigationRoute) private var push
     @State private var viewModel = HomeViewModel()
 
@@ -20,8 +22,9 @@ struct HomeView: View {
             in: libraryStore, current: player.playback.identity?.episodeID
         )
         let releases = viewModel.newReleases(in: libraryStore)
+        let groupCards = viewModel.groupCards(in: libraryStore, groups: groupLibrary, planner: planner)
         Group {
-            if listening.isEmpty && releases.isEmpty {
+            if listening.isEmpty && releases.isEmpty && groupCards.isEmpty {
                 ContentUnavailableView(
                     "Nothing to Listen To",
                     systemImage: "headphones",
@@ -68,6 +71,38 @@ struct HomeView: View {
                                     .listRowBackground(Color(uiColor: .secondarySystemGroupedBackground))
                                     .listRowSeparator(.hidden)
                             }
+                        }
+
+                        if !groupCards.isEmpty {
+                            Text("Your Groups")
+                                .font(.body)
+                                .foregroundStyle(Color(uiColor: .label))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 20)
+                                .padding(.top, 24)
+                                .padding(.bottom, 12)
+                                .accessibilityAddTraits(.isHeader)
+                                .plainListRow()
+                            ScrollView(.horizontal) {
+                                LazyHStack(spacing: 12) {
+                                    ForEach(groupCards) { card in
+                                        GroupCard(
+                                            title: card.name,
+                                            subtitle: card.subtitle,
+                                            artworkURLs: card.artworkURLs,
+                                            accessibilityIdentifier: "home.group.\(card.name)",
+                                            actionAccessibilityIdentifier: "home.group.\(card.name).play",
+                                            onSelect: { push(GroupRoute(id: card.id)) },
+                                            onAction: { planner.playNow(card.id) }
+                                        )
+                                        .equatable()
+                                    }
+                                }
+                                .padding(.horizontal, 20)
+                            }
+                            .scrollIndicators(.hidden)
+                            .accessibilityIdentifier("home.groups")
+                            .plainListRow()
                         }
 
                         if !releases.isEmpty {

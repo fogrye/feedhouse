@@ -3,6 +3,8 @@ import SwiftUI
 
 struct AppShell: View {
     @Environment(PlayerProxy.self) private var player
+    @Environment(GroupLibrary.self) private var groupLibrary
+    @Environment(UpNextPlanner.self) private var upNextPlanner
     @Environment(ArtworkStore.self) private var artworkStore
     @Environment(LibraryStore.self) private var libraryStore
     @Environment(EpisodeNotificationService.self) private var notifications
@@ -58,6 +60,8 @@ struct AppShell: View {
                     )
                     .environment(player)
                     .environment(libraryStore)
+                    .environment(groupLibrary)
+                    .environment(upNextPlanner)
                     .environment(artworkStore)
                     .environment(episodeActions)
                     .environment(playerMorph)

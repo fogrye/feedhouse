@@ -14,7 +14,7 @@ final class QueueUITests: FeedHouseUITestCase, @unchecked Sendable {
         XCTAssertTrue(queue.waitForExistence(timeout: 5))
         let clear = app.buttons["player.queue.clear"]
         XCTAssertTrue(clear.waitForExistence(timeout: 5))
-        XCTAssertEqual(clear.label, "Clear")
+        XCTAssertEqual(clear.label, "Clear Up Next")
         XCTAssertTrue(player.exists)
         XCTAssertFalse(app.sheets.element.exists)
         for control in [
@@ -297,7 +297,7 @@ final class QueueUITests: FeedHouseUITestCase, @unchecked Sendable {
 
         let rows = app.descendants(matching: .any)["queue.list"]
         XCTAssertTrue(rows.waitForExistence(timeout: 5))
-        let header = app.staticTexts["Up Next"].firstMatch
+        let header = app.descendants(matching: .any)["player.queue.header"]
         let close = app.buttons["queue.close"]
         let clear = app.buttons["player.queue.clear"]
         XCTAssertTrue(header.waitForExistence(timeout: 5))

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import XCTest
 @testable import FeedHouse
@@ -159,6 +160,56 @@ final class CompanionListeningTests: XCTestCase {
 
         let page = CompanionCatalogPage(generation: UUID(), index: 0, count: 1, createdAt: Date(), feeds: feeds)
         XCTAssertNil(try JSONDecoder().decode(CompanionCatalogPage.self, from: JSONEncoder().encode(page)).digest)
+    }
+
+    /// Which feeds the iPhone's groups keep on the watch travels with the catalog and its pages, in the digest (so
+    /// toggling a group reaches the watch), and is optional on the wire (an iPhone from before groups sends none).
+    func testCatalogCarriesKeptFeedsInItsDigestAndDecodesOldPayloads() throws {
+        let feeds = [CompanionCatalog.Feed(feedID: FeedID(rawValue: "feed"), podcast: catalogPodcast(episodes: 2), listening: [:])]
+        let none = CompanionCatalog(feeds: feeds, complete: true)
+        let kept = CompanionCatalog(
+            feeds: feeds, complete: true, createdAt: Date(timeIntervalSince1970: 1_800_000_000),
+            keptFeedIDs: [FeedID(rawValue: "feed"), FeedID(rawValue: "b"), FeedID(rawValue: "b")]
+        )
+        XCTAssertEqual(kept.keptFeedIDs.map(\.rawValue), ["b", "feed"])
+
+        let decoded = try JSONDecoder().decode(CompanionCatalog.self, from: JSONEncoder().encode(kept))
+        XCTAssertEqual(decoded.keptFeedIDs, kept.keptFeedIDs)
+        XCTAssertEqual(decoded, kept)
+
+        // A catalog that keeps nothing hashes its podcasts alone, as builds before groups did.
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        encoder.dateEncodingStrategy = .secondsSince1970
+        let legacy = SHA256.hash(data: try encoder.encode(none.contentKey)).map { String(format: "%02x", $0) }.joined()
+        XCTAssertEqual(none.contentDigest, legacy)
+        XCTAssertNotEqual(kept.contentDigest, none.contentDigest)
+        let reordered = CompanionCatalog(
+            feeds: feeds, complete: true, keptFeedIDs: [FeedID(rawValue: "b"), FeedID(rawValue: "feed")]
+        )
+        XCTAssertEqual(reordered.contentDigest, kept.contentDigest)
+        let fewer = CompanionCatalog(feeds: feeds, complete: true, keptFeedIDs: [FeedID(rawValue: "b")])
+        XCTAssertNotEqual(fewer.contentDigest, kept.contentDigest)
+
+        // An iPhone from before groups sends neither the catalog's nor the page's list.
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(kept)) as? [String: Any])
+        object.removeValue(forKey: "keptFeedIDs")
+        let old = try JSONDecoder().decode(CompanionCatalog.self, from: JSONSerialization.data(withJSONObject: object))
+        XCTAssertTrue(old.keptFeedIDs.isEmpty)
+        XCTAssertEqual(old.feeds, feeds)
+
+        let page = CompanionCatalogPage(
+            generation: UUID(), index: 0, count: 1, createdAt: Date(timeIntervalSince1970: 1_800_000_000),
+            keptFeedIDs: kept.keptFeedIDs, feeds: feeds
+        )
+        let roundTripped = try JSONDecoder().decode(CompanionCatalogPage.self, from: JSONEncoder().encode(page))
+        XCTAssertEqual(roundTripped, page)
+        var pageObject = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(page)) as? [String: Any])
+        pageObject.removeValue(forKey: "keptFeedIDs")
+        let oldPage = try JSONDecoder().decode(
+            CompanionCatalogPage.self, from: JSONSerialization.data(withJSONObject: pageObject)
+        )
+        XCTAssertTrue(oldPage.keptFeedIDs.isEmpty)
     }
 
     /// The watch asks with the digest it imported: the iPhone answers "unchanged" without pages while its catalog

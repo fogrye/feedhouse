@@ -125,6 +125,54 @@ struct DownloadPreferences: Equatable, Sendable {
     }
 }
 
+/// The download settings of podcasts that belong to a group with its own downloads, folded across those groups.
+/// They replace the global switch and the per-podcast exclusion for exactly those podcasts.
+struct GroupDownloadOverrides: Equatable, Sendable {
+    struct Entry: Equatable, Sendable {
+        /// Some overriding group has auto-download on.
+        var autoDownload: Bool
+        /// The largest `keepLatest` of the overriding groups.
+        var keepLatest: Int
+        /// Every overriding group allows cellular; otherwise downloads wait for Wi-Fi.
+        var allowsCellular: Bool
+        /// The earliest `enabledAt` of the overriding groups.
+        var since: Date
+    }
+
+    private(set) var entries: [FeedID: Entry] = [:]
+
+    init() {}
+
+    /// Followed podcasts only: a group may still list a GUID the listener stopped following.
+    init(groups: [PodcastGroup], podcasts: [StoredPodcast]) {
+        let overriding = groups.filter { $0.downloads != nil }
+        guard !overriding.isEmpty else { return }
+        let feeds = Dictionary(podcasts.map { ($0.podcastGUID, $0.feedID) }, uniquingKeysWith: { first, _ in first })
+        for group in overriding {
+            guard let settings = group.downloads else { continue }
+            for guid in Set(group.podcastGUIDs) {
+                guard let feedID = feeds[guid] else { continue }
+                let keep = max(1, settings.keepLatest)
+                if var entry = entries[feedID] {
+                    entry.autoDownload = entry.autoDownload || settings.autoDownload
+                    entry.keepLatest = max(entry.keepLatest, keep)
+                    entry.allowsCellular = entry.allowsCellular && !settings.wifiOnly
+                    entry.since = min(entry.since, settings.enabledAt)
+                    entries[feedID] = entry
+                } else {
+                    entries[feedID] = Entry(
+                        autoDownload: settings.autoDownload, keepLatest: keep,
+                        allowsCellular: !settings.wifiOnly, since: settings.enabledAt
+                    )
+                }
+            }
+        }
+    }
+
+    var feedIDs: Set<FeedID> { Set(entries.keys) }
+    var isEmpty: Bool { entries.isEmpty }
+}
+
 /// Pure decisions behind automatic downloads and cleanup.
 enum DownloadAutomationPolicy {
     /// A feed that publishes a backlog at once gets only its newest few downloaded.
@@ -139,6 +187,71 @@ enum DownloadAutomationPolicy {
         if preferences.wifiOnly, environment.networkExpensive { return false }
         if preferences.chargingOnly, environment.power != .charging, environment.power != .full { return false }
         return true
+    }
+
+    /// Whether an overridden podcast may download now: its groups want it, the network is up (and not metered
+    /// unless every group allows cellular), and the charging-only setting is met.
+    static func mayDownloadAutomatically(
+        _ entry: GroupDownloadOverrides.Entry,
+        preferences: DownloadPreferences,
+        environment: MaintenanceEnvironmentSnapshot
+    ) -> Bool {
+        guard entry.autoDownload, environment.networkSatisfied else { return false }
+        if !entry.allowsCellular, environment.networkExpensive { return false }
+        if preferences.chargingOnly, environment.power != .charging, environment.power != .full { return false }
+        return true
+    }
+
+    /// For each feed in `feeds`, the newest `keepLatest` unlistened episodes published after the feed's cutoff that
+    /// aren't downloaded, tracked or handled yet, newest first. Episodes that are downloaded already count toward
+    /// `keepLatest`, so a feed never downloads more than it keeps.
+    static func groupAutoDownloadCandidates(
+        episodes: [StoredEpisode],
+        feeds: [FeedID: GroupDownloadOverrides.Entry],
+        handled: Set<EpisodeID>,
+        tracked: Set<EpisodeID>
+    ) -> [StoredEpisode] {
+        guard !feeds.isEmpty else { return [] }
+        let eligible = episodes.filter { episode in
+            guard let entry = feeds[episode.id.feedID], let published = episode.publicationDate else { return false }
+            return published > entry.since && !episode.isListened
+        }
+        let byFeed: [FeedID: [StoredEpisode]] = Dictionary(grouping: eligible, by: \.id.feedID)
+        var candidates: [StoredEpisode] = []
+        for (feedID, feedEpisodes) in byFeed {
+            let newest: [StoredEpisode] = feedEpisodes.sorted { lhs, rhs in
+                (lhs.publicationDate ?? .distantPast) > (rhs.publicationDate ?? .distantPast)
+            }
+            let kept = newest.prefix(feeds[feedID]?.keepLatest ?? 0)
+            candidates += kept.filter { $0.download == nil && !handled.contains($0.id) && !tracked.contains($0.id) }
+        }
+        return candidates.sorted { lhs, rhs in
+            (lhs.publicationDate ?? .distantPast) > (rhs.publicationDate ?? .distantPast)
+        }
+    }
+
+    /// Played downloads of overridden podcasts that aren't among the podcast's latest `keepLatest` episodes. The
+    /// current episode is never removed.
+    static func groupPlayedCleanup(
+        episodes: [StoredEpisode],
+        overrides: GroupDownloadOverrides,
+        current: EpisodeID?
+    ) -> [EpisodeID] {
+        guard !overrides.isEmpty else { return [] }
+        let overridden = episodes.filter { overrides.entries[$0.id.feedID] != nil }
+        return Dictionary(grouping: overridden, by: \.id.feedID).flatMap { feedID, feedEpisodes -> [EpisodeID] in
+            let keep = overrides.entries[feedID]?.keepLatest ?? 0
+            let latest = Set(
+                feedEpisodes
+                    .sorted { ($0.publicationDate ?? .distantPast) > ($1.publicationDate ?? .distantPast) }
+                    .prefix(keep).map(\.id)
+            )
+            return feedEpisodes.compactMap { episode in
+                guard episode.download != nil, episode.isPlayed, episode.id != current,
+                      !latest.contains(episode.id) else { return nil }
+                return episode.id
+            }
+        }
     }
 
     /// Followed podcasts the listener hasn't left out of automatic downloads.
@@ -171,20 +284,23 @@ enum DownloadAutomationPolicy {
     }
 
     /// Downloads to remove under the cleanup settings. The current episode is never removed; queued
-    /// episodes only lose their download once played.
+    /// episodes only lose their download once played. Podcasts in `overridden` follow their groups' played cleanup
+    /// (`groupPlayedCleanup`) instead of the played setting; the expiry still applies to them.
     static func expiredDownloads(
         episodes: [StoredEpisode],
         downloadedAt: (EpisodeID) -> Date?,
         current: EpisodeID?,
         queued: Set<EpisodeID>,
         preferences: DownloadPreferences,
-        now: Date
+        now: Date,
+        overridden: Set<FeedID> = []
     ) -> [EpisodeID] {
         episodes.compactMap { episode in
             guard episode.download != nil, episode.id != current else { return nil }
             // Played episodes count from completion; one without a recorded completion counts from its last
             // listen, or failing that from its download.
-            if episode.isPlayed, let interval = preferences.playedCleanup.interval,
+            if episode.isPlayed, !overridden.contains(episode.id.feedID),
+               let interval = preferences.playedCleanup.interval,
                let playedAt = episode.listening.completedAt ?? episode.lastListenedAt ?? downloadedAt(episode.id),
                now.timeIntervalSince(playedAt) >= interval {
                 return episode.id
@@ -204,6 +320,7 @@ enum DownloadAutomationPolicy {
 final class DownloadAutomation {
     private let library: LibraryStore
     private let downloads: DownloadService
+    private let groups: GroupLibrary
     private let defaults: UserDefaults
     private let now: () -> Date
     private var environment = MaintenanceEnvironmentSnapshot()
@@ -213,17 +330,21 @@ final class DownloadAutomation {
     var cloudSettings: CloudSettingsSync?
     private var preferences: DownloadPreferences
     private var defaultsObserver: NSObjectProtocol?
+    /// The groups' overrides as last applied; a change in them runs the automation like a changed setting.
+    private var overrides = GroupDownloadOverrides()
 
     static let minimumInterval: TimeInterval = 60
 
     init(
         library: LibraryStore,
         downloads: DownloadService,
+        groups: GroupLibrary,
         defaults: UserDefaults = .standard,
         now: @escaping () -> Date = Date.init
     ) {
         self.library = library
         self.downloads = downloads
+        self.groups = groups
         self.defaults = defaults
         self.now = now
         preferences = DownloadPreferences(defaults: defaults)
@@ -233,6 +354,8 @@ final class DownloadAutomation {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in self?.preferencesMayHaveChanged() }
         }
+        overrides = currentOverrides()
+        observeGroups()
     }
 
     isolated deinit {
@@ -245,6 +368,28 @@ final class DownloadAutomation {
         guard current != preferences else { return }
         preferences = current
         run(force: true)
+    }
+
+    private func currentOverrides() -> GroupDownloadOverrides {
+        GroupDownloadOverrides(groups: groups.groups, podcasts: library.podcasts)
+    }
+
+    /// Group Settings changes the overrides without touching the download settings in user defaults, and a
+    /// followed podcast joining or leaving a group changes which podcasts they cover.
+    private func observeGroups() {
+        withObservationTracking {
+            _ = groups.groups
+            _ = library.podcasts
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.observeGroups()
+                let current = self.currentOverrides()
+                guard current != self.overrides else { return }
+                self.overrides = current
+                self.run(force: true)
+            }
+        }
     }
 
     func environmentChanged(_ environment: MaintenanceEnvironmentSnapshot) {
@@ -270,48 +415,76 @@ final class DownloadAutomation {
     }
 
     private func startAutomaticDownloads(_ preferences: DownloadPreferences) {
-        guard DownloadAutomationPolicy.mayDownloadAutomatically(preferences, environment: environment) else { return }
-        let since: Date
-        if let stored = preferences.autoDownloadSince {
-            since = stored
-        } else {
-            since = now()
-            defaults.set(since, forKey: DownloadPreferences.autoDownloadSinceKey)
+        let overrides = currentOverrides()
+        self.overrides = overrides
+        let globalAllowed = DownloadAutomationPolicy.mayDownloadAutomatically(preferences, environment: environment)
+        // Podcasts in a group with its own downloads follow it even while the global switch is off.
+        let allowedOverrides = overrides.entries.filter {
+            DownloadAutomationPolicy.mayDownloadAutomatically($0.value, preferences: preferences, environment: environment)
         }
+        guard globalAllowed || !allowedOverrides.isEmpty else { return }
         let snapshot = library.snapshot
         let episodeIDs = Set(snapshot.episodes.map(\.id))
         var handled = handledEpisodes().intersection(episodeIDs)
-        let candidates = DownloadAutomationPolicy.autoDownloadCandidates(
-            episodes: snapshot.episodes,
-            followedFeeds: DownloadAutomationPolicy.autoDownloadFeeds(
-                snapshot.podcasts, excluding: preferences.excludedPodcasts
-            ),
-            since: since,
-            handled: handled,
-            tracked: Set(downloads.items.keys)
+        let tracked = Set(downloads.items.keys)
+        var started = 0
+        if globalAllowed {
+            let since: Date
+            if let stored = preferences.autoDownloadSince {
+                since = stored
+            } else {
+                since = now()
+                defaults.set(since, forKey: DownloadPreferences.autoDownloadSinceKey)
+            }
+            let candidates = DownloadAutomationPolicy.autoDownloadCandidates(
+                episodes: snapshot.episodes,
+                followedFeeds: DownloadAutomationPolicy.autoDownloadFeeds(
+                    snapshot.podcasts, excluding: preferences.excludedPodcasts
+                ).subtracting(overrides.feedIDs),
+                since: since,
+                handled: handled,
+                tracked: tracked
+            )
+            for episode in candidates {
+                downloads.start(episode, allowsCellular: !preferences.wifiOnly)
+                handled.insert(episode.id)
+            }
+            started += candidates.count
+        }
+        let groupCandidates = DownloadAutomationPolicy.groupAutoDownloadCandidates(
+            episodes: snapshot.episodes, feeds: allowedOverrides, handled: handled, tracked: tracked
         )
-        for episode in candidates {
-            downloads.start(episode, allowsCellular: !preferences.wifiOnly)
+        for episode in groupCandidates {
+            downloads.start(episode, allowsCellular: allowedOverrides[episode.id.feedID]?.allowsCellular ?? false)
             handled.insert(episode.id)
         }
+        started += groupCandidates.count
         // Handled episodes aren't downloaded again after the listener removes them.
         storeHandledEpisodes(handled)
-        if !candidates.isEmpty {
-            Diagnostics.log(.lifecycle, "auto-download started \(candidates.count)")
+        if started > 0 {
+            Diagnostics.log(.lifecycle, "auto-download started \(started)")
         }
     }
 
     private func removeExpiredDownloads(_ preferences: DownloadPreferences, now date: Date) {
-        guard cleanup == nil, preferences.playedCleanup != .never || preferences.expiry != .never else { return }
+        let overrides = currentOverrides()
+        guard cleanup == nil,
+              preferences.playedCleanup != .never || preferences.expiry != .never || !overrides.isEmpty
+        else { return }
         let snapshot = library.snapshot
-        let expired = DownloadAutomationPolicy.expiredDownloads(
+        var expired = DownloadAutomationPolicy.expiredDownloads(
             episodes: snapshot.episodes,
             downloadedAt: { [downloads] in downloads.downloadedAt($0) },
             current: snapshot.current,
             queued: Set(snapshot.queue),
             preferences: preferences,
-            now: date
+            now: date,
+            overridden: overrides.feedIDs
         )
+        let known = Set(expired)
+        expired += DownloadAutomationPolicy.groupPlayedCleanup(
+            episodes: snapshot.episodes, overrides: overrides, current: snapshot.current
+        ).filter { !known.contains($0) }
         guard !expired.isEmpty else { return }
         Diagnostics.log(.lifecycle, "download cleanup removing \(expired.count)")
         cleanup = Task { @MainActor [weak self, downloads] in

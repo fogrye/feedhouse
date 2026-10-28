@@ -401,6 +401,41 @@ final class RSSFeedParserTests: XCTestCase {
         )
     }
 
+    func testParserMapsITunesEpisodeType() {
+        let items = [
+            ("full", "<itunes:episodeType>full</itunes:episodeType>"),
+            ("trailer", "<itunes:episodeType> Trailer </itunes:episodeType>"),
+            ("bonus", "<itunes:episodeType>BONUS</itunes:episodeType>"),
+            ("junk", "<itunes:episodeType>teaser</itunes:episodeType>"),
+            ("empty", "<itunes:episodeType/>"),
+            ("absent", ""),
+        ].map { name, element in
+            "<item><title>\(name)</title><guid>\(name)</guid>\(element)"
+                + "<enclosure url=\"https://example.com/\(name).mp3\"/></item>"
+        }.joined()
+        let feed = """
+        <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+        <channel><title>Show</title>\(items)</channel></rss>
+        """
+        guard case .success(let podcast) = RSSFeedParser().parse(
+            Data(feed.utf8), requestedURL: URL(string: "https://example.com/feed.xml")!
+        ) else { return XCTFail("Expected valid feed") }
+        let types = Dictionary(uniqueKeysWithValues: podcast.episodes.map { ($0.guid, $0.episodeType) })
+        XCTAssertEqual(types["full"] ?? nil, EpisodeType.full)
+        XCTAssertEqual(types["trailer"] ?? nil, EpisodeType.trailer)
+        XCTAssertEqual(types["bonus"] ?? nil, EpisodeType.bonus)
+        XCTAssertNil(types["junk"] ?? nil)
+        XCTAssertNil(types["empty"] ?? nil)
+        XCTAssertNil(types["absent"] ?? nil)
+        XCTAssertEqual(types.count, 6)
+    }
+
+    func testEpisodeDecodesLegacyPayloadWithoutEpisodeType() throws {
+        let json = #"{"guid":"g","title":"T","enclosureURL":"https://example.com/a.mp3"}"#
+        let episode = try JSONDecoder().decode(Episode.self, from: Data(json.utf8))
+        XCTAssertNil(episode.episodeType)
+    }
+
     func testParserRejectsFeedAboveMemorySafetyLimit() {
         let oversized = Data(repeating: 0x20, count: RSSFeedParser.maximumFeedByteCount + 1)
 

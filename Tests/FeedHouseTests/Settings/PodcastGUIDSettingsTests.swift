@@ -60,6 +60,22 @@ final class PodcastGUIDSettingsTests: XCTestCase {
         XCTAssertTrue(reported.isEmpty)
     }
 
+    func testMovingGUIDsRewritesGroupsAndDismissedBanners() throws {
+        let defaults = try makeIsolatedDefaults()
+        let group = PodcastGroup(name: "Mix", podcastGUIDs: ["old", "keep", "new"])
+        defaults.set(GroupPreferences.encode([group]), forKey: GroupPreferences.groupsKey)
+        defaults.set(GroupPreferences.encode(["old", "other"]), forKey: GroupPreferences.dismissedBannersKey)
+
+        SyncedSettings.movePodcastSettings(["old": "new"], in: defaults)
+
+        let groups = GroupPreferences.decodeGroups(defaults.data(forKey: GroupPreferences.groupsKey))
+        XCTAssertEqual(groups.first?.podcastGUIDs, ["new", "keep"])
+        XCTAssertEqual(
+            GroupPreferences.decodeStrings(defaults.data(forKey: GroupPreferences.dismissedBannersKey)),
+            ["new", "other"]
+        )
+    }
+
     private func podcast(declaredGUID: String?) -> Podcast {
         Podcast(
             requestedURL: feedURL, effectiveURL: feedURL, title: "Show", declaredGUID: declaredGUID,

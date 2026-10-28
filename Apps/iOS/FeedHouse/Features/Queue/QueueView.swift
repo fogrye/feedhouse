@@ -12,133 +12,48 @@ struct QueueView: View {
     @Environment(LibraryStore.self) private var libraryStore
     @Environment(PlayerProxy.self) private var player
     @Environment(EpisodeActions.self) private var episodeActions
+    @Environment(GroupLibrary.self) private var groups
+    @Environment(UpNextPlanner.self) private var planner
     @Environment(\.pushNavigationRoute) private var push
 
     @State private var viewModel = QueueViewModel()
+
     var body: some View {
-        Group {
-            if player.queue.isEmpty {
-                ContentUnavailableView(
-                    "Up Next Is Empty",
-                    systemImage: "text.line.first.and.arrowtriangle.forward",
-                    description: Text("Episodes you add to Up Next will appear here.")
-                )
-                .accessibilityIdentifier("queue.empty")
-            } else {
-                List {
-                    Text(
-                        viewModel.editMode.isEditing
-                            ? "Drag items to reorder" : viewModel.queueCount(for: player)
-                    )
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
+        // The plan divides the queue once per evaluation; the bar, subtitle and list all read this value.
+        let layout = viewModel.planLayout(queue: player.queue, groups: groups, planner: planner)
+        let subtitle = viewModel.subtitle(layout: layout, hasGroups: !groups.groups.isEmpty)
+        let bar = groups.groups.isEmpty || viewModel.editMode.isEditing
+            ? nil
+            : viewModel.groupsBar(groups: groups, planner: planner, layout: layout)
 
-                    ForEach(
-                        Array(player.queue.enumerated()),
-                        id: \.element.episodeID
-                    ) { index, row in
-                        let isPlayed = viewModel.isPlayed(row.episodeID, libraryStore: libraryStore)
-
-                        HStack(spacing: 0) {
-                            EpisodeRow(
-                                title: row.title,
-                                subtitle: viewModel.queueSubtitle(
-                                    for: row.episodeID, libraryStore: libraryStore
-                                ),
-                                artworkURL: row.artworkURL,
-                                state: .available,
-                                showsAction: false
-                            )
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            // A hidden link makes the row open the episode without List adding a disclosure chevron.
-                            .background {
-                                if !viewModel.editMode.isEditing {
-                                    NavigationLink(value: AppShellViewModel.EpisodeRoute(episodeID: row.episodeID)) {
-                                        EmptyView()
-                                    }
-                                    .opacity(0)
-                                }
-                            }
-                            .accessibilityElement(children: .combine)
-                            .accessibilityAddTraits(.isButton)
-                            .accessibilityIdentifier(viewModel.queueIdentifier(for: row.episodeID))
-                            .accessibilityLabel("\(row.title), \(row.podcastTitle)")
-                            .accessibilityValue("Position \(index + 1) of \(player.queue.count)")
-                            .accessibilityHint("Opens episode details.")
-                            if !viewModel.editMode.isEditing {
-                                Button {
-                                    player.playQueued(row.episodeID)
-                                } label: {
-                                    EpisodeRowActionLabel(state: .available)
-                                }
-                                .buttonStyle(.borderless)
-                                .padding(.trailing, 8)
-                                .accessibilityLabel("Play \(row.title) now")
-                                .accessibilityIdentifier("queue.playQueued")
-                            }
+        content(layout: layout, subtitle: subtitle, bar: bar)
+            .episodeRouteDestinations(onPlaybackDockScroll: onPlaybackDockScroll)
+            .navigationTitle(viewModel.editMode.isEditing ? "Edit Up Next" : "Up Next")
+            .navigationBarTitleDisplayMode(viewModel.editMode.isEditing ? .inline : .large)
+            .toolbar {
+                if viewModel.editMode.isEditing {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Cancel") {
+                            viewModel.editMode = .inactive
                         }
-                        // The card color goes on the content, not `listRowBackground`: any row background, even
-                        // nil, draws over List's reorder control in edit mode. Editing drops it, or the handle
-                        // column would show the default row color beside the card in dark mode.
-                        .background(
-                            viewModel.editMode.isEditing ? Color.clear : Color(uiColor: .secondarySystemGroupedBackground)
-                        )
-                        .queueRowActions(
-                            row,
-                            at: index,
-                            isPlayed: isPlayed,
-                            player: player,
-                            episodeActions: episodeActions,
-                            viewModel: viewModel,
-                            showsDownload: true,
-                            accessibilityIncludesInfo: false,
-                            openEpisode: { push(AppShellViewModel.EpisodeRoute(episodeID: row.episodeID)) },
-                            openPodcast: { push(AppShellViewModel.PodcastRoute(feedID: row.episodeID.feedID)) }
-                        )
-                        .listRowInsets(EdgeInsets())
+                        .accessibilityIdentifier("queue.edit.cancel")
                     }
-                    .onMove { source, destination in
-                        viewModel.moveQueue(from: source, to: destination, player: player)
-                    }
-                }
-                .environment(\.editMode, $viewModel.editMode)
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
-                .background(Color(uiColor: .systemGroupedBackground))
-                .accessibilityIdentifier("queue.list")
-                .playbackDockScrollBehavior(onDirection: onPlaybackDockScroll)
-            }
-        }
-        .episodeRouteDestinations(onPlaybackDockScroll: onPlaybackDockScroll)
-        .navigationTitle(viewModel.editMode.isEditing ? "Edit Up Next" : "Up Next")
-        .navigationBarTitleDisplayMode(viewModel.editMode.isEditing ? .inline : .large)
-        .toolbar {
-            if viewModel.editMode.isEditing {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Cancel") {
-                        viewModel.editMode = .inactive
-                    }
-                    .accessibilityIdentifier("queue.edit.cancel")
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") {
-                        viewModel.editMode = .inactive
-                    }
-                    .accessibilityIdentifier("queue.edit.done")
-                }
-            } else if !player.queue.isEmpty {
-                ToolbarItem(placement: .topBarTrailing) {
-                    HStack(spacing: 16) {
-                        Button {
-                            viewModel.editMode = .active
-                        } label: {
-                            Image(systemName: "arrow.up.arrow.down")
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Done") {
+                            viewModel.editMode = .inactive
                         }
-                        .accessibilityIdentifier("queue.reorder")
-
+                        .accessibilityIdentifier("queue.edit.done")
+                    }
+                } else if !player.queue.isEmpty {
+                    ToolbarItem(placement: .topBarTrailing) {
                         Menu {
+                            Button {
+                                viewModel.editMode = .active
+                            } label: {
+                                Label("Edit Up Next", systemImage: "arrow.up.arrow.down")
+                            }
+                            .accessibilityIdentifier("queue.reorder")
+                            Divider()
                             Button(role: .destructive) {
                                 viewModel.confirmingClear = true
                             } label: {
@@ -149,26 +64,303 @@ struct QueueView: View {
                         } label: {
                             Image(systemName: "ellipsis")
                         }
+                        .accessibilityLabel("More")
                         .accessibilityIdentifier("queue.more")
                     }
                 }
             }
-        }
-        // A centered alert, not a confirmation dialog: on iOS 26 that is a popover pointing at the menu button.
-        .alert("Clear Up Next?", isPresented: $viewModel.confirmingClear) {
-            Button("Clear", role: .destructive) {
-                player.clearQueue()
+            .sheet(isPresented: $viewModel.showsGroups) {
+                GroupsSheet()
             }
-            .accessibilityIdentifier("queue.clear.confirm")
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("This removes every episode from Up Next but keeps the current one.")
+            // A centered alert, not a confirmation dialog: on iOS 26 that is a popover pointing at the menu button.
+            .alert("Clear Up Next?", isPresented: $viewModel.confirmingClear) {
+                Button("Clear", role: .destructive) {
+                    player.clearQueue()
+                }
+                .accessibilityIdentifier("queue.clear.confirm")
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This removes every episode from Up Next but keeps the current one.")
+            }
+            .alert("Couldn’t Update Episode", isPresented: $viewModel.markingPlayedFailed) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Try again.")
+            }
+    }
+
+    @ViewBuilder
+    private func content(layout: QueuePlanLayout, subtitle: String, bar: UpNextGroupsBarModel?) -> some View {
+        if layout.isFinished, !viewModel.editMode.isEditing {
+            VStack(spacing: 0) {
+                subtitleText(subtitle)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                groupsBar(bar)
+                Spacer(minLength: 0)
+                VStack(spacing: 8) {
+                    Image(systemName: "text.line.first.and.arrowtriangle.forward")
+                        .font(.system(size: 56, weight: .regular))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    Text("You’re caught up")
+                        .font(.title2.weight(.bold))
+                        .multilineTextAlignment(.center)
+                    Text(viewModel.caughtUpDescription(names: layout.planNames))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .padding(.horizontal, 32)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("queue.caughtUp")
+                Spacer(minLength: 0)
+                if layout.total > 0 {
+                    Button {
+                        planner.clearPlan()
+                    } label: {
+                        Text("Show All \(layout.total) \(layout.total == 1 ? "Episode" : "Episodes")")
+                            .font(.body.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.large)
+                    .tint(AppTheme.primary)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 24)
+                    .accessibilityIdentifier("queue.showAll")
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .background(Color(uiColor: .systemGroupedBackground))
+        } else if player.queue.isEmpty {
+            VStack(spacing: 0) {
+                groupsBar(bar)
+                ContentUnavailableView(
+                    "Up Next Is Empty",
+                    systemImage: "text.line.first.and.arrowtriangle.forward",
+                    description: Text("Episodes you add to Up Next will appear here.")
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityIdentifier("queue.empty")
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        } else {
+            queueList(layout: layout, subtitle: subtitle, bar: bar)
         }
-        .alert("Couldn’t Update Episode", isPresented: $viewModel.markingPlayedFailed) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text("Try again.")
+    }
+
+    private func subtitleText(_ subtitle: String) -> some View {
+        Text(subtitle)
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .accessibilityIdentifier("queue.subtitle")
+    }
+
+    @ViewBuilder
+    private func groupsBar(_ model: UpNextGroupsBarModel?) -> some View {
+        if let model {
+            UpNextGroupsBar(
+                model: model,
+                onSelectAll: { [planner] in planner.clearPlan() },
+                onToggle: { [planner] in planner.togglePlan($0) },
+                onOpenSheet: { [viewModel] in viewModel.showsGroups = true }
+            )
+            .equatable()
         }
+    }
+
+    private func queueList(layout: QueuePlanLayout, subtitle: String, bar: UpNextGroupsBarModel?) -> some View {
+        List {
+            Section {
+                subtitleText(subtitle)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
+            // The bar is the section's pinned header, so it stays under the inline title while the rows scroll.
+            if let bar {
+                Section {
+                    rows(layout: layout)
+                } header: {
+                    groupsBar(bar)
+                        .listRowInsets(EdgeInsets())
+                        .textCase(nil)
+                }
+            } else {
+                Section {
+                    rows(layout: layout)
+                }
+            }
+        }
+        .environment(\.editMode, $viewModel.editMode)
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(Color(uiColor: .systemGroupedBackground))
+        .accessibilityIdentifier("queue.list")
+        .playbackDockScrollBehavior(onDirection: onPlaybackDockScroll)
+    }
+
+    @ViewBuilder
+    private func rows(layout: QueuePlanLayout) -> some View {
+        if !layout.head.isEmpty {
+            sectionHeader(
+                PlanSectionHeader(
+                    title: "Playing Next",
+                    meta: layout.headMeta,
+                    order: nil,
+                    accessibilityIdentifier: "queue.plan.section.playingNext",
+                    isPrimary: true
+                )
+            )
+            ForEach(layout.head) { entry in
+                queueRow(entry, layout: layout, isPlanned: true)
+                    .moveDisabled(true)
+            }
+        }
+        ForEach(layout.visibleSections) { section in
+            sectionHeader(
+                PlanSectionHeader(
+                    title: section.name,
+                    meta: section.meta,
+                    order: section.order,
+                    accessibilityIdentifier: "queue.plan.section.\(section.name)"
+                )
+            )
+            ForEach(section.entries) { entry in
+                queueRow(entry, layout: layout, isPlanned: true)
+                    .moveDisabled(true)
+            }
+        }
+        if layout.hasPlan, let last = layout.lastGroupName {
+            PlanEndRow(
+                lastGroupName: last,
+                stopsAfterPlan: layout.stopsAfterPlan,
+                onChange: { [planner] stops in planner.setAfterPlan(stops ? .stop : .playEverythingElse) }
+            )
+            .equatable()
+            .listRowInsets(EdgeInsets())
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+            .moveDisabled(true)
+        }
+        if !layout.rest.isEmpty {
+            if layout.hasPlan {
+                sectionHeader(
+                    PlanSectionHeader(
+                        title: layout.restTitle,
+                        meta: layout.restMeta,
+                        order: layout.restOrder,
+                        accessibilityIdentifier: layout.stopsAfterPlan
+                            ? "queue.plan.section.notInPlan" : "queue.plan.section.everythingElse"
+                    )
+                )
+            }
+            ForEach(layout.rest) { entry in
+                queueRow(entry, layout: layout, isPlanned: false)
+            }
+            .onMove { source, destination in
+                viewModel.moveRest(from: source, to: destination, rest: layout.rest, player: player)
+            }
+        }
+    }
+
+    private func sectionHeader(_ header: PlanSectionHeader) -> some View {
+        header
+            .equatable()
+            .padding(.horizontal, 20)
+            .listRowInsets(EdgeInsets())
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+            .moveDisabled(true)
+    }
+
+    private func queueRow(_ entry: QueueRowEntry, layout: QueuePlanLayout, isPlanned: Bool) -> some View {
+        let row = entry.row
+        return UpNextEpisodeRow(
+            row: row,
+            subtitle: viewModel.queueSubtitle(for: row, libraryStore: libraryStore),
+            isEditing: viewModel.editMode.isEditing,
+            identifier: viewModel.queueIdentifier(for: row.episodeID),
+            position: entry.index + 1,
+            total: layout.total,
+            onPlay: { [player, id = row.episodeID] in player.playQueued(id) }
+        )
+        .equatable()
+        .queueRowActions(
+            row,
+            at: entry.index,
+            isPlayed: viewModel.isPlayed(row.episodeID, libraryStore: libraryStore),
+            player: player,
+            episodeActions: episodeActions,
+            viewModel: viewModel,
+            showsDownload: true,
+            accessibilityIncludesInfo: false,
+            openEpisode: { push(AppShellViewModel.EpisodeRoute(episodeID: row.episodeID)) },
+            openPodcast: { push(AppShellViewModel.PodcastRoute(feedID: row.episodeID.feedID)) },
+            isPlanned: isPlanned,
+            moveFloor: layout.restFloor
+        )
+        .listRowInsets(EdgeInsets())
+    }
+}
+
+/// One Up Next row: the episode and its play button. Equatable over what it shows, so rows don't redraw when
+/// the list around them does.
+private struct UpNextEpisodeRow: View, Equatable {
+    let row: QueueRowProjection
+    let subtitle: String?
+    let isEditing: Bool
+    let identifier: String
+    let position: Int
+    let total: Int
+    let onPlay: () -> Void
+
+    nonisolated static func == (lhs: UpNextEpisodeRow, rhs: UpNextEpisodeRow) -> Bool {
+        lhs.row == rhs.row && lhs.subtitle == rhs.subtitle && lhs.isEditing == rhs.isEditing
+            && lhs.identifier == rhs.identifier && lhs.position == rhs.position && lhs.total == rhs.total
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            EpisodeRow(
+                title: row.title,
+                subtitle: subtitle,
+                artworkURL: row.artworkURL,
+                state: .available,
+                showsAction: false
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
+            // A hidden link makes the row open the episode without List adding a disclosure chevron.
+            .background {
+                if !isEditing {
+                    NavigationLink(value: AppShellViewModel.EpisodeRoute(episodeID: row.episodeID)) {
+                        EmptyView()
+                    }
+                    .opacity(0)
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityIdentifier(identifier)
+            .accessibilityLabel("\(row.title), \(row.podcastTitle)")
+            .accessibilityValue("Position \(position) of \(total)")
+            .accessibilityHint("Opens episode details.")
+            if !isEditing {
+                Button(action: onPlay) {
+                    EpisodeRowActionLabel(state: .available)
+                }
+                .buttonStyle(.borderless)
+                .padding(.trailing, 8)
+                .accessibilityLabel("Play \(row.title) now")
+                .accessibilityIdentifier("queue.playQueued")
+            }
+        }
+        // The card color goes on the content, not `listRowBackground`: any row background, even
+        // nil, draws over List's reorder control in edit mode. Editing drops it, or the handle
+        // column would show the default row color beside the card in dark mode.
+        .background(isEditing ? Color.clear : Color(uiColor: .secondarySystemGroupedBackground))
     }
 }
 
@@ -185,8 +377,13 @@ extension View {
         showsDownload: Bool,
         accessibilityIncludesInfo: Bool,
         openEpisode: @escaping () -> Void,
-        openPodcast: @escaping () -> Void
+        openPodcast: @escaping () -> Void,
+        isPlanned: Bool = false,
+        moveFloor: Int = 0
     ) -> some View {
+        // A plan group's rules order its rows, so they never move; everything else moves below the plan.
+        let canMoveUp = !isPlanned && index > moveFloor
+        let canMoveDown = !isPlanned && index < player.queue.count - 1
         let isPending = episodeActions.pendingPlayedMutations.contains(row.episodeID)
         let togglePlayed = { viewModel.setPlayed(row.episodeID, isPlayed: !isPlayed, actions: episodeActions) }
         let playedIdentifier = isPlayed ? "queue.markUnplayed" : "queue.markPlayed"
@@ -196,16 +393,16 @@ extension View {
             Button("Play Now") {
                 player.playQueued(row.episodeID)
             }
-            if index > 0 {
+            if canMoveUp {
                 Button("Move to Top") {
-                    player.moveQueue(from: index, to: 0)
+                    player.moveQueue(from: index, to: moveFloor)
                 }
                 .accessibilityIdentifier("queue.moveToTop")
                 Button("Move Up") {
                     player.moveQueue(from: index, to: index - 1)
                 }
             }
-            if index < player.queue.count - 1 {
+            if canMoveDown {
                 Button("Move Down") {
                     player.moveQueue(from: index, to: index + 1)
                 }
@@ -230,9 +427,9 @@ extension View {
             } label: {
                 Label("Play Now", systemImage: "play.fill")
             }
-            if index > 0 {
+            if canMoveUp {
                 Button {
-                    player.moveQueue(from: index, to: 0)
+                    player.moveQueue(from: index, to: moveFloor)
                 } label: {
                     Label("Move to Top", systemImage: "arrow.up.to.line")
                 }

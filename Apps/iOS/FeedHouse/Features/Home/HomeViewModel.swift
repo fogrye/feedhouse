@@ -1,3 +1,4 @@
+import Foundation
 import Observation
 import FeedHouseCore
 
@@ -8,6 +9,15 @@ final class HomeViewModel {
         let episode: StoredEpisode
         var count: Int
         var id: EpisodeID { episode.id }
+    }
+
+    /// A "Your Groups" card: small values only, so the shelf redraws just the cards that changed.
+    struct GroupCardItem: Identifiable, Equatable {
+        let id: UUID
+        let name: String
+        /// "Next · <podcast of the first lineup episode>".
+        let subtitle: String
+        let artworkURLs: [URL?]
     }
 
     var markingPlayedFailed = false
@@ -49,6 +59,23 @@ final class HomeViewModel {
                 return nil
             }
             return Release(podcast: podcast, episode: episode, count: count.new)
+        }
+    }
+
+    /// Groups with something to play, in library order. The planner's cached summary names the podcast up next.
+    func groupCards(
+        in libraryStore: LibraryStore, groups: GroupLibrary, planner: UpNextPlanner
+    ) -> [GroupCardItem] {
+        let shelfItems = GroupShelfItem.items(groups: groups.groups, podcasts: libraryStore.podcasts)
+        return shelfItems.compactMap { item in
+            guard let summary = planner.summaries[item.id], summary.count > 0,
+                  let title = summary.nextPodcastTitle else { return nil }
+            return GroupCardItem(
+                id: item.id,
+                name: item.name,
+                subtitle: "Next · \(title)",
+                artworkURLs: item.artworkURLs
+            )
         }
     }
 

@@ -4,6 +4,8 @@ import SwiftUI
 struct PlayerQueueView: View {
     @Environment(LibraryStore.self) private var libraryStore
     @Environment(EpisodeActions.self) private var episodeActions
+    @Environment(GroupLibrary.self) private var groups
+    @Environment(UpNextPlanner.self) private var planner
 
     let player: PlayerProxy
     let onOpenEpisode: (EpisodeID, Bool) -> Void
@@ -12,8 +14,9 @@ struct PlayerQueueView: View {
     @State private var viewModel = QueueViewModel()
 
     var body: some View {
+        let layout = viewModel.planLayout(queue: player.queue, groups: groups, planner: planner)
         VStack(spacing: 0) {
-            queueHeader
+            queueHeader(layout)
             Divider()
                 .padding(.horizontal, 16)
                 .accessibilityHidden(true)
@@ -30,14 +33,7 @@ struct PlayerQueueView: View {
                 Spacer(minLength: 0)
             } else {
                 List {
-                    ForEach(Array(player.queue.enumerated()), id: \.element.episodeID) { index, row in
-                        queueRow(row, at: index)
-                            .listRowSeparator(.hidden, edges: .top)
-                            .listRowSeparator(index == player.queue.count - 1 ? .hidden : .visible, edges: .bottom)
-                    }
-                    .onMove { source, destination in
-                        viewModel.moveQueue(from: source, to: destination, player: player)
-                    }
+                    rows(layout)
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
@@ -70,37 +66,126 @@ struct PlayerQueueView: View {
 
 private extension PlayerQueueView {
 
-    private var queueHeader: some View {
-        HStack {
-            Text("Up Next")
-                .font(.title3.weight(.semibold))
-            Text("\(player.queue.count)")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-            Spacer()
-            if !player.queue.isEmpty {
-                Button("Clear", systemImage: "trash", role: .destructive) {
-                    viewModel.confirmingClear = true
-                }
-                .tint(.red)
-                .accessibilityIdentifier("player.queue.clear")
+    @ViewBuilder
+    private func queueHeader(_ layout: QueuePlanLayout) -> some View {
+        if player.queue.isEmpty {
+            HStack {
+                Text("Up Next")
+                    .font(.title3.weight(.semibold))
+                Text("0")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Spacer()
             }
+            .textCase(nil)
+            .padding(.horizontal, 20)
+            .padding(.top, 12)
+            .padding(.bottom, 4)
+        } else {
+            PlayerPlanHeader(
+                count: player.queue.count,
+                planSummary: planSummary(layout),
+                onClear: { [viewModel] in viewModel.confirmingClear = true }
+            )
+            .equatable()
+            .padding(.top, 8)
         }
-        .textCase(nil)
-        .padding(.horizontal, 20)
-        .padding(.top, 12)
-        .padding(.bottom, 4)
     }
 
-    private func queueRow(_ row: QueueRowProjection, at index: Int) -> some View {
-        queueRowContent(row, at: index)
+    private func planSummary(_ layout: QueuePlanLayout) -> String? {
+        guard layout.hasPlan else { return nil }
+        return layout.isFinished
+            ? GroupFormat.caughtUpSentence(groupNames: layout.planNames)
+            : GroupFormat.planSentence(
+                groupNames: layout.planNames, afterPlan: layout.stopsAfterPlan ? .stop : .playEverythingElse
+            )
+    }
+
+    @ViewBuilder
+    private func rows(_ layout: QueuePlanLayout) -> some View {
+        if !layout.head.isEmpty {
+            PlayerGroupHeader(
+                title: "Playing Next",
+                meta: layout.headShortMeta,
+                order: nil,
+                accessibilityIdentifier: "player.queue.section.playingNext",
+                isPrimary: true
+            )
+            .equatable()
+            .listRowInsets(EdgeInsets())
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+            .moveDisabled(true)
+            ForEach(layout.head) { entry in
+                queueRow(entry, layout: layout, isPlanned: true)
+                    .moveDisabled(true)
+            }
+        }
+        ForEach(layout.visibleSections) { section in
+            PlayerGroupHeader(
+                title: section.name,
+                meta: section.shortMeta,
+                order: section.order,
+                accessibilityIdentifier: "player.queue.section.\(section.name)"
+            )
+            .equatable()
+            .listRowInsets(EdgeInsets())
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+            .moveDisabled(true)
+            ForEach(section.entries) { entry in
+                queueRow(entry, layout: layout, isPlanned: true)
+                    .moveDisabled(true)
+            }
+        }
+        if layout.hasPlan, let last = layout.lastGroupName {
+            PlanEndRow(
+                lastGroupName: last,
+                stopsAfterPlan: layout.stopsAfterPlan,
+                isCompact: true,
+                accessibilityIdentifier: "player.queue.after",
+                onChange: { [planner] stops in planner.setAfterPlan(stops ? .stop : .playEverythingElse) }
+            )
+            .equatable()
+            .listRowInsets(EdgeInsets())
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+            .moveDisabled(true)
+        }
+        if !layout.rest.isEmpty {
+            if layout.hasPlan {
+                PlayerGroupHeader(
+                    title: layout.restTitle,
+                    meta: layout.restShortMeta,
+                    order: layout.restOrder,
+                    accessibilityIdentifier: layout.stopsAfterPlan
+                        ? "player.queue.section.notInPlan" : "player.queue.section.everythingElse"
+                )
+                .equatable()
+                .listRowInsets(EdgeInsets())
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+                .moveDisabled(true)
+            }
+            ForEach(layout.rest) { entry in
+                queueRow(entry, layout: layout, isPlanned: false)
+            }
+            .onMove { source, destination in
+                viewModel.moveRest(from: source, to: destination, rest: layout.rest, player: player)
+            }
+        }
+    }
+
+    private func queueRow(_ entry: QueueRowEntry, layout: QueuePlanLayout, isPlanned: Bool) -> some View {
+        let row = entry.row
+        return queueRowContent(row, showsHandle: !isPlanned)
             .accessibilityIdentifier(viewModel.queueIdentifier(for: row.episodeID))
             .accessibilityLabel("\(row.title), \(row.podcastTitle)")
-            .accessibilityValue("Position \(index + 1) of \(player.queue.count)")
+            .accessibilityValue("Position \(entry.index + 1) of \(layout.total)")
             .accessibilityHint("Plays this episode.")
             .queueRowActions(
                 row,
-                at: index,
+                at: entry.index,
                 isPlayed: viewModel.isPlayed(row.episodeID, libraryStore: libraryStore),
                 player: player,
                 episodeActions: episodeActions,
@@ -108,33 +193,65 @@ private extension PlayerQueueView {
                 showsDownload: false,
                 accessibilityIncludesInfo: true,
                 openEpisode: { onOpenEpisode(row.episodeID, false) },
-                openPodcast: { onOpenPodcast(row.episodeID.feedID) }
+                openPodcast: { onOpenPodcast(row.episodeID.feedID) },
+                isPlanned: isPlanned,
+                moveFloor: layout.restFloor
             )
             .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
             .listRowInsets(EdgeInsets())
             .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden, edges: .top)
+            .alignmentGuide(.listRowSeparatorLeading) { _ in 72 }
+            .listRowSeparator(entry.index == layout.total - 1 ? .hidden : .visible, edges: .bottom)
     }
 
-    private func queueRowContent(_ row: QueueRowProjection, at index: Int) -> some View {
+    /// "Player/Queue Row/Compact": 52 pt, 40 pt artwork, title and "Podcast · duration". The drag handle is drawn
+    /// only for rows that can move: plan rows are ordered by their group's rules.
+    private func queueRowContent(_ row: QueueRowProjection, showsHandle: Bool) -> some View {
         HStack(spacing: 0) {
             Button {
                 player.playQueued(row.episodeID)
             } label: {
-                EpisodeRow(
-                    title: row.title,
-                    subtitle: viewModel.queueSubtitle(for: row.episodeID, libraryStore: libraryStore),
-                    artworkURL: row.artworkURL,
-                    state: .available,
-                    showsAction: false
-                )
+                HStack(spacing: 12) {
+                    if let artworkURL = row.artworkURL {
+                        ArtworkView(
+                            url: artworkURL,
+                            size: 40,
+                            accessibilityLabel: "Artwork for \(row.title)"
+                        )
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(row.title)
+                            .font(.subheadline)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        if let subtitle = viewModel.queueSubtitle(for: row, libraryStore: libraryStore) {
+                            Text(subtitle)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.leading, 20)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            Image(systemName: "line.3.horizontal")
-                .foregroundStyle(.tertiary)
-                .frame(width: 44, height: 44)
-                .accessibilityHidden(true)
+            if showsHandle {
+                Image(systemName: "line.3.horizontal")
+                    .foregroundStyle(.tertiary)
+                    .frame(width: 44, height: 44)
+                    .accessibilityHidden(true)
+            } else {
+                Color.clear.frame(width: 12, height: 1).accessibilityHidden(true)
+            }
         }
     }
 }

@@ -21,27 +21,70 @@ struct CompanionCatalog: Codable, Equatable, Sendable {
     /// `contentDigest` of the whole complete catalog, so the watch can tell it already holds this content. Nil
     /// for a page from "Load more" and from iPhone builds that predate it.
     var digest: String?
+    /// Feeds of the podcasts in a group that keeps its newest episodes on the Watch, sorted. Only a complete
+    /// catalog carries it; the Watch downloads from these feeds after importing the catalog. Absent from iPhone
+    /// builds that predate groups, which decodes as none.
+    var keptFeedIDs: [FeedID]
 
-    init(feeds: [Feed], complete: Bool, createdAt: Date = Date(), digest: String? = nil) {
+    init(
+        feeds: [Feed], complete: Bool, createdAt: Date = Date(), digest: String? = nil, keptFeedIDs: [FeedID] = []
+    ) {
         self.feeds = feeds
         self.complete = complete
         self.createdAt = createdAt
         self.digest = digest
+        self.keptFeedIDs = Self.normalized(keptFeedIDs)
+    }
+
+    /// Unique and sorted, so equal sets encode and hash equally.
+    static func normalized(_ feedIDs: [FeedID]) -> [FeedID] {
+        Set(feedIDs).sorted { $0.rawValue < $1.rawValue }
     }
 
     /// What the watch stores, without listening state, so a playback checkpoint doesn't resend the catalog.
     var contentKey: [Podcast] { feeds.map(\.podcast) }
 
-    /// SHA-256 (hex) of `contentKey`, stable across launches and devices: sorted keys and a fixed date format.
-    /// Listening state and `createdAt` aren't in it, so playback progress never changes it. Compute it from the
-    /// whole catalog, before `pages` cuts it, since a page may lose descriptions. Nil if the content can't be
-    /// encoded, which makes the watch pull instead of trusting a digest.
+    /// SHA-256 (hex) of `contentKey` and the kept feeds, stable across launches and devices: sorted keys and a
+    /// fixed date format. Listening state and `createdAt` aren't in it, so playback progress never changes it, but
+    /// a change in which feeds are kept does, so it reaches the watch. A catalog that keeps nothing hashes its
+    /// podcasts alone, as builds before groups did. Compute it from the whole catalog, before `pages` cuts it,
+    /// since a page may lose descriptions. Nil if the content can't be encoded, which makes the watch pull
+    /// instead of trusting a digest.
     var contentDigest: String? {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         encoder.dateEncodingStrategy = .secondsSince1970
-        guard let data = try? encoder.encode(contentKey) else { return nil }
+        let data: Data
+        do {
+            if keptFeedIDs.isEmpty {
+                data = try encoder.encode(contentKey)
+            } else {
+                data = try encoder.encode(DigestContent(podcasts: contentKey, keptFeedIDs: Self.normalized(keptFeedIDs)))
+            }
+        } catch {
+            return nil
+        }
         return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private struct DigestContent: Encodable {
+        let podcasts: [Podcast]
+        let keptFeedIDs: [FeedID]
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case feeds, complete, createdAt, digest, keptFeedIDs
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            feeds: try container.decode([Feed].self, forKey: .feeds),
+            complete: try container.decode(Bool.self, forKey: .complete),
+            createdAt: try container.decode(Date.self, forKey: .createdAt),
+            digest: try container.decodeIfPresent(String.self, forKey: .digest),
+            keptFeedIDs: try container.decodeIfPresent([FeedID].self, forKey: .keptFeedIDs) ?? []
+        )
     }
 
     var episodeIDs: Set<EpisodeID> {
@@ -60,7 +103,39 @@ struct CompanionCatalogPage: Codable, Equatable, Sendable {
     let createdAt: Date
     /// The `contentDigest` of the whole catalog this page's generation was cut from; absent from older builds.
     var digest: String? = nil
+    /// The catalog's `keptFeedIDs`; absent from iPhone builds that predate groups.
+    var keptFeedIDs: [FeedID] = []
     let feeds: [CompanionCatalog.Feed]
+
+    private enum CodingKeys: String, CodingKey {
+        case generation, index, count, createdAt, digest, keptFeedIDs, feeds
+    }
+
+    init(
+        generation: UUID, index: Int, count: Int, createdAt: Date, digest: String? = nil,
+        keptFeedIDs: [FeedID] = [], feeds: [CompanionCatalog.Feed]
+    ) {
+        self.generation = generation
+        self.index = index
+        self.count = count
+        self.createdAt = createdAt
+        self.digest = digest
+        self.keptFeedIDs = keptFeedIDs
+        self.feeds = feeds
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            generation: try container.decode(UUID.self, forKey: .generation),
+            index: try container.decode(Int.self, forKey: .index),
+            count: try container.decode(Int.self, forKey: .count),
+            createdAt: try container.decode(Date.self, forKey: .createdAt),
+            digest: try container.decodeIfPresent(String.self, forKey: .digest),
+            keptFeedIDs: try container.decodeIfPresent([FeedID].self, forKey: .keptFeedIDs) ?? [],
+            feeds: try container.decode([CompanionCatalog.Feed].self, forKey: .feeds)
+        )
+    }
 }
 
 extension CompanionCatalog {
@@ -138,7 +213,8 @@ private extension Podcast {
                 Episode(
                     guid: $0.guid, title: $0.title, author: $0.author, description: nil,
                     enclosureURL: $0.enclosureURL, publicationDate: $0.publicationDate, duration: $0.duration,
-                    artworkURL: $0.artworkURL, chapters: $0.chapters, transcripts: $0.transcripts
+                    artworkURL: $0.artworkURL, chapters: $0.chapters, transcripts: $0.transcripts,
+                    episodeType: $0.episodeType
                 )
             }
         )

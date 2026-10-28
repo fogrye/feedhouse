@@ -24,6 +24,7 @@ enum UITestFixtureCatalog {
         case offlineDownloaded
         case offlineUnavailable
         case syncStress
+        case groups
     }
 
     static var currentScenario: Scenario? {
@@ -206,7 +207,9 @@ enum UITestFixtureCatalog {
                 DownloadPreferences.playedCleanupKey, DownloadPreferences.expiryKey,
                 DownloadPreferences.handledKey, DownloadPreferences.excludedPodcastsKey,
                 NotificationPreferences.enabledPodcastsKey, PlaybackPreferences.keepInterruptedEpisodeKey,
-                PlaybackPreferences.keepInterruptedPodcastsKey, PlaybackPreferences.replaceInterruptedPodcastsKey
+                PlaybackPreferences.keepInterruptedPodcastsKey, PlaybackPreferences.replaceInterruptedPodcastsKey,
+                GroupPreferences.groupsKey, GroupPreferences.dismissedSuggestionsKey,
+                GroupPreferences.dismissedBannersKey, GroupPreferences.planKey
             ] + CloudModelPreferences.keys {
                 UserDefaults.standard.removeObject(forKey: key)
             }
@@ -345,6 +348,8 @@ enum UITestFixtureCatalog {
                     in: store
                 )
             }
+        case .groups:
+            try await seedGroups(into: store)
         case .syncStress:
             if hasSyncStressFixture {
                 for podcast in await makeStressPodcasts() {
@@ -421,7 +426,7 @@ enum UITestFixtureCatalog {
             try await downloads.applyFixture(.failed(.transport(message: "Offline")), to: episode)
         case .emptyLibrary, .populated, .playerPaused, .playerChapters, .buffering, .playbackFailure,
                 .unknownDuration, .directorySearch, .searchNoResults, .directoryFailure, .rssFailure,
-                .alreadyFollowing, .missingArtwork, .syncStress:
+                .alreadyFollowing, .missingArtwork, .syncStress, .groups:
             break
         }
     }
@@ -434,14 +439,14 @@ enum UITestFixtureCatalog {
     @MainActor
     static func configure(_ engine: ManualPlaybackEngine, for scenario: Scenario, controller: PlaybackController) {
         switch scenario {
-        case .populated, .playerPaused, .playerChapters, .offlineDownloaded:
+        case .populated, .playerPaused, .playerChapters, .offlineDownloaded, .groups:
             engine.emitPrepared(
                 duration: scenario == .playerChapters
                     && ProcessInfo.processInfo.arguments.contains("--feedhouse-long-chapter-times")
                     ? longChapterDuration : 1979
             )
             let defaultPosition = scenario == .playerPaused || scenario == .playerChapters ||
-                scenario == .offlineDownloaded
+                scenario == .offlineDownloaded || scenario == .groups
                 ? 768.0 : 0
             engine.emitTime(engine.currentPosition() ?? defaultPosition)
             engine.emitTransport(isPlaying: false)
@@ -938,5 +943,357 @@ extension UITestFixtureCatalog {
         }
         return TranscriptDocument(source: .onDevice(engine: "Fixture"), language: "en", segments: segments, createdAt: .now)
     }()
+}
+
+// MARK: - Groups fixture
+
+/// The `groups` scenario (`FEEDHOUSE_UI_TESTING=1 FEEDHOUSE_SCENARIO=groups`): nine followed podcasts, five groups,
+/// a nine-episode queue and a paused current episode, all local (no network).
+///
+/// **Podcasts** (title · author · categories · episodes oldest→newest, guid `<slug>-NN` with NN starting at 01):
+/// - `vergecast` The Vergecast · The Verge · Technology · 8 episodes, 01–05 played, **new: 06 (bonus), 07, 08**
+/// - `hardfork` Hard Fork · The New York Times · News › Tech News, Technology · 7 episodes, 01–05 played,
+///   **new: 06 (current, paused at 12:48), 07**
+/// - `decoder` Decoder · The Verge · Technology · 8 episodes, 01–05 played, **new: 06 (trailer), 07, 08**
+/// - `99pi` 99% Invisible · Roman Mars · Arts › Design · 7 episodes, 01–05 played, **new: 06, 07**
+/// - `designmatters` Design Matters · Debbie Millman · Arts › Design, Society & Culture · 9 episodes, 01–06 played,
+///   **new: 07, 08, 09**
+/// - `urbanist` The Urbanist · Monocle · Society & Culture › Places & Travel · 6 episodes, 01–04 played,
+///   **new: 05, 06**
+/// - `longform` Longform · Longform · Society & Culture · 10 episodes, **never listened** (only 10 counts as new)
+/// - `radiolab` Radiolab · WNYC Studios · Science · 6 episodes, 01–04 played, **new: 05, 06**
+/// - `sports` The Rest Is Football · Goalhanger · Sports · 6 episodes, **all played** (its group is caught up)
+///
+/// Durations run 3–95 minutes with several over an hour (Vergecast 07 and 08, Hard Fork 07, Design Matters 02 and
+/// 09…), so the Tech News “Under 60 min” filter rejects some. Publication dates span the last ~9 weeks, relative to
+/// the moment of seeding.
+///
+/// **Queue** (top to bottom; the current episode is not in it): `vergecast-08`, `designmatters-09`, `hardfork-07`,
+/// `99pi-07`, `decoder-08`, `urbanist-06`, `radiolab-06`, `longform-10`, `vergecast-07`.
+///
+/// **Groups** (fixed UUIDs, in “Your Groups” order):
+/// - Tech News `FEED0001-0000-4000-8000-000000000001`: Vergecast, Hard Fork, Decoder · pinned · Under 60 min
+/// - Design & Architecture `FEED0002-…0002`: 99% Invisible, Design Matters, The Urbanist · pinned · live updates
+/// - Interviews `FEED0003-…0003`: Design Matters, Longform · pinned · Oldest first
+/// - Science `FEED0004-…0004`: Radiolab · not pinned
+/// - Sports `FEED0005-…0005`: The Rest Is Football · not pinned · caught up (nothing to play)
+///
+/// The plan is empty. GroupLibrary is created by the runtime after seeding and reads these defaults.
+///
+/// **Flags**
+/// - `--feedhouse-groups-none`: same podcasts, no groups, so the Library suggests Technology, Arts and
+///   Society & Culture.
+/// - `--feedhouse-groups-many`: the five groups above plus 18 more (`FEED0010-…` through `FEED0021-…`, named
+///   Morning Commute, Weekend Long Reads, Quick Hits, Deep Dives, Road Trip, Workout, Cooking, Bedtime, Politics,
+///   Gaming, Music, History, Business, Comedy, True Crime, Health, Language Learning, Short Stories). Every third
+///   extra group (Morning Commute, Deep Dives, …) holds only Sports and is caught up; the extras are not pinned.
+/// - `--feedhouse-groups-plan`: plan = Tech News, then Interviews; after the plan = play everything else.
+extension UITestFixtureCatalog {
+    static let groupsTechNewsID = groupsID(1)
+    static let groupsDesignID = groupsID(2)
+    static let groupsInterviewsID = groupsID(3)
+    static let groupsScienceID = groupsID(4)
+    static let groupsSportsID = groupsID(5)
+
+    private static var hasNoGroupsFixture: Bool {
+        ProcessInfo.processInfo.arguments.contains("--feedhouse-groups-none")
+    }
+
+    private static var hasManyGroupsFixture: Bool {
+        ProcessInfo.processInfo.arguments.contains("--feedhouse-groups-many")
+    }
+
+    private static var hasGroupsPlanFixture: Bool {
+        ProcessInfo.processInfo.arguments.contains("--feedhouse-groups-plan")
+    }
+
+    private struct GroupsShow {
+        let slug: String
+        let title: String
+        let author: String
+        let categories: [PodcastCategory]
+        /// Episodes 1…finishedThrough are played.
+        let finishedThrough: Int
+        /// Oldest first.
+        let episodes: [GroupsEpisode]
+    }
+
+    private struct GroupsEpisode {
+        let title: String
+        let daysAgo: Double
+        let minutes: Int
+        var type: EpisodeType?
+
+        init(_ title: String, _ daysAgo: Double, _ minutes: Int, _ type: EpisodeType? = nil) {
+            self.title = title
+            self.daysAgo = daysAgo
+            self.minutes = minutes
+            self.type = type
+        }
+    }
+
+    private static let groupsShows: [GroupsShow] = [
+        GroupsShow(
+            slug: "vergecast", title: "The Vergecast", author: "The Verge",
+            categories: [PodcastCategory(name: "Technology")], finishedThrough: 5,
+            episodes: [
+                GroupsEpisode("The iPhone camera arms race", 49, 78),
+                GroupsEpisode("Inside the chip shortage", 42, 64),
+                GroupsEpisode("Is the smart home finally smart?", 35, 71),
+                GroupsEpisode("Foldables, one year later", 28, 58),
+                GroupsEpisode("The state of streaming hardware", 21, 66),
+                GroupsEpisode("Bonus: hands-on with the new headset", 12, 22, .bonus),
+                GroupsEpisode("Why every laptop looks the same", 8, 83),
+                GroupsEpisode("The Vergecast live from the conference", 2, 95)
+            ]
+        ),
+        GroupsShow(
+            slug: "hardfork", title: "Hard Fork", author: "The New York Times",
+            categories: [PodcastCategory(name: "Tech News", parent: "News"), PodcastCategory(name: "Technology")],
+            finishedThrough: 5,
+            episodes: [
+                GroupsEpisode("The AI summer", 40, 62),
+                GroupsEpisode("Inside the deal", 33, 55),
+                GroupsEpisode("Chatbots on trial", 26, 58),
+                GroupsEpisode("Your phone is listening", 19, 49),
+                GroupsEpisode("Hot Mess Express", 12, 61),
+                GroupsEpisode("The week the feeds broke", 6, 57),
+                GroupsEpisode("A robot walked into a newsroom", 1, 64)
+            ]
+        ),
+        GroupsShow(
+            slug: "decoder", title: "Decoder", author: "The Verge",
+            categories: [PodcastCategory(name: "Technology")], finishedThrough: 5,
+            episodes: [
+                GroupsEpisode("The CEO of a chip giant", 46, 68),
+                GroupsEpisode("Streaming's price problem", 39, 52),
+                GroupsEpisode("The future of search", 32, 74),
+                GroupsEpisode("Inside the app store fight", 25, 45),
+                GroupsEpisode("A new kind of newsroom", 18, 61),
+                GroupsEpisode("Decoder is back: season trailer", 9, 3, .trailer),
+                GroupsEpisode("Making the thing that makes the thing", 5, 47),
+                GroupsEpisode("The platform and its people", 1, 54)
+            ]
+        ),
+        GroupsShow(
+            slug: "99pi", title: "99% Invisible", author: "Roman Mars",
+            categories: [PodcastCategory(name: "Design", parent: "Arts")], finishedThrough: 5,
+            episodes: [
+                GroupsEpisode("Rebar", 42, 32),
+                GroupsEpisode("Subway typography", 35, 27),
+                GroupsEpisode("Poured concrete", 28, 36),
+                GroupsEpisode("The bridge nobody wanted", 21, 29),
+                GroupsEpisode("Handrails", 14, 31),
+                GroupsEpisode("The lost stairwell", 7, 34),
+                GroupsEpisode("Sidewalk bumps", 2, 38)
+            ]
+        ),
+        GroupsShow(
+            slug: "designmatters", title: "Design Matters", author: "Debbie Millman",
+            categories: [PodcastCategory(name: "Design", parent: "Arts"), PodcastCategory(name: "Society & Culture")],
+            finishedThrough: 6,
+            episodes: [
+                GroupsEpisode("Paula Scher", 56, 58),
+                GroupsEpisode("Michael Bierut", 49, 62),
+                GroupsEpisode("Ellen Lupton", 42, 55),
+                GroupsEpisode("Jessica Helfand", 35, 59),
+                GroupsEpisode("Stefan Sagmeister", 28, 63),
+                GroupsEpisode("Maira Kalman", 21, 57),
+                GroupsEpisode("Alice Rawsthorn", 14, 66),
+                GroupsEpisode("Tobias Frere-Jones", 7, 54),
+                GroupsEpisode("Emily Oberman", 3, 61)
+            ]
+        ),
+        GroupsShow(
+            slug: "urbanist", title: "The Urbanist", author: "Monocle",
+            categories: [PodcastCategory(name: "Places & Travel", parent: "Society & Culture")], finishedThrough: 4,
+            episodes: [
+                GroupsEpisode("Copenhagen's cycling bridges", 35, 36),
+                GroupsEpisode("Lisbon after the boom", 28, 41),
+                GroupsEpisode("The case for night mayors", 21, 33),
+                GroupsEpisode("Seoul's river", 14, 38),
+                GroupsEpisode("Vienna's social housing", 6, 42),
+                GroupsEpisode("Mexico City's water", 2, 35)
+            ]
+        ),
+        GroupsShow(
+            slug: "longform", title: "Longform", author: "Longform",
+            categories: [PodcastCategory(name: "Society & Culture")], finishedThrough: 0,
+            episodes: [
+                GroupsEpisode("A reporter on the border", 64, 58),
+                GroupsEpisode("The profile writer", 57, 64),
+                GroupsEpisode("Fifteen years at the magazine", 50, 61),
+                GroupsEpisode("Writing about money", 43, 55),
+                GroupsEpisode("The photographer's eye", 36, 67),
+                GroupsEpisode("Sports and the long story", 29, 72),
+                GroupsEpisode("Editing the essay", 22, 59),
+                GroupsEpisode("Narrative and the newsroom", 15, 63),
+                GroupsEpisode("A novelist turns to reporting", 8, 70),
+                GroupsEpisode("The art of the follow-up", 2, 66)
+            ]
+        ),
+        GroupsShow(
+            slug: "radiolab", title: "Radiolab", author: "WNYC Studios",
+            categories: [PodcastCategory(name: "Science")], finishedThrough: 4,
+            episodes: [
+                GroupsEpisode("The number line", 40, 44),
+                GroupsEpisode("Mushroom madness", 33, 52),
+                GroupsEpisode("Zoozve", 26, 38),
+                GroupsEpisode("Deep time", 19, 66),
+                GroupsEpisode("The moth question", 11, 47),
+                GroupsEpisode("Stranger neighbors", 3, 58)
+            ]
+        ),
+        GroupsShow(
+            slug: "sports", title: "The Rest Is Football", author: "Goalhanger",
+            categories: [PodcastCategory(name: "Sports")], finishedThrough: 6,
+            episodes: [
+                GroupsEpisode("Opening weekend", 38, 62),
+                GroupsEpisode("Derby day", 31, 71),
+                GroupsEpisode("The transfer window", 24, 55),
+                GroupsEpisode("Managers on the brink", 17, 68),
+                GroupsEpisode("Cup upsets", 10, 59),
+                GroupsEpisode("International break", 3, 64)
+            ]
+        )
+    ]
+
+    private static let groupsManyNames = [
+        "Morning Commute", "Weekend Long Reads", "Quick Hits", "Deep Dives", "Road Trip", "Workout",
+        "Cooking", "Bedtime", "Politics", "Gaming", "Music", "History", "Business", "Comedy",
+        "True Crime", "Health", "Language Learning", "Short Stories"
+    ]
+
+    private static func groupsID(_ number: Int) -> UUID {
+        let prefix = number <= 5 ? String(format: "FEED%04X", number) : String(format: "FEED%04X", 0x10 + number - 6)
+        return UUID(uuidString: prefix + "-0000-4000-8000-" + String(format: "%012X", number))!
+    }
+
+    private static func groupsPodcast(_ show: GroupsShow, now: Date) -> Podcast {
+        let feedURL = URL(string: "https://fixtures.feedhouse.example/groups-\(show.slug).xml")!
+        let episodes = show.episodes.enumerated().map { offset, episode in
+            let guid = "\(show.slug)-" + String(format: "%02d", offset + 1)
+            return Episode(
+                guid: guid,
+                title: episode.title,
+                enclosureURL: URL(string: "https://fixtures.feedhouse.example/\(guid).mp3")!,
+                publicationDate: now.addingTimeInterval(-episode.daysAgo * 86_400),
+                duration: TimeInterval(episode.minutes * 60),
+                episodeType: episode.type
+            )
+        }
+        return Podcast(
+            requestedURL: feedURL, effectiveURL: feedURL, title: show.title, author: show.author,
+            description: "\(show.title), a groups fixture podcast.", categories: show.categories,
+            episodes: episodes
+        )
+    }
+
+    @MainActor
+    private static func seedGroups(into store: LibraryStore) async throws {
+        let now = Date()
+        var feedIDs: [String: FeedID] = [:]
+        var podcastGUIDs: [String: String] = [:]
+        for show in groupsShows {
+            let podcast = groupsPodcast(show, now: now)
+            let feedID: FeedID
+            switch try await store.follow(podcast) {
+            case .followed(let id), .alreadyFollowing(let id):
+                feedID = id
+            }
+            feedIDs[show.slug] = feedID
+            podcastGUIDs[show.slug] = podcast.guid
+            for number in stride(from: 1, through: show.finishedThrough, by: 1) {
+                let guid = "\(show.slug)-" + String(format: "%02d", number)
+                try await store.setPlayed(EpisodeID(feedID: feedID, guid: guid), isPlayed: true)
+            }
+        }
+        func episode(_ slug: String, _ number: Int) -> EpisodeID {
+            EpisodeID(feedID: feedIDs[slug]!, guid: "\(slug)-" + String(format: "%02d", number))
+        }
+
+        try await seedPlayback(episode("hardfork", 6), position: 768, in: store)
+        try await store.setQueue([
+            episode("vergecast", 8), episode("designmatters", 9), episode("hardfork", 7),
+            episode("99pi", 7), episode("decoder", 8), episode("urbanist", 6),
+            episode("radiolab", 6), episode("longform", 10), episode("vergecast", 7)
+        ])
+
+        guard !hasNoGroupsFixture else { return }
+        let groups = groupsDefinitions(guids: podcastGUIDs)
+        UserDefaults.standard.set(
+            try JSONSerialization.data(withJSONObject: groups, options: [.sortedKeys]),
+            forKey: GroupPreferences.groupsKey
+        )
+        if hasGroupsPlanFixture {
+            let plan: [String: Any] = [
+                "groupIDs": [groupsTechNewsID.uuidString, groupsInterviewsID.uuidString],
+                "afterPlan": "playEverythingElse"
+            ]
+            UserDefaults.standard.set(
+                try JSONSerialization.data(withJSONObject: plan, options: [.sortedKeys]),
+                forKey: GroupPreferences.planKey
+            )
+        }
+    }
+
+    /// `PodcastGroup`'s Codable shape written as JSON, so the fixture exercises the same decoding path as stored data.
+    private static func groupJSON(
+        id: UUID, name: String, podcastGUIDs: [String], isPinned: Bool,
+        episodeOrder: GroupEpisodeOrder = .newestFirst, maximumLength: TimeInterval? = nil,
+        liveUpdates: Bool = false
+    ) -> [String: Any] {
+        var filters: [String: Any] = [
+            "publishedWithin": GroupPublishedWithin.anyTime.rawValue,
+            "skipsTrailersAndBonus": false
+        ]
+        if let maximumLength { filters["maximumLength"] = maximumLength }
+        return [
+            "id": id.uuidString,
+            "name": name,
+            "podcastGUIDs": podcastGUIDs,
+            "hasCustomPodcastOrder": false,
+            "isPinned": isPinned,
+            "rules": [
+                "episodeOrder": episodeOrder.rawValue,
+                "rotation": GroupRotation.onePerPodcast.rawValue,
+                "playedEpisodes": GroupPlayedEpisodes.skip.rawValue,
+                "filters": filters
+            ] as [String: Any],
+            "liveUpdates": liveUpdates,
+            "keepsOnWatch": false
+        ]
+    }
+
+    private static func groupsDefinitions(guids: [String: String]) -> [[String: Any]] {
+        func members(_ slugs: String...) -> [String] { slugs.compactMap { guids[$0] } }
+        var groups = [
+            groupJSON(
+                id: groupsTechNewsID, name: "Tech News", podcastGUIDs: members("vergecast", "hardfork", "decoder"),
+                isPinned: true, maximumLength: 3_600
+            ),
+            groupJSON(
+                id: groupsDesignID, name: "Design & Architecture",
+                podcastGUIDs: members("99pi", "designmatters", "urbanist"), isPinned: true, liveUpdates: true
+            ),
+            groupJSON(
+                id: groupsInterviewsID, name: "Interviews", podcastGUIDs: members("designmatters", "longform"),
+                isPinned: true, episodeOrder: .oldestFirst
+            ),
+            groupJSON(id: groupsScienceID, name: "Science", podcastGUIDs: members("radiolab"), isPinned: false),
+            groupJSON(id: groupsSportsID, name: "Sports", podcastGUIDs: members("sports"), isPinned: false)
+        ]
+        guard hasManyGroupsFixture else { return groups }
+        let rotation = ["vergecast", "99pi", "longform", "radiolab", "hardfork", "urbanist", "decoder"]
+        for (index, name) in groupsManyNames.enumerated() {
+            let podcasts = index % 3 == 0
+                ? members("sports")
+                : members(rotation[index % rotation.count], rotation[(index + 2) % rotation.count])
+            groups.append(groupJSON(
+                id: groupsID(6 + index), name: name, podcastGUIDs: podcasts, isPinned: false
+            ))
+        }
+        return groups
+    }
 }
 #endif

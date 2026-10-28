@@ -15,6 +15,8 @@ final class WatchCompanion {
     /// Downloads in flight keep their episodes through a prune; nil in fixture runs, which never prune.
     private let downloads: DownloadService?
     private let inbox: CompanionListeningInbox
+    /// Downloads for the feeds the iPhone's groups keep on the Watch; nil in fixture runs, which never download.
+    private let keptDownloads: WatchKeptDownloads?
     /// The Watch's copy of the playback session it shares with the iPhone.
     private let replica: CompanionSessionReplica
     /// Whether the player was playing (or starting) at the last session observation; a change is a use.
@@ -62,6 +64,9 @@ final class WatchCompanion {
         self.session = session
         playback = WatchPlaybackProxy(session: session, player: player, library: library)
         isFixture = false
+        keptDownloads = WatchKeptDownloads(
+            library: library, downloads: downloads, activeEpisode: { [weak player] in player?.activeEpisodeID }
+        )
         inbox = CompanionListeningInbox(
             library: library, defaultsKey: Self.pendingListeningKey, restoring: true, keepsMissingEpisodes: false,
             activeEpisode: { [weak player] in player?.activeEpisodeID }
@@ -77,6 +82,7 @@ final class WatchCompanion {
         self.player = player
         self.artwork = artwork
         downloads = nil
+        keptDownloads = nil
         isFixture = true
         var fixture: CompanionRemoteSnapshot?
         if ProcessInfo.processInfo.arguments.contains("--watch-companion-fixture"),
@@ -242,7 +248,10 @@ final class WatchCompanion {
         }
         let milliseconds = Int((ContinuousClock.now - started) / .milliseconds(1))
         Logger.companion.notice("catalog pulled: \(first.count) pages, \(bytes) bytes, \(milliseconds) ms")
-        return .pulled(CompanionCatalog(feeds: feeds, complete: true, createdAt: first.createdAt, digest: first.digest))
+        return .pulled(CompanionCatalog(
+            feeds: feeds, complete: true, createdAt: first.createdAt, digest: first.digest,
+            keptFeedIDs: first.keptFeedIDs
+        ))
     }
 
     /// Holds a WatchConnectivity background task open until the content it was woken for has arrived and been
@@ -304,6 +313,7 @@ final class WatchCompanion {
             Logger.companion.debug("catalog import skipped: same content as the one imported")
             UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.lastCatalogKey)
             UserDefaults.standard.set(catalog.createdAt.timeIntervalSince1970, forKey: Self.lastCatalogCreatedAtKey)
+            await keptDownloads?.reconcile(keptFeeds: catalog.keptFeedIDs)
             return
         }
         do {
@@ -324,6 +334,7 @@ final class WatchCompanion {
                                                 activeEpisodeID: player.activeEpisodeID)
                 // Only now: an import that failed half way must be pulled again.
                 UserDefaults.standard.set(catalog.digest, forKey: Self.lastCatalogDigestKey)
+                await keptDownloads?.reconcile(keptFeeds: catalog.keptFeedIDs)
             }
         } catch {
             session.reportImportFailure(error)

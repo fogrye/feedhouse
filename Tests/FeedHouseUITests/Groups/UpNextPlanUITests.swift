@@ -1,0 +1,280 @@
+import XCTest
+
+final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
+    /// Tech News then Interviews on the Up Next bar lay the queue out in that order; "Stop after" turns the rest into
+    /// "Not in your plan".
+    @MainActor
+    func testWhatHappensWhenGroupsAreChosenInOrderOnTheUpNextBar() {
+        launchGroups()
+
+        step("Up Next offers the pinned groups with All selected") {
+            openUpNext()
+            waitForSelection(chip("all"), true)
+            XCTAssertEqual(chip("all").label, "All, 9")
+            for name in ["Tech News", "Design & Architecture", "Interviews"] {
+                XCTAssertTrue(chip(name).waitForExistence(timeout: 5), "Missing chip \(name)")
+                XCTAssertFalse(chip(name).isSelected, "\(name) shouldn't be chosen yet")
+            }
+            XCTAssertEqual(chip("more").label, "More groups, 2")
+            let subtitle = app.staticTexts["queue.subtitle"]
+            XCTAssertTrue(subtitle.waitForExistence(timeout: 5))
+            XCTAssertTrue(subtitle.label.contains("9 episodes"), subtitle.label)
+            XCTAssertTrue(subtitle.label.contains("Tap groups to hear them first"), subtitle.label)
+        }
+
+        var plannedRows = Set<String>()
+        step("Choosing Tech News then Interviews orders the sections that way") {
+            tapChip("Tech News")
+            waitUntil("Tech News should be first in the plan") {
+                self.chip("Tech News").label.hasPrefix("Tech News, number 1 in plan")
+            }
+            tapChip("Interviews")
+            waitUntil("Interviews should be second in the plan") {
+                self.chip("Interviews").label.hasPrefix("Interviews, number 2 in plan")
+            }
+            waitForSelection(chip("all"), false)
+            waitForLabel(
+                app.staticTexts["queue.subtitle"], equalTo: "Tech News, then Interviews, then everything else"
+            )
+            XCTAssertEqual(element("queue.groups.button").value as? String, "2 in plan")
+
+            let sequence = queueSequence()
+            XCTAssertEqual(
+                sequence.filter { $0.hasPrefix("section:") },
+                ["section:Tech News", "section:Interviews", "section:everythingElse"]
+            )
+            // Decoder's 54-minute episode fits Tech News' 60-minute filter. Interviews are oldest first and take
+            // turns across podcasts: Design Matters, then Longform, then Design Matters' remaining episodes.
+            assertOrder(
+                sequence,
+                [
+                    "section:Tech News", "row:decoder-08", "section:Interviews", "row:designmatters-07",
+                    "row:longform-10", "row:designmatters-08", "row:designmatters-09", "section:everythingElse"
+                ]
+            )
+            // Episodes over an hour fail the Tech News filter, so they play with everything else.
+            for guid in ["vergecast-08", "vergecast-07", "hardfork-07"] {
+                assertOrder(sequence, ["section:everythingElse", "row:\(guid)"])
+            }
+            plannedRows = Set(sequence.filter { $0.hasPrefix("row:") })
+            XCTAssertGreaterThanOrEqual(plannedRows.count, 9)
+        }
+
+        step("Stopping after the plan replaces Everything else with Not in your plan") {
+            let after = element("queue.plan.after")
+            scrollQueue(to: after)
+            XCTAssertEqual(after.label, "After Interviews")
+            XCTAssertEqual(after.value as? String, "Play everything else")
+            after.tap()
+            tapMenuChoice("Stop after Interviews")
+            waitUntil("After the plan should read Stop playing") {
+                self.element("queue.plan.after").value as? String == "Stop playing"
+            }
+            let notInPlan = element("queue.plan.section.notInPlan")
+            scrollQueue(to: notInPlan)
+            XCTAssertTrue(notInPlan.label.hasPrefix("Not in your plan"), notInPlan.label)
+            XCTAssertFalse(element("queue.plan.section.everythingElse").exists)
+            scrollQueueToTop()
+            waitForLabel(app.staticTexts["queue.subtitle"], equalTo: "Tech News, then Interviews, then stop")
+        }
+    }
+
+    /// The plan, including Stop after it, survives a relaunch; All then clears it and keeps every episode.
+    @MainActor
+    func testWhatHappensToThePlanAfterARelaunchAndWhenAllIsChosen() {
+        launchGroups("--feedhouse-groups-plan")
+
+        step("Stopping after the plan changes the sentence") {
+            openUpNext()
+            waitForLabel(
+                app.staticTexts["queue.subtitle"], equalTo: "Tech News, then Interviews, then everything else"
+            )
+            let after = element("queue.plan.after")
+            scrollQueue(to: after)
+            after.tap()
+            tapMenuChoice("Stop after Interviews")
+            waitUntil("After the plan should read Stop playing") {
+                self.element("queue.plan.after").value as? String == "Stop playing"
+            }
+        }
+
+        step("The plan survives a relaunch") {
+            relaunchPreservingState()
+            openUpNext()
+            waitForLabel(app.staticTexts["queue.subtitle"], equalTo: "Tech News, then Interviews, then stop")
+            waitForSelection(chip("Tech News"), true)
+            waitForSelection(chip("Interviews"), true)
+            XCTAssertFalse(chip("all").isSelected)
+        }
+
+        step("All clears the plan and keeps every episode") {
+            let before = Set(queueSequence().filter { $0.hasPrefix("row:") })
+            XCTAssertGreaterThanOrEqual(before.count, 9)
+            tapChip("all")
+            waitForSelection(chip("all"), true)
+            XCTAssertFalse(chip("Tech News").isSelected)
+            waitUntil("The flat subtitle should return") {
+                self.app.staticTexts["queue.subtitle"].label.contains("Tap groups to hear them first")
+            }
+            let sequence = queueSequence()
+            XCTAssertTrue(sequence.filter { $0.hasPrefix("section:") }.isEmpty, "\(sequence)")
+            XCTAssertEqual(Set(sequence.filter { $0.hasPrefix("row:") }), before)
+            XCTAssertEqual(chip("all").label, "All, \(before.count)")
+        }
+    }
+
+    /// The Groups sheet: tapping a group plans it (number on its row, chip on the bar), pins add and remove chips,
+    /// and a group with nothing to play sits under "Caught up".
+    @MainActor
+    func testWhatHappensWhenGroupsArePlannedAndPinnedFromTheGroupsSheet() {
+        launchGroups()
+        openUpNext()
+
+        step("Tapping Science in the sheet adds it to the plan") {
+            XCTAssertFalse(chip("Science").exists, "Science isn't pinned")
+            openGroupsSheet()
+            XCTAssertTrue(element("queue.groups.note").exists)
+            let science = element("queue.groups.row.Science")
+            XCTAssertTrue(science.waitForExistence(timeout: 5))
+            XCTAssertTrue(science.label.hasSuffix("not in plan"), science.label)
+            science.tap()
+            waitUntil("Science should carry plan number 1") { science.label.hasSuffix("number 1 in plan") }
+            closeGroupsSheet()
+            waitUntil("Science should appear on the bar as the first plan group") {
+                self.chip("Science").exists && self.chip("Science").label.hasPrefix("Science, number 1 in plan")
+            }
+            waitForSelection(chip("Science"), true)
+            XCTAssertEqual(element("queue.groups.button").value as? String, "1 in plan")
+            XCTAssertEqual(chip("more").label, "More groups, 1")
+        }
+
+        step("Pins add and remove chips, and Sports is caught up") {
+            openGroupsSheet()
+            let note = element("queue.groups.note")
+            let top = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05))
+            note.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                .press(forDuration: 0.1, thenDragTo: top, withVelocity: .default, thenHoldForDuration: 0)
+
+            let caughtUp = app.staticTexts["Caught up · nothing to play"]
+            XCTAssertTrue(caughtUp.waitForExistence(timeout: 5), "Missing the caught-up section")
+            let sports = element("queue.groups.row.Sports")
+            let science = element("queue.groups.row.Science")
+            XCTAssertTrue(sports.waitForExistence(timeout: 5))
+            XCTAssertEqual(sports.label, "Sports, Played everything")
+            XCTAssertGreaterThanOrEqual(sports.frame.minY, caughtUp.frame.maxY - 1)
+            XCTAssertLessThanOrEqual(science.frame.maxY, caughtUp.frame.minY + 1)
+
+            let pinSports = element("queue.groups.pin.Sports")
+            XCTAssertEqual(pinSports.label, "Pin Sports to Up Next")
+            pinSports.tap()
+            waitForLabel(pinSports, equalTo: "Unpin Sports from Up Next")
+
+            let pinDesign = element("queue.groups.pin.Design & Architecture")
+            XCTAssertEqual(pinDesign.label, "Unpin Design & Architecture from Up Next")
+            pinDesign.tap()
+            waitForLabel(pinDesign, equalTo: "Pin Design & Architecture to Up Next")
+
+            closeGroupsSheet()
+            XCTAssertTrue(chip("Sports").waitForExistence(timeout: 5), "A pinned group should get a chip")
+            XCTAssertFalse(chip("Sports").isSelected)
+            XCTAssertTrue(chip("Design & Architecture").waitForNonExistence(timeout: 5), "An unpinned group loses its chip")
+            XCTAssertEqual(chip("more").label, "More groups, 1")
+            XCTAssertTrue(chip("Tech News").exists)
+            XCTAssertTrue(chip("Interviews").exists)
+        }
+    }
+
+    /// With 23 groups the Groups sheet offers a search field that filters its rows.
+    @MainActor
+    func testWhatHappensWhenSearchingTheGroupsSheetWithManyGroups() {
+        launchGroups("--feedhouse-groups-many")
+        openUpNext()
+
+        step("Only the pinned groups have chips; the rest are behind More groups") {
+            XCTAssertEqual(chip("more").label, "More groups, 20")
+        }
+
+        step("The search field filters the rows") {
+            tapChip("more")
+            XCTAssertTrue(element("queue.groups.sheet").waitForExistence(timeout: 5))
+            XCTAssertTrue(element("queue.groups.row.Tech News").waitForExistence(timeout: 5))
+            let search = app.textFields["Search 23 groups"]
+            XCTAssertTrue(search.waitForExistence(timeout: 5), "Missing the group search field")
+            typeText("Quick", into: search)
+            XCTAssertTrue(element("queue.groups.row.Quick Hits").waitForExistence(timeout: 5))
+            XCTAssertTrue(element("queue.groups.row.Tech News").waitForNonExistence(timeout: 5))
+            XCTAssertFalse(element("queue.groups.row.Weekend Long Reads").exists)
+
+            let clear = app.buttons["Clear text"]
+            XCTAssertTrue(clear.waitForExistence(timeout: 5))
+            clear.tap()
+            XCTAssertTrue(element("queue.groups.row.Tech News").waitForExistence(timeout: 5))
+        }
+    }
+
+    /// The player's Up Next panel shows the plan sentence and group sections; the mini player says "from <Group>"
+    /// only while the playing episode belongs to a plan group.
+    @MainActor
+    func testWhatHappensInThePlayerQueueAndMiniPlayerWithAPlan() {
+        launchGroups("--feedhouse-groups-plan")
+        let mini = app.buttons["player.mini"]
+
+        step("The paused Hard Fork episode belongs to the plan's Tech News") {
+            XCTAssertTrue(mini.waitForExistence(timeout: 5))
+            waitForLabel(mini, containing: "Hard Fork · from Tech News")
+        }
+
+        step("The player's queue panel shows the plan") {
+            let player = openPlayer()
+            let queueButton = app.buttons["player.queue"]
+            reveal(queueButton, in: player)
+            queueButton.tap()
+            let expanded = element("player.queue.expanded")
+            XCTAssertTrue(expanded.waitForExistence(timeout: 5))
+
+            XCTAssertTrue(
+                app.staticTexts["Tech News, then Interviews, then everything else"].waitForExistence(timeout: 5),
+                "Missing the plan sentence"
+            )
+            let header = element("player.queue.header")
+            XCTAssertTrue(header.waitForExistence(timeout: 5))
+            XCTAssertTrue(header.label.hasPrefix("Up Next, "), header.label)
+            let techNews = element("player.queue.section.Tech News")
+            let interviews = element("player.queue.section.Interviews")
+            XCTAssertTrue(techNews.waitForExistence(timeout: 5))
+            XCTAssertTrue(interviews.waitForExistence(timeout: 5))
+            XCTAssertLessThan(techNews.frame.minY, interviews.frame.minY)
+
+            let panel = app.descendants(matching: .any).matching(identifier: "queue.list")
+                .allElementsBoundByIndex.first { expanded.frame.intersects($0.frame) }
+            XCTAssertNotNil(panel, "Missing the panel's list")
+            if let panel {
+                scroll(
+                    to: element("player.queue.section.everythingElse"), in: panel, topInset: 0, avoidingDock: false
+                )
+                XCTAssertTrue(element("player.queue.after").exists)
+            }
+            minimizePlayer()
+        }
+
+        step("Playing an episode outside the plan drops “from …”") {
+            openUpNext()
+            let play = app.buttons["Play Sidewalk bumps now"]
+            scrollQueue(to: play)
+            play.tap()
+            waitForLabel(mini, equalTo: "Sidewalk bumps, 99% Invisible")
+        }
+
+        step("Playing Tech News' Decoder episode says “from Tech News”") {
+            let play = app.buttons["Play The platform and its people now"]
+            scrollQueue(to: play)
+            play.tap()
+            waitForLabel(mini, equalTo: "The platform and its people, Decoder · from Tech News")
+        }
+
+        step("Clearing the plan drops “from …” again") {
+            tapChip("all")
+            waitForLabel(mini, equalTo: "The platform and its people, Decoder")
+        }
+    }
+}

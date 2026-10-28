@@ -69,7 +69,8 @@ public struct RSSFeedParser: Sendable {
                 duration: episodeDuration,
                 artworkURL: item.artworkURL,
                 chapters: explicitChapters.isEmpty ? notes?.chapters ?? [] : explicitChapters,
-                transcripts: item.transcripts
+                transcripts: item.transcripts,
+                episodeType: item.episodeType.flatMap { EpisodeType(rawValue: $0.lowercased()) }
             ))
             if let episodeLimit, episodes.count >= episodeLimit {
                 reachedEpisodeLimit = true
@@ -185,6 +186,7 @@ private final class Delegate: NSObject, XMLParserDelegate {
         var artworkURL: URL?
         var chapterAttributes = [(title: String, start: String)]()
         var transcripts = [TranscriptLink]()
+        var episodeType: String?
     }
 
     var channel = Channel()
@@ -310,6 +312,7 @@ private final class Delegate: NSObject, XMLParserDelegate {
         case "guid": item.guid = value
         case "pubdate": item.publicationDate = value
         case "itunes:duration": item.duration = value
+        case "itunes:episodetype": item.episodeType = value
         default: break
         }
         currentItem = item

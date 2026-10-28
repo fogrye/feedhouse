@@ -179,6 +179,9 @@ final class AddPodcastUITests: FeedHouseUITestCase, @unchecked Sendable {
         let library = tab("Library")
         XCTAssertTrue(library.waitForExistence(timeout: 5))
         library.tap()
+        // A library with podcasts adds through the "+" menu; an empty one shows Add Podcast in its empty state.
+        let addMenu = app.buttons["library.add"]
+        if addMenu.waitForExistence(timeout: 2) { addMenu.tap() }
         let add = app.buttons["library.addPodcast"]
         XCTAssertTrue(add.waitForExistence(timeout: 5))
         add.tap()

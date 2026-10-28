@@ -189,6 +189,62 @@ final class LibraryStoreIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testV10StoreOpensUnderV11KeepingPodcastsEpisodesQueueAndSession() async throws {
+        do {
+            let schema = Schema(versionedSchema: SchemaV10.self)
+            let configuration = ModelConfiguration("Library", schema: schema, url: storeURL, cloudKitDatabase: .none)
+            let container = try ModelContainer(for: schema, configurations: [configuration])
+            let context = ModelContext(container)
+            context.insert(SchemaV8.StoredPodcastRecord(
+                feedID: "v10-feed", requestedURL: "https://example.com/v10.xml",
+                effectiveURL: "https://example.com/v10.xml", title: "Retained Podcast",
+                author: nil, podcastDescription: nil, artworkURL: nil, followedOrder: 0
+            ))
+            let episode = SchemaV10.StoredEpisodeRecord()
+            episode.stableID = "8:v10-feede1"
+            episode.feedID = "v10-feed"
+            episode.guid = "e1"
+            episode.title = "Retained episode"
+            episode.enclosureURL = "https://example.com/v10/e1.mp3"
+            episode.progress = 12
+            episode.queuePosition = 0
+            context.insert(episode)
+            let playback = SchemaV7.StoredPlaybackRecord()
+            playback.currentEpisodeKey = episode.stableID
+            playback.position = 12
+            playback.rate = 1.5
+            context.insert(playback)
+            try context.save()
+        }
+
+        let migrated = try await LibraryStore.open(storeURL: storeURL)
+        XCTAssertEqual(migrated.podcasts.map(\.title), ["Retained Podcast"])
+        let stored = try XCTUnwrap(migrated.allEpisodes.first)
+        XCTAssertEqual(stored.title, "Retained episode")
+        XCTAssertEqual(stored.progress, 12)
+        XCTAssertNil(stored.episodeType)
+        XCTAssertEqual(migrated.session.queue, [stored.id])
+        XCTAssertEqual(migrated.session.current, stored.id)
+        XCTAssertEqual(migrated.session.rate, 1.5)
+        // A refresh after migration writes the new column, and it survives a reopen.
+        let url = URL(string: "https://example.com/v10.xml")!
+        _ = try await migrated.commitFeedRefresh(
+            feedID: stored.id.feedID,
+            outcome: .modified(Podcast(
+                requestedURL: url, effectiveURL: url, title: "Retained Podcast",
+                episodes: [Episode(guid: "e1", title: "Retained episode",
+                                   enclosureURL: URL(string: "https://example.com/v10/e1.mp3")!,
+                                   episodeType: .bonus)]
+            ), FeedResponseMetadata()),
+            at: Date(), alertsAuthorized: false
+        )
+        XCTAssertEqual(migrated.episode(id: stored.id)?.episodeType, .bonus)
+        let reopened = try await LibraryStore.open(storeURL: storeURL)
+        XCTAssertEqual(reopened.episode(id: stored.id)?.episodeType, .bonus)
+        XCTAssertEqual(reopened.session.queue, [stored.id])
+    }
+
+    @MainActor
     func testHistoricalV5StoreMigratesFromPreV6BinaryFixture() async throws {
         let fixture = try XCTUnwrap(
             Bundle(for: LibraryStoreIntegrationTests.self)

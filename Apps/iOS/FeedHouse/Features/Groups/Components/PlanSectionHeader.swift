@@ -1,0 +1,264 @@
+import SwiftUI
+
+/// Numbered plan badge shared by the headers (Sketch "Order Badge").
+private struct PlanOrderBadge: View {
+    let order: Int
+    let diameter: CGFloat
+
+    var body: some View {
+        Text("\(order)")
+            .font(.system(size: diameter * 0.6, weight: .bold).monospacedDigit())
+            .foregroundStyle(.white)
+            .frame(width: diameter, height: diameter)
+            .background(AppTheme.primary, in: Circle())
+            .accessibilityHidden(true)
+    }
+}
+
+/// Header of one Up Next section (Sketch "Plan Section Header", "/Not in Plan"): number badge, group name and
+/// "3 episodes · 2 h 8 m". Without an `order` it is the secondary "Not in your plan" header.
+struct PlanSectionHeader: View, Equatable {
+    let title: String
+    let meta: String
+    /// 1-based place in the plan; `nil` is the unnumbered "Not in your plan" variant.
+    var order: Int?
+    var accessibilityIdentifier = "queue.plan.section"
+    /// An unnumbered header whose title stays primary, like "Playing Next".
+    var isPrimary = false
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    nonisolated static func == (lhs: PlanSectionHeader, rhs: PlanSectionHeader) -> Bool {
+        lhs.title == rhs.title && lhs.meta == rhs.meta && lhs.order == rhs.order && lhs.isPrimary == rhs.isPrimary
+            && lhs.accessibilityIdentifier == rhs.accessibilityIdentifier
+    }
+
+    var body: some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+        layout {
+            HStack(spacing: 8) {
+                if let order {
+                    PlanOrderBadge(order: order, diameter: 22)
+                }
+                Text(title)
+                    .font(.headline)
+                    .foregroundStyle(order == nil && !isPrimary ? .secondary : .primary)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+            }
+            if !dynamicTypeSize.isAccessibilitySize {
+                Spacer(minLength: 8)
+            }
+            Text(meta)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .padding(.top, 16)
+        .padding(.bottom, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(order.map { "\(title), number \($0) in plan, \(meta)" } ?? "\(title), \(meta)")
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityIdentifier(accessibilityIdentifier)
+    }
+}
+
+/// "After <last group>" with the tinted pull-down that decides what plays once the plan ends
+/// (Sketch "Plan End Row", "/Stop", and the compact "Player/Plan End Row").
+struct PlanEndRow: View, Equatable {
+    /// The last group in the plan.
+    let lastGroupName: String
+    let stopsAfterPlan: Bool
+    /// The player's queue panel uses the tighter 44 pt row.
+    var isCompact = false
+    var accessibilityIdentifier = "queue.plan.after"
+    /// Receives `true` to stop after the plan, `false` to play everything else.
+    let onChange: (Bool) -> Void
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    nonisolated static func == (lhs: PlanEndRow, rhs: PlanEndRow) -> Bool {
+        lhs.lastGroupName == rhs.lastGroupName && lhs.stopsAfterPlan == rhs.stopsAfterPlan
+            && lhs.isCompact == rhs.isCompact && lhs.accessibilityIdentifier == rhs.accessibilityIdentifier
+    }
+
+    var body: some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 12))
+        layout {
+            Text("After \(lastGroupName)")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+            if !dynamicTypeSize.isAccessibilitySize {
+                Spacer(minLength: 8)
+            }
+            pullDown
+        }
+        .padding(.leading, 20)
+        .padding(.trailing, isCompact ? 20 : 12)
+        .padding(.vertical, isCompact ? 7 : 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var pullDown: some View {
+        Menu {
+            Picker("After the plan", selection: Binding(get: { stopsAfterPlan }, set: onChange)) {
+                Text("Play everything else").tag(false)
+                Text("Stop after \(lastGroupName)").tag(true)
+            }
+            .pickerStyle(.inline)
+        } label: {
+            HStack(spacing: 4) {
+                Text(stopsAfterPlan ? "Stop playing" : "Play everything else")
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(1)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 12, weight: .semibold))
+            }
+            .foregroundStyle(AppTheme.labelAccent)
+            .padding(.horizontal, 14)
+            .frame(minHeight: isCompact ? 30 : 36)
+            .background(AppTheme.softFill, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .accessibilityLabel("After \(lastGroupName)")
+        .accessibilityValue(stopsAfterPlan ? "Stop playing" : "Play everything else")
+        .accessibilityIdentifier(accessibilityIdentifier)
+    }
+}
+
+/// Compact "Up Next" header of the player's queue panel with plan summary
+/// (Sketch "Player/Section Header/Up Next Plan").
+struct PlayerPlanHeader: View, Equatable {
+    let count: Int
+    /// "Tech News, then Interviews, then everything else"; `nil` while there is no plan.
+    var planSummary: String?
+    var accessibilityIdentifier = "player.queue.header"
+    var clearAccessibilityIdentifier = "player.queue.clear"
+    let onClear: () -> Void
+
+    nonisolated static func == (lhs: PlayerPlanHeader, rhs: PlayerPlanHeader) -> Bool {
+        lhs.count == rhs.count && lhs.planSummary == rhs.planSummary
+            && lhs.accessibilityIdentifier == rhs.accessibilityIdentifier
+            && lhs.clearAccessibilityIdentifier == rhs.clearAccessibilityIdentifier
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    Text("Up Next")
+                        .font(.title3.weight(.semibold))
+                    Text("\(count)")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Up Next, \(count) episodes")
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier(accessibilityIdentifier)
+                Spacer(minLength: 8)
+                Button(role: .destructive, action: onClear) {
+                    Label("Clear", systemImage: "trash")
+                        .font(.body)
+                        .foregroundStyle(.red)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear Up Next")
+                .accessibilityIdentifier(clearAccessibilityIdentifier)
+            }
+            if let planSummary {
+                Text(planSummary)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 4)
+        .padding(.bottom, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Compact group header inside the player's queue panel (Sketch "Player/Section Header/Group").
+struct PlayerGroupHeader: View, Equatable {
+    let title: String
+    let meta: String
+    /// 1-based place in the plan; `nil` is the unnumbered "Not in your plan" variant.
+    let order: Int?
+    var accessibilityIdentifier = "player.queue.section"
+    /// An unnumbered header whose title stays primary, like "Playing Next".
+    var isPrimary = false
+
+    nonisolated static func == (lhs: PlayerGroupHeader, rhs: PlayerGroupHeader) -> Bool {
+        lhs.title == rhs.title && lhs.meta == rhs.meta && lhs.order == rhs.order && lhs.isPrimary == rhs.isPrimary
+            && lhs.accessibilityIdentifier == rhs.accessibilityIdentifier
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if let order {
+                PlanOrderBadge(order: order, diameter: 20)
+            }
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(order == nil && !isPrimary ? .secondary : .primary)
+                .lineLimit(1)
+            Spacer(minLength: 8)
+            Text(meta)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(order.map { "\(title), number \($0) in plan, \(meta)" } ?? "\(title), \(meta)")
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityIdentifier(accessibilityIdentifier)
+    }
+}
+
+#if DEBUG
+private struct PlanHeaderPreviewContent: View {
+    var body: some View {
+        VStack(spacing: 0) {
+            PlanSectionHeader(title: "Tech News", meta: "3 episodes · 2 h 8 m", order: 1)
+            PlanSectionHeader(title: "Interviews", meta: "2 episodes · 48 m", order: 2)
+            PlanEndRow(lastGroupName: "Interviews", stopsAfterPlan: false, onChange: { _ in })
+            PlanSectionHeader(title: "Everything else", meta: "4 episodes · 2 h 41 m", order: 3)
+            PlanEndRow(lastGroupName: "Interviews", stopsAfterPlan: true, onChange: { _ in })
+            PlanSectionHeader(title: "Not in your plan", meta: "4 episodes · 2 h 41 m")
+            Divider().padding(.vertical, 12)
+            PlayerPlanHeader(
+                count: 9, planSummary: "Tech News, then Interviews, then everything else", onClear: {}
+            )
+            PlayerGroupHeader(title: "Tech News", meta: "3 ep · 2 h 8 m", order: 1)
+            PlanEndRow(lastGroupName: "Interviews", stopsAfterPlan: false, isCompact: true, onChange: { _ in })
+        }
+        .background(Color(uiColor: .systemGroupedBackground))
+    }
+}
+
+#Preview("Plan headers · light") {
+    PlanHeaderPreviewContent()
+}
+
+#Preview("Plan headers · dark") {
+    PlanHeaderPreviewContent()
+        .preferredColorScheme(.dark)
+}
+
+#Preview("Plan headers · accessibility size") {
+    PlanHeaderPreviewContent()
+        .environment(\.dynamicTypeSize, .accessibility1)
+}
+#endif

@@ -64,7 +64,7 @@ enum SyncedSettings {
         PlaybackPreferences.keepInterruptedPodcastsKey,
         PlaybackPreferences.replaceInterruptedPodcastsKey,
         NotificationPreferences.enabledPodcastsKey,
-    ]).union(DownloadPreferences.syncedKeys)
+    ]).union(DownloadPreferences.syncedKeys).union(GroupPreferences.syncedKeys)
 
     static let fileName = "Settings.plist"
 
@@ -88,6 +88,29 @@ enum SyncedSettings {
                 moved = true
             }
             if moved { defaults.setSortedJSON(podcasts, forKey: key) }
+        }
+        movePodcastsInGroups(changes, in: defaults)
+    }
+
+    /// Group members and dismissed banners are stored as ordered/plain GUID lists, not the sorted sets above.
+    private static func movePodcastsInGroups(_ changes: [String: String], in defaults: UserDefaults) {
+        if let data = defaults.data(forKey: GroupPreferences.groupsKey) {
+            var groups = GroupPreferences.decodeGroups(data)
+            var moved = false
+            for index in groups.indices {
+                var seen = Set<String>()
+                let guids = groups[index].podcastGUIDs.map { changes[$0] ?? $0 }.filter { seen.insert($0).inserted }
+                if guids != groups[index].podcastGUIDs {
+                    groups[index].podcastGUIDs = guids
+                    moved = true
+                }
+            }
+            if moved { defaults.set(GroupPreferences.encode(groups), forKey: GroupPreferences.groupsKey) }
+        }
+        if let data = defaults.data(forKey: GroupPreferences.dismissedBannersKey) {
+            let stored = GroupPreferences.decodeStrings(data)
+            let moved = Set(stored.map { changes[$0] ?? $0 })
+            if moved != stored { defaults.set(GroupPreferences.encode(moved), forKey: GroupPreferences.dismissedBannersKey) }
         }
     }
 

@@ -74,6 +74,34 @@ final class AppShellViewModel {
         }
     }
 
+    /// Swaps the screen on top of the selected tab's path for another (New Group → the group it created).
+    func replaceTop(with route: any Hashable) {
+        switch selection {
+        case .home:
+            if !homePath.isEmpty { homePath.removeLast() }
+            homePath.append(route)
+        case .library:
+            if !libraryPath.isEmpty { libraryPath.removeLast() }
+            libraryPath.append(route)
+        case .upNext:
+            if !upNextPath.isEmpty { upNextPath.removeLast() }
+            upNextPath.append(route)
+        case .settings:
+            if !settingsPath.isEmpty { settingsPath.removeLast() }
+            settingsPath.append(route)
+        }
+    }
+
+    /// Pops every screen pushed on the selected tab (Delete Group leaves the group's screens behind it).
+    func popToRoot() {
+        switch selection {
+        case .home: homePath = NavigationPath()
+        case .library: libraryPath = NavigationPath()
+        case .upNext: upNextPath = NavigationPath()
+        case .settings: settingsPath = NavigationPath()
+        }
+    }
+
     func openPlayerEpisode(_ episodeID: EpisodeID, initiallyShowsNotes: Bool) {
         playerPresentation.dismiss()
         selection = .home
@@ -128,6 +156,16 @@ struct PushNavigationRouteAction: AppShellAction {
     @MainActor func callAsFunction(_ route: any Hashable) {
         viewModel?.push(route)
     }
+
+    /// Pops the screen on top of the path and pushes `route` in its place.
+    @MainActor func replacingTop(with route: any Hashable) {
+        viewModel?.replaceTop(with: route)
+    }
+
+    /// Pops back to the root of the selected tab.
+    @MainActor func popToRoot() {
+        viewModel?.popToRoot()
+    }
 }
 
 struct SetPlaybackDockHiddenAction: AppShellAction {
@@ -165,5 +203,6 @@ extension View {
                 onPlaybackDockScroll: onPlaybackDockScroll
             )
         }
+        .groupRouteDestinations(onPlaybackDockScroll: onPlaybackDockScroll)
     }
 }

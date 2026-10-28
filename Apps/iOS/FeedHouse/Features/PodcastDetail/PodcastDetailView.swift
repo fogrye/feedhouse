@@ -8,6 +8,7 @@ struct PodcastDetailView: View {
     @Environment(FeedRefreshService.self) private var feedRefresh
     @Environment(EpisodeNotificationService.self) private var notifications
     @Environment(PlayerProxy.self) private var player
+    @Environment(GroupLibrary.self) private var groupLibrary
     @Environment(StudioDirectory.self) private var studioDirectory
     let feedID: FeedID?
     let previewPodcast: Podcast?
@@ -63,6 +64,21 @@ struct PodcastDetailView: View {
                 List {
                     podcastHeader(podcast, episodeCount: episodeCount)
                         .plainListRow()
+                    if let match = GroupSuggestions.bannerMatch(
+                        for: podcast, followed: libraryStore.podcasts,
+                        groups: groupLibrary.groups, dismissedPodcasts: groupLibrary.dismissedBannerPodcasts
+                    ) {
+                        GroupSuggestionBanner(
+                            title: "Add to \(match.groupName)?",
+                            subtitle: "Matches its \(match.category) podcasts",
+                            groupName: match.groupName,
+                            onAdd: { groupLibrary.addPodcast(podcast.podcastGUID, to: match.groupID) },
+                            onDismiss: { groupLibrary.dismissBanner(podcastGUID: podcast.podcastGUID) }
+                        )
+                        .padding(.horizontal, 20)
+                        .padding(.top, 16)
+                        .plainListRow()
+                    }
 
                     episodeSectionTitle("Latest episodes")
                         .id("podcast.detail.latestEpisodes")
@@ -158,7 +174,11 @@ struct PodcastDetailView: View {
                                 openStudio: { viewModel.showsStudio = true }
                             )
                             Divider()
-                            Button("About this podcast", systemImage: "info.circle") {
+                            Button("Add to Group…", systemImage: "plus") {
+                                viewModel.showsAddToGroup = true
+                            }
+                            .accessibilityIdentifier("podcast.addToGroup")
+                            Button("About This Podcast", systemImage: "info.circle") {
                                 viewModel.showsAbout = true
                             }
                             .accessibilityIdentifier("podcast.detail.about")
@@ -168,6 +188,9 @@ struct PodcastDetailView: View {
                         .accessibilityLabel("More")
                         .accessibilityIdentifier("podcast.more")
                     }
+                }
+                .sheet(isPresented: $viewModel.showsAddToGroup) {
+                    AddToGroupSheet(podcastGUID: podcast.podcastGUID, podcastTitle: podcast.title)
                 }
                 .navigationDestination(isPresented: $viewModel.showsStudio) {
                     if let author = podcast.author {

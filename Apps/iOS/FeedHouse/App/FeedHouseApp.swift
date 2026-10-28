@@ -67,6 +67,8 @@ struct FeedHouseApp: App {
         .environment(runtime.libraryStore)
         .environment(runtime.artworkStore)
         .environment(runtime.playerProxy)
+        .environment(runtime.groupLibrary)
+        .environment(runtime.upNextPlanner)
         .environment(runtime.downloadService)
         .environment(runtime.mediaCache)
         .environment(runtime.gPodderSyncService)
@@ -99,6 +101,9 @@ struct FeedHouseApp: App {
             }
             runtime.maintenance.scenePhaseChanged(phase)
             if phase == .active {
+                // A "past week" window may have moved on while the app was away; Up Next follows the plan again.
+                runtime.playbackController.reorderQueue()
+                runtime.upNextPlanner.refresh()
                 Task { await runtime.notificationService.deliverPending() }
             }
         }

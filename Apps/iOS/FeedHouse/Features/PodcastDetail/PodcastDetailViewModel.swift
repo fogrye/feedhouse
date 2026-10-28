@@ -14,6 +14,7 @@ final class PodcastDetailViewModel {
     var isChangingNotifications = false
     var showsStudio = false
     var showsAbout = false
+    var showsAddToGroup = false
 
     /// The feed's latest episodes, read by ID so the page redraws only when one of them changes.
     static func latestEpisodes(for feedID: FeedID, in library: LibraryStore) -> [StoredEpisode] {

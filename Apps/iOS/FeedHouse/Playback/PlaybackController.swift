@@ -20,12 +20,21 @@ final class PlaybackController {
     private weak var systemAudioBridge: SystemAudioBridge?
 
     private var current: PlaybackSource?
+    /// Keeps Up Next in the Up Next plan's order. Weak: the planner is owned by the app runtime and reads this
+    /// controller's player.
+    weak var queueOrdering: QueueOrdering?
     private var queue = QueueState<EpisodeID>() {
         didSet {
+            // Every path that changes the queue (actions, restore, adopting the Watch's session) ends up ordered by
+            // the plan. Assigning inside the observer doesn't run it again.
+            let ordered = normalized(queue)
+            if ordered != queue { queue = ordered }
             guard queue != oldValue else { return }
             Logger.playback.notice(
                 "queue \(oldValue.upcoming.count) → \(self.queue.upcoming.count), current \(self.queue.current?.guid ?? "none", privacy: .private)"
             )
+            // Up Next is the listener's "playing next" head only while its episodes are queued or playing.
+            queueOrdering?.queueChanged(current: queue.current, upcoming: queue.upcoming)
         }
     }
     private var itemGeneration: UInt64 = 0
@@ -328,7 +337,11 @@ final class PlaybackController {
     }
 
     func playNext(_ episodeID: EpisodeID) {
+        let willQueue = queue.current != episodeID && source(for: episodeID) != nil
         mutateQueue(episodeID) { QueueRules.playNext($0, in: self.queue) }
+        // While a plan is active, the episode stays ahead of the plan's sections. Recorded once it is queued: the
+        // queue prunes head entries that aren't in it.
+        if willQueue, queue.upcoming.contains(episodeID) { queueOrdering?.placedNext(episodeID) }
     }
 
     func addToQueue(_ episodeID: EpisodeID) {
@@ -338,12 +351,12 @@ final class PlaybackController {
     func addToQueue(_ episodeIDs: [EpisodeID]) {
         guard !episodeIDs.isEmpty else { return }
         acceptAction()
-        let known = Set(library.allEpisodes.map(\.id))
-        if let unknown = episodeIDs.first(where: { !known.contains($0) }) {
+        let unknown = episodeIDs.first { library.episode(id: $0) == nil }
+        if let unknown {
             reject(.unknownEpisode(unknown))
             return
         }
-        let updated = QueueState(current: queue.current, upcoming: queue.upcoming + episodeIDs)
+        let updated = normalized(QueueState(current: queue.current, upcoming: queue.upcoming + episodeIDs))
         guard updated != queue else { return }
         queue = updated
         persist()
@@ -390,6 +403,28 @@ final class PlaybackController {
         publish()
     }
 
+    /// Puts Up Next back in the plan's order after the groups or the plan changed.
+    func reorderQueue() {
+        let ordered = normalized(queue)
+        guard ordered != queue else { return }
+        queue = ordered
+        persist()
+        publish()
+    }
+
+    /// Forgets "playing next" episodes that aren't queued or playing, for a plan restored from an earlier run.
+    func pruneQueueHead() {
+        queueOrdering?.queueChanged(current: queue.current, upcoming: queue.upcoming)
+    }
+
+    /// The playing episode is handed to the ordering along with the queue, so rotating groups continue after its
+    /// podcast instead of starting a new round with the episodes that remain.
+    private func normalized(_ state: QueueState<EpisodeID>) -> QueueState<EpisodeID> {
+        guard let queueOrdering, state.upcoming.count > 1 else { return state }
+        let ordered = queueOrdering.order(state.upcoming, playing: state.current)
+        return ordered == state.upcoming ? state : QueueState(current: state.current, upcoming: ordered)
+    }
+
     /// The Watch's newer copy of the shared session, while this player isn't playing: its episode becomes current,
     /// paused at its saved progress, and its Up Next, less episodes this library doesn't have, replaces this one.
     /// The replaced episode gets no checkpoint: nothing played here since its last one.
@@ -401,7 +436,7 @@ final class PlaybackController {
             start(source, position: source.restoredPosition, shouldPlay: false, capturePreviousPosition: false)
             return
         }
-        let updated = QueueState(current: queue.current, upcoming: known)
+        let updated = normalized(QueueState(current: queue.current, upcoming: known))
         guard updated != queue else { return }
         queue = updated
         persist()
@@ -473,9 +508,15 @@ final class PlaybackController {
         let interruptedCompleted = previous != nil
             && ProgressRules.isComplete(position: self.position, duration: observedDuration ?? duration)
         if selectingQueuedEpisode {
+            // The interrupted episode goes to the front of Up Next: while a plan is active, ahead of its sections.
+            let keptInterrupted = !didReachEnd && !interruptedCompleted && queue.current != source.episodeID
+                ? queue.current : nil
             queue = didReachEnd || interruptedCompleted
                 ? QueueRules.selectCurrent(source.episodeID, in: queue)
                 : QueueRules.selectQueued(source.episodeID, in: queue)
+            if let keptInterrupted, queue.upcoming.contains(keptInterrupted) {
+                queueOrdering?.placedNext(keptInterrupted)
+            }
         }
         if let previous, previous.episodeID != source.episodeID {
             if queue.upcoming.contains(previous.episodeID), !interruptedCompleted, !didReachEnd {
@@ -615,6 +656,7 @@ final class PlaybackController {
     private func advanceFromPausedEnd() -> Bool {
         guard state == .paused, didReachEnd, let current else { return false }
         acceptAction()
+        reorderQueue()
         let completed = QueueRules.complete(current.episodeID, in: queue)
         guard let nextID = completed.current, nextID != current.episodeID,
               let next = source(for: nextID) else {
@@ -851,9 +893,14 @@ final class PlaybackController {
             expireSleepTimer()
             return
         }
+        reorderQueue()
         let completed = QueueRules.complete(current.episodeID, in: queue)
         guard let nextID = completed.current, nextID != current.episodeID, let next = source(for: nextID) else {
             stopPlayback(keepingPosition: true)
+            return
+        }
+        if stopsAutomaticAdvance(to: nextID) {
+            stopPlayback(keepingPosition: true, keepingUpcoming: true)
             return
         }
         queue = completed
@@ -864,9 +911,14 @@ final class PlaybackController {
     /// The completion is already committed, so no end checkpoint is written; a paused player stays paused.
     private func completeMarkedPlayed(_ episodeID: EpisodeID) {
         let wasPlaying = state == .playing || state == .buffering || shouldAutoplay
+        reorderQueue()
         let completed = QueueRules.complete(episodeID, in: queue)
         guard let nextID = completed.current, nextID != episodeID, let next = source(for: nextID) else {
             stopPlayback(keepingPosition: true)
+            return
+        }
+        if stopsAutomaticAdvance(to: nextID) {
+            stopPlayback(keepingPosition: true, keepingUpcoming: true)
             return
         }
         queue = completed
@@ -874,12 +926,20 @@ final class PlaybackController {
               shouldPlay: wasPlaying, capturePreviousPosition: false)
     }
 
-    private func stopPlayback(keepingPosition: Bool = false) {
+    /// Whether Up Next's plan ends before `next`, so playing on automatically would leave the plan. Only the two
+    /// automatic advances ask: skipping forward and tapping an episode are the listener's own choice.
+    private func stopsAutomaticAdvance(to next: EpisodeID) -> Bool {
+        queueOrdering?.stopsBefore(next, upcoming: queue.upcoming, playing: queue.current) ?? false
+    }
+
+    /// Stops like the end of Up Next. `keepingUpcoming` leaves the queued episodes in Up Next for a stop that is the
+    /// plan's end rather than the queue's.
+    private func stopPlayback(keepingPosition: Bool = false, keepingUpcoming: Bool = false) {
         statisticsCheckpoint()
         listeningStatistics.flush()
         itemGeneration &+= 1
         seekState.invalidate()
-        queue = QueueState()
+        queue = keepingUpcoming ? QueueState(current: nil, upcoming: queue.upcoming) : QueueState()
         sampledPositions.removeAll()
         selection = nil
         pendingReplayGeneration = nil
@@ -986,6 +1046,9 @@ final class PlaybackController {
     }
 
     private func handleListeningChange(_ change: EpisodeListeningChange) {
+        // Played, finished or newly listened episodes change what a group admits, so Up Next follows the plan
+        // again. Progress checkpoints never do.
+        defer { if change.origin != .checkpoint { reorderQueue() } }
         switch change.origin {
         case .checkpoint: break
         case .localExplicit, .remote, .companion: sampledPositions.removeValue(forKey: change.episodeID)

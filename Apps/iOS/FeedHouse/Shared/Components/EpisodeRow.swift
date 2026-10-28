@@ -175,11 +175,14 @@ struct EpisodeRowPresentation {
     private static func statusAndDuration(_ status: String, _ duration: TimeInterval?) -> String {
         [status, duration.map { "\(Int(ceil($0 / 60))) min" }].compactMap { $0 }.joined(separator: " · ")
     }
+    /// "58 min", rounded up; `nil` when the length is unknown.
+    static func durationLabel(_ duration: TimeInterval?) -> String? {
+        Self.duration(duration).map { "\(Int(ceil($0 / 60))) min" }
+    }
     static func dateAndDuration(_ episode: StoredEpisode, _ duration: TimeInterval?) -> String? {
-        let validDuration = Self.duration(duration)
         let values = [
             episode.publicationDate.map { relativeDate($0) },
-            validDuration.map { "\(Int(ceil($0 / 60))) min" }
+            durationLabel(duration)
         ].compactMap { $0 }
         return values.isEmpty ? nil : values.joined(separator: " · ")
     }

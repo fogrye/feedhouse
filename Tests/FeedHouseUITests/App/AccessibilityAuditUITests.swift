@@ -194,6 +194,8 @@ final class AccessibilityAuditUITests: FeedHouseUITestCase, @unchecked Sendable 
     @MainActor
     private func openFindPodcasts() -> XCUIElement {
         tab("Library").tap()
+        let addMenu = app.buttons["library.add"]
+        if addMenu.waitForExistence(timeout: 5) { addMenu.tap() }
         let add = app.buttons["library.addPodcast"]
         if add.waitForExistence(timeout: 5) { add.tap() }
         return app.searchFields["Podcast name or feed link"]

@@ -33,9 +33,9 @@ final class RealLibraryPerformanceUITests: XCTestCase {
     func testScrollingAPodcastsEpisodes() {
         app.launch()
         openTab("dock.tab.library")
-        // The first podcast row: Library's rows carry no identifier, the shortcut chips do.
+        // The first podcast row.
         let row = app.collectionViews.firstMatch.buttons
-            .matching(NSPredicate(format: "identifier == '' AND label != ''")).firstMatch
+            .matching(NSPredicate(format: "identifier BEGINSWITH 'library.podcast.'")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         row.tap()
         let seeAll = app.buttons["podcast.detail.seeAllEpisodes"]

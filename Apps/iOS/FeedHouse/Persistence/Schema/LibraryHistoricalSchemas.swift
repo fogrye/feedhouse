@@ -172,7 +172,7 @@ enum SchemaV5: VersionedSchema {
 enum FeedHouseMigrationPlan: SchemaMigrationPlan {
     static let schemas: [any VersionedSchema.Type] = [
         SchemaV1.self, SchemaV2.self, SchemaV3.self, SchemaV4.self, SchemaV5.self, SchemaV6.self,
-        SchemaV7.self, SchemaV8.self, SchemaV9.self, SchemaV10.self
+        SchemaV7.self, SchemaV8.self, SchemaV9.self, SchemaV10.self, SchemaV11.self
     ]
     static let stages: [MigrationStage] = [
         .lightweight(fromVersion: SchemaV1.self, toVersion: SchemaV2.self),
@@ -183,7 +183,8 @@ enum FeedHouseMigrationPlan: SchemaMigrationPlan {
         .lightweight(fromVersion: SchemaV6.self, toVersion: SchemaV7.self),
         .lightweight(fromVersion: SchemaV7.self, toVersion: SchemaV8.self),
         .lightweight(fromVersion: SchemaV8.self, toVersion: SchemaV9.self),
-        .lightweight(fromVersion: SchemaV9.self, toVersion: SchemaV10.self)
+        .lightweight(fromVersion: SchemaV9.self, toVersion: SchemaV10.self),
+        .lightweight(fromVersion: SchemaV10.self, toVersion: SchemaV11.self)
     ]
 }
 

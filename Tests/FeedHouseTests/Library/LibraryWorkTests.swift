@@ -82,7 +82,7 @@ final class LibraryWorkTests: XCTestCase {
                         enclosureURL: episode.enclosureURL, publicationDate: episode.publicationDate,
                         duration: episode.duration,
                         chapters: [Chapter(title: "Intro", startTime: 0), Chapter(title: "Talk", startTime: 60)],
-                        transcripts: [link])
+                        transcripts: [link], episodeType: .bonus)
             }
         )
         let outcome = try await store.follow(feed)
@@ -94,6 +94,75 @@ final class LibraryWorkTests: XCTestCase {
         let work = await store.work()
         // The podcast record's check dates change; no episode does.
         XCTAssertLessThanOrEqual(work.savedModels, 1)
+    }
+
+    /// An identical refresh of episodes that carry an `episodeType` rewrites none of them.
+    @MainActor
+    func testUnchangedRefreshWithEpisodeTypesWritesNothing() async throws {
+        let store = try await LibraryStore.open(inMemory: true)
+        let plain = podcast("typed", guids: (0..<40).map { "e\($0)" })
+        let feed = Podcast(
+            requestedURL: plain.requestedURL, effectiveURL: plain.effectiveURL, title: plain.title,
+            episodes: plain.episodes.enumerated().map { index, episode in
+                Episode(guid: episode.guid, title: episode.title, description: episode.description,
+                        enclosureURL: episode.enclosureURL, publicationDate: episode.publicationDate,
+                        duration: episode.duration, episodeType: index.isMultiple(of: 2) ? .trailer : .full)
+            }
+        )
+        let outcome = try await store.follow(feed)
+        let feedID = try XCTUnwrap(outcome.newFeedID)
+        XCTAssertEqual(store.allEpisodes.filter { $0.episodeType == .trailer }.count, 20)
+        await store.resetWork()
+        _ = try await store.commitFeedRefresh(
+            feedID: feedID, outcome: .modified(feed, FeedResponseMetadata()), at: start, alertsAuthorized: false
+        )
+        let work = await store.work()
+        XCTAssertEqual(work.savedEpisodeRows, 0)
+    }
+
+    @MainActor
+    func testNewEpisodeIDsAreTheInsertedEpisodesNewerThanTheFeedsNewest() async throws {
+        let store = try await LibraryStore.open(inMemory: true)
+        let empty = Podcast(
+            requestedURL: URL(string: "https://example.com/grow.xml")!,
+            effectiveURL: URL(string: "https://example.com/grow.xml")!, title: "grow", episodes: []
+        )
+        let followed = try await store.follow(empty)
+        let feedID = try XCTUnwrap(followed.newFeedID)
+        let base = (0..<5).map { "e\($0)" }
+        let first = try await store.commitFeedRefresh(
+            feedID: feedID, outcome: .modified(podcast("grow", guids: base), FeedResponseMetadata()),
+            at: start, alertsAuthorized: false
+        )
+        XCTAssertEqual(first.newEpisodes, 5)
+        XCTAssertEqual(first.newEpisodeIDs, [])
+        let later = try await store.commitFeedRefresh(
+            feedID: feedID, outcome: .modified(podcast("grow", guids: ["new"] + base), FeedResponseMetadata()),
+            at: start, alertsAuthorized: false
+        )
+        XCTAssertEqual(later.newEpisodeIDs, [EpisodeID(feedID: feedID, guid: "new")])
+        let backfill = try await store.commitFeedRefresh(
+            feedID: feedID, outcome: .modified(podcast("grow", guids: ["new"] + base + ["e9"]), FeedResponseMetadata()),
+            at: start, alertsAuthorized: false
+        )
+        XCTAssertEqual(backfill.newEpisodes, 1)
+        XCTAssertEqual(backfill.newEpisodeIDs, [])
+    }
+
+    @MainActor
+    func testUnlistenedRecentFollowsTheNewestListenedEpisode() async throws {
+        let (store, feedID) = try await library(episodes: 6)
+        func id(_ guid: String) -> EpisodeID { EpisodeID(feedID: feedID, guid: guid) }
+        // Nothing listened to: only the newest episode.
+        XCTAssertEqual(store.feedSummaries[feedID]?.unlistenedRecent, [id("e0")])
+        try await store.setPlayed(id("e3"), isPlayed: true)
+        try await store.setQueue([id("e1")])
+        // Queued e1 counts; e4 and e5 are older than the listened e3.
+        XCTAssertEqual(store.feedSummaries[feedID]?.unlistenedRecent, [id("e0"), id("e1"), id("e2")])
+        XCTAssertEqual(store.feedSummaries[feedID]?.new, 2)
+        // A feed that isn't followed contributes nothing.
+        let unfollowed = RecentEpisodes(podcasts: [], episodes: store.allEpisodes, session: store.session)
+        XCTAssertEqual(unfollowed.summaries[feedID]?.unlistenedRecent, [])
     }
 
     /// Episodes a feed stops listing follow its current ones, keep their order and don't mix in.

@@ -7,14 +7,14 @@ final class QueueViewModel {
     var editMode: EditMode = .inactive
     var confirmingClear = false
     var markingPlayedFailed = false
+    var showsGroups = false
 
-    func queueCount(for player: PlayerProxy) -> String {
-        "\(player.queue.count) \(player.queue.count == 1 ? "episode" : "episodes") in Up Next"
-    }
-
-    func queueSubtitle(for episodeID: EpisodeID, libraryStore: LibraryStore) -> String? {
-        guard let episode = libraryStore.episode(id: episodeID) else { return nil }
-        return EpisodeRowPresentation.dateAndDuration(episode, episode.duration)
+    /// "Hard Fork · 58 min" (Sketch "Episode Row/Queued").
+    func queueSubtitle(for row: QueueRowProjection, libraryStore: LibraryStore) -> String? {
+        guard let episode = libraryStore.episode(id: row.episodeID) else { return nil }
+        let parts = [row.podcastTitle.isEmpty ? nil : row.podcastTitle, EpisodeRowPresentation.durationLabel(episode.duration)]
+        let text = parts.compactMap { $0 }.joined(separator: " · ")
+        return text.isEmpty ? nil : text
     }
 
     func isPlayed(_ episodeID: EpisodeID, libraryStore: LibraryStore) -> Bool {
@@ -25,14 +25,190 @@ final class QueueViewModel {
         actions.setPlayed(episodeID, isPlayed: isPlayed) { self.markingPlayedFailed = true }
     }
 
-    func moveQueue(from source: IndexSet, to destination: Int, player: PlayerProxy) {
-        guard let index = source.first else { return }
-        let target = destination > index ? destination - 1 : destination
-        guard target != index else { return }
-        player.moveQueue(from: index, to: target)
-    }
-
     func queueIdentifier(for episodeID: EpisodeID) -> String {
         "queue.row.\(episodeID.feedID.rawValue):\(episodeID.guid)"
     }
+
+    /// Moves a row of the everything-else section; `source` and `destination` are offsets within that section.
+    /// The queue index is what the player moves, so plan sections above are never touched.
+    func moveRest(from source: IndexSet, to destination: Int, rest: [QueueRowEntry], player: PlayerProxy) {
+        guard let from = source.first, rest.indices.contains(from), let last = rest.last else { return }
+        let target: Int
+        if destination >= rest.count {
+            target = last.index
+        } else if destination > from {
+            target = rest[destination - 1].index
+        } else {
+            target = rest[destination].index
+        }
+        guard target != rest[from].index else { return }
+        player.moveQueue(from: rest[from].index, to: target)
+    }
+
+    /// Divides the queue over the plan once; the screen and the player's panel read everything from the result.
+    func planLayout(queue: [QueueRowProjection], groups: GroupLibrary, planner: UpNextPlanner) -> QueuePlanLayout {
+        var entries: [EpisodeID: QueueRowEntry] = [:]
+        entries.reserveCapacity(queue.count)
+        for (index, row) in queue.enumerated() where entries[row.episodeID] == nil {
+            entries[row.episodeID] = QueueRowEntry(row: row, index: index)
+        }
+        let allEntries = queue.indices.compactMap { entries[queue[$0].episodeID] }
+        guard !groups.plan.groupIDs.isEmpty else {
+            return Self.unplanned(queue: queue, entries: allEntries, planner: planner)
+        }
+        let layout = planner.layout(upcoming: queue.map(\.episodeID))
+        var sections: [QueuePlanSection] = []
+        var names: [String] = []
+        var remaining: TimeInterval = 0
+        let head = layout.head.compactMap { entries[$0] }
+        let headDuration = planner.remainingDuration(of: layout.head)
+        remaining += headDuration
+        for (offset, section) in layout.sections.enumerated() {
+            let name = groups.group(id: section.groupID)?.name ?? ""
+            names.append(name)
+            let duration = planner.remainingDuration(of: section.items)
+            remaining += duration
+            sections.append(
+                QueuePlanSection(
+                    groupID: section.groupID,
+                    name: name,
+                    order: offset + 1,
+                    entries: section.items.compactMap { entries[$0] },
+                    meta: GroupFormat.summary(count: section.items.count, duration: duration, long: true),
+                    shortMeta: GroupFormat.summary(count: section.items.count, duration: duration)
+                )
+            )
+        }
+        guard !sections.isEmpty else {
+            return Self.unplanned(queue: queue, entries: allEntries, planner: planner)
+        }
+        let stops = groups.plan.afterPlan == .stop
+        let restDuration = planner.remainingDuration(of: layout.rest)
+        remaining += restDuration
+        let rest = layout.rest.compactMap { entries[$0] }
+        return QueuePlanLayout(
+            head: head,
+            headMeta: GroupFormat.summary(count: head.count, duration: headDuration, long: true),
+            headShortMeta: GroupFormat.summary(count: head.count, duration: headDuration),
+            sections: sections,
+            rest: rest,
+            restMeta: GroupFormat.summary(count: rest.count, duration: restDuration, long: true),
+            restShortMeta: GroupFormat.summary(count: rest.count, duration: restDuration),
+            restOrder: stops ? nil : sections.count + 1,
+            planNames: names,
+            stopsAfterPlan: stops,
+            remaining: remaining,
+            total: queue.count
+        )
+    }
+
+    /// No plan (or one whose groups are gone): the whole queue is "everything", with no head.
+    private static func unplanned(
+        queue: [QueueRowProjection], entries: [QueueRowEntry], planner: UpNextPlanner
+    ) -> QueuePlanLayout {
+        QueuePlanLayout(
+            head: [], headMeta: "", headShortMeta: "",
+            sections: [], rest: entries, restMeta: "", restShortMeta: "", restOrder: nil, planNames: [],
+            stopsAfterPlan: false,
+            remaining: planner.remainingDuration(of: queue.map(\.episodeID)), total: queue.count
+        )
+    }
+
+    /// The line under the large title.
+    func subtitle(layout: QueuePlanLayout, hasGroups: Bool) -> String {
+        if editMode.isEditing { return "Drag items to reorder" }
+        if layout.hasPlan {
+            if layout.isFinished { return GroupFormat.caughtUpSentence(groupNames: layout.planNames) }
+            return GroupFormat.planSentence(
+                groupNames: layout.planNames, afterPlan: layout.stopsAfterPlan ? .stop : .playEverythingElse
+            )
+        }
+        let summary = GroupFormat.summary(count: layout.total, duration: layout.remaining, long: true)
+        return hasGroups ? "\(summary) · Tap groups to hear them first" : summary
+    }
+
+    /// "A has nothing left to play." / "A and B have nothing left to play."
+    func caughtUpDescription(names: [String]) -> String {
+        guard let last = names.last else { return "" }
+        let list = names.count > 1 ? "\(names.dropLast().joined(separator: ", ")) and \(last)" : last
+        return "\(list) \(names.count > 1 ? "have" : "has") nothing left to play. Show all episodes to keep listening."
+    }
+
+    /// What the bar under the title shows.
+    func groupsBar(groups: GroupLibrary, planner: UpNextPlanner, layout: QueuePlanLayout) -> UpNextGroupsBarModel {
+        let planIDs = Set(layout.sections.map(\.groupID))
+        var chips = layout.sections.map {
+            UpNextGroupsBarModel.Chip(id: $0.groupID, title: $0.name, count: $0.entries.count, order: $0.order, isSelected: true)
+        }
+        var more = 0
+        for group in groups.groups where !planIDs.contains(group.id) {
+            if group.isPinned {
+                chips.append(
+                    .init(
+                        id: group.id, title: group.name, count: planner.summaries[group.id]?.count ?? 0,
+                        order: nil, isSelected: false
+                    )
+                )
+            } else {
+                more += 1
+            }
+        }
+        return UpNextGroupsBarModel(
+            planCount: layout.sections.count,
+            allCount: layout.total,
+            isAllSelected: !layout.hasPlan,
+            chips: chips,
+            moreCount: more
+        )
+    }
 }
+
+/// A queued episode with its place in the whole queue; moves and accessibility positions use that place.
+struct QueueRowEntry: Equatable, Identifiable {
+    let row: QueueRowProjection
+    let index: Int
+    var id: EpisodeID { row.episodeID }
+}
+
+struct QueuePlanSection: Equatable, Identifiable {
+    let groupID: UUID
+    let name: String
+    /// 1-based place in the plan.
+    let order: Int
+    let entries: [QueueRowEntry]
+    /// "3 episodes · 2 h 8 m"
+    let meta: String
+    /// "3 ep · 2 h 8 m", for the player's compact headers.
+    let shortMeta: String
+    var id: UUID { groupID }
+}
+
+/// The queue divided over the plan: the "Playing Next" head, sections in plan order, then everything the plan
+/// doesn't claim.
+struct QueuePlanLayout: Equatable {
+    /// Episodes the listener placed next; empty without a plan. Unnumbered and not movable.
+    let head: [QueueRowEntry]
+    let headMeta: String
+    /// "3 ep · 2 h 8 m", for the player's compact headers.
+    let headShortMeta: String
+    let sections: [QueuePlanSection]
+    let rest: [QueueRowEntry]
+    let restMeta: String
+    /// "3 ep · 2 h 8 m", for the player's compact headers.
+    let restShortMeta: String
+    /// `nil` for the unnumbered "Not in your plan" section and while there is no plan.
+    let restOrder: Int?
+    let planNames: [String]
+    let stopsAfterPlan: Bool
+    let remaining: TimeInterval
+    let total: Int
+
+    var hasPlan: Bool { !sections.isEmpty }
+    /// A plan whose groups have nothing queued.
+    var isFinished: Bool { hasPlan && head.isEmpty && sections.allSatisfy { $0.entries.isEmpty } }
+    var visibleSections: [QueuePlanSection] { sections.filter { !$0.entries.isEmpty } }
+    var lastGroupName: String? { visibleSections.last?.name }
+    /// Queue index of the first everything-else row; moves never go above it.
+    var restFloor: Int { rest.first?.index ?? total }
+    var restTitle: String { stopsAfterPlan ? "Not in your plan" : "Everything else" }
+ }

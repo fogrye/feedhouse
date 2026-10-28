@@ -19,7 +19,8 @@ UI_SCENARIOS = [
     "DownloadsUITests/testDownloadsRetryAndStorageRecovery",
     "PlayerUITests/testExpandedPlayerPlayPauseTransitions",
     "PlayerUITests/testPlayerChapterPickerSelectsAChapterAndSeeksPlayback",
-    "GPodderProtocolUITests/testNextcloudDetailPullAndPlaybackBoundaryPost",
+    "UpNextPlanUITests/testWhatHappensWhenGroupsAreChosenInOrderOnTheUpNextBar",
+    "GPodderProtocolUITests/testNextcloudDetailPullAndQueuedPlaybackPost",
 ]
 
 # Test classes are grouped by scope folder (App, Library, Playback, …) in both iPhone test targets.

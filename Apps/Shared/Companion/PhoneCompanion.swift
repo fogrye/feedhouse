@@ -25,7 +25,8 @@ final class PhoneCompanion {
     /// The episodes in the catalogs the watch has got.
     private var catalogEpisodeIDs: Set<EpisodeID> = []
     /// The pages the watch is pulling, under the generation page 0 returned.
-    private var servedCatalog: (generation: UUID, createdAt: Date, digest: String?, pages: [[CompanionCatalog.Feed]])?
+    private var servedCatalog: (generation: UUID, createdAt: Date, digest: String?, keptFeedIDs: [FeedID],
+                                pages: [[CompanionCatalog.Feed]])?
     private var catalogTask: Task<Void, Never>?
     private var lastPublished: CompanionRemoteSnapshot?
     private var lastPublishedAt = Date.distantPast
@@ -42,8 +43,15 @@ final class PhoneCompanion {
     private static let positionTolerance: TimeInterval = 2
     /// `contentDigest` of the last catalog file the watch received.
     private static let deliveredCatalogDigestKey = "FeedHouse.phone.companion.deliveredCatalogDigest"
+    /// The feeds of the podcasts in groups that keep their newest episodes on the Watch. Read from the observed
+    /// state of groups and followed podcasts, so a change re-cuts the catalog.
+    private let keptFeedIDs: @MainActor () -> [FeedID]
 
-    init(library: LibraryStore, player: PlayerProxy, controller: PlaybackController) {
+    init(
+        library: LibraryStore, player: PlayerProxy, controller: PlaybackController,
+        keptFeedIDs: @escaping @MainActor () -> [FeedID] = { [] }
+    ) {
+        self.keptFeedIDs = keptFeedIDs
         let pendingKey = "FeedHouse.phone.companion.pendingListening"
         let sessionKey = "FeedHouse.phone.companion.session"
         let activeEpisode: @MainActor () -> EpisodeID? = { [weak controller] in controller?.activeEpisodeID }
@@ -248,8 +256,8 @@ final class PhoneCompanion {
         withObservationTracking {
             _ = library.podcasts
             _ = library.recentEpisodeIDs
+            _ = keptFeedIDs()
             _ = player.queue
-            _ = player.prepared
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -436,7 +444,7 @@ final class PhoneCompanion {
     /// 0 asked with the digest this catalog still has answers that nothing changed, and serves no pages.
     private func catalogPage(generation: UUID?, index: Int, known: String?) async -> CompanionReply {
         if generation == nil {
-            guard index == 0, let catalog = try? await library.companionCatalog(perFeed: 10) else {
+            guard index == 0, let catalog = await cutCatalog() else {
                 return CompanionReply(snapshot: nil, error: "iPhone couldn't read the library.")
             }
             // From the whole catalog: a page may lose descriptions.
@@ -446,7 +454,7 @@ final class PhoneCompanion {
             if let known, known == digest {
                 return CompanionReply(snapshot: nil, error: nil, catalogUnchanged: true)
             }
-            servedCatalog = (UUID(), catalog.createdAt, digest, CompanionCatalog.pages(catalog.feeds))
+            servedCatalog = (UUID(), catalog.createdAt, digest, catalog.keptFeedIDs, CompanionCatalog.pages(catalog.feeds))
         }
         guard let served = servedCatalog, generation == nil || served.generation == generation,
               served.pages.indices.contains(index) else {
@@ -454,7 +462,8 @@ final class PhoneCompanion {
         }
         let page = CompanionCatalogPage(
             generation: served.generation, index: index, count: served.pages.count,
-            createdAt: served.createdAt, digest: served.digest, feeds: served.pages[index]
+            createdAt: served.createdAt, digest: served.digest, keptFeedIDs: served.keptFeedIDs,
+            feeds: served.pages[index]
         )
         return CompanionReply(snapshot: nil, error: nil, catalogPage: page)
     }
@@ -464,6 +473,13 @@ final class PhoneCompanion {
         guard digest != catalogDigest else { return }
         catalogDigest = digest
         publishObserved()
+    }
+
+    /// The complete catalog as the iPhone holds it now, with the feeds that stay on the Watch.
+    private func cutCatalog() async -> CompanionCatalog? {
+        guard var catalog = try? await library.companionCatalog(perFeed: 10) else { return nil }
+        catalog.keptFeedIDs = CompanionCatalog.normalized(keptFeedIDs())
+        return catalog
     }
 
     /// The watch coming back into reach gets only what changed; a new install gets everything again.
@@ -480,8 +496,7 @@ final class PhoneCompanion {
         catalogTask?.cancel()
         catalogTask = Task { [weak self] in
             if !immediately { try? await Task.sleep(for: .seconds(5)) }
-            guard !Task.isCancelled, let self,
-                  var catalog = try? await self.library.companionCatalog(perFeed: 10) else { return }
+            guard !Task.isCancelled, let self, var catalog = await self.cutCatalog() else { return }
             let digest = catalog.contentDigest
             catalog.digest = digest
             self.noteCatalogDigest(digest)

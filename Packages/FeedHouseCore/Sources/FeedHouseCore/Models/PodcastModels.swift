@@ -86,6 +86,8 @@ public struct Podcast: Codable, Hashable, Sendable {
 
 }
 
+public enum EpisodeType: String, Codable, Sendable { case full, trailer, bonus }
+
 public struct Episode: Codable, Hashable, Sendable {
     /// The RSS GUID, or the enclosure URL when the feed provides no usable GUID.
     public let guid: String
@@ -98,6 +100,8 @@ public struct Episode: Codable, Hashable, Sendable {
     public let artworkURL: URL?
     public let chapters: [Chapter]
     public let transcripts: [TranscriptLink]
+    /// The feed's `<itunes:episodeType>`; nil when absent or not one of the known values.
+    public let episodeType: EpisodeType?
 
     public init(
         guid: String,
@@ -109,7 +113,8 @@ public struct Episode: Codable, Hashable, Sendable {
         duration: TimeInterval? = nil,
         artworkURL: URL? = nil,
         chapters: [Chapter] = [],
-        transcripts: [TranscriptLink] = []
+        transcripts: [TranscriptLink] = [],
+        episodeType: EpisodeType? = nil
     ) {
         self.guid = guid
         self.title = title
@@ -121,11 +126,12 @@ public struct Episode: Codable, Hashable, Sendable {
         self.artworkURL = artworkURL
         self.chapters = chapters
         self.transcripts = transcripts
+        self.episodeType = episodeType
     }
 
     private enum CodingKeys: String, CodingKey {
         case guid, title, author, description, enclosureURL, publicationDate, duration, artworkURL, chapters
-        case transcripts
+        case transcripts, episodeType
     }
 
     public init(from decoder: Decoder) throws {
@@ -140,7 +146,9 @@ public struct Episode: Codable, Hashable, Sendable {
         artworkURL = try container.decodeIfPresent(URL.self, forKey: .artworkURL)
         chapters = try container.decodeIfPresent([Chapter].self, forKey: .chapters) ?? []
         transcripts = try container.decodeIfPresent([TranscriptLink].self, forKey: .transcripts) ?? []
+        episodeType = try container.decodeIfPresent(EpisodeType.self, forKey: .episodeType)
     }
+
     public func id(for feedID: FeedID) -> EpisodeID {
         EpisodeID(feedID: feedID, guid: guid)
     }

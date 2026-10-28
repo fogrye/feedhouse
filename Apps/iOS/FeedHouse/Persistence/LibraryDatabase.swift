@@ -7,7 +7,7 @@ import SwiftData
 // swiftlint:disable:next type_body_length
 actor LibraryDatabase {
     private typealias StoredPodcastRecord = SchemaV8.StoredPodcastRecord
-    private typealias StoredEpisodeRecord = SchemaV10.StoredEpisodeRecord
+    private typealias StoredEpisodeRecord = SchemaV11.StoredEpisodeRecord
     private typealias StoredPlaybackRecord = SchemaV7.StoredPlaybackRecord
     private typealias StoredSyncMarkerRecord = SchemaV6.StoredSyncMarkerRecord
     private typealias StoredSyncAccountRecord = SchemaV6.StoredSyncAccountRecord
@@ -66,7 +66,7 @@ actor LibraryDatabase {
         saveHook: (@Sendable () throws -> Void)? = nil
     ) throws -> LibraryDatabaseResult<LibrarySnapshot> {
         precondition(openedContext == nil, "LibraryDatabase can only be opened once")
-        let schema = Schema(versionedSchema: SchemaV10.self)
+        let schema = Schema(versionedSchema: SchemaV11.self)
         let configuration: ModelConfiguration
         if inMemory {
             configuration = ModelConfiguration(
@@ -255,6 +255,8 @@ actor LibraryDatabase {
                 #if DEBUG
                 work.savedModels += context.insertedModelsArray.count + context.changedModelsArray.count
                     + context.deletedModelsArray.count
+                work.savedEpisodeRows += (Array(context.insertedModelsArray) + Array(context.changedModelsArray)
+                    + Array(context.deletedModelsArray)).filter { $0 is StoredEpisodeRecord }.count
                 #endif
                 do {
                     try saveHook?()
@@ -1193,7 +1195,8 @@ actor LibraryDatabase {
                 description: CompanionCatalog.plainText(record.episodeDescription, limit: Self.companionDescriptionLimit),
                 enclosureURL: enclosureURL,
                 publicationDate: record.publicationDate, duration: record.duration,
-                artworkURL: record.artworkURL.flatMap(URL.init(string:))
+                artworkURL: record.artworkURL.flatMap(URL.init(string:)),
+                episodeType: record.episodeTypeRaw.flatMap(EpisodeType.init(rawValue:))
             )
         }
         let listening = records.filter { $0.listeningUpdatedAt != nil }.map { ($0.guid, listeningState($0)) }
@@ -1272,6 +1275,7 @@ actor LibraryDatabase {
                 to: record
             )
             Self.assign(\.language, language, to: record)
+            Self.assign(\.episodeTypeRaw, episode.episodeType?.rawValue, to: record)
             insertAlias(
                 kind: "episode", url: episode.enclosureURL,
                 feedID: feedID, target: stableID, known: &knownAliases
@@ -1846,7 +1850,8 @@ actor LibraryDatabase {
             transcriptsData: record.transcriptsData,
             language: record.language,
             generatedChaptersData: record.generatedChaptersData,
-            generatedChaptersOrigin: record.generatedChaptersOrigin.flatMap(ChapterOrigin.init(rawValue:))
+            generatedChaptersOrigin: record.generatedChaptersOrigin.flatMap(ChapterOrigin.init(rawValue:)),
+            episodeType: record.episodeTypeRaw.flatMap(EpisodeType.init(rawValue:))
         )
     }
     private static let fallbackPassNamespace = UUID(uuidString: "8d1c6f3e-5b2a-4c7e-9f10-3a6b2d4e5f71")!
@@ -2513,6 +2518,10 @@ actor LibraryDatabase {
             }
             for episode in rows where !previousIDs.contains(episode.stableID) {
                 result.newEpisodes += 1
+                if let published = episode.publicationDate, let newestPublished, published > newestPublished,
+                   episode.furthestProgress == 0, episode.playedState != true {
+                    result.newEpisodeIDs.append(Self.episodeID(episode))
+                }
                 guard baselineReady && notificationsEnabled && alertsAuthorized
                     && episode.furthestProgress == 0 && episode.playedState != true
                     && (episode.publicationDate == nil || newestPublished == nil

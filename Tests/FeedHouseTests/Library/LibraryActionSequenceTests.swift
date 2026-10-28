@@ -190,6 +190,14 @@ private enum Action: CustomStringConvertible {
     case removeDownload(Ref)
     case keepInterrupted(Bool)
     case relaunch(background: Bool)
+    /// New Group from followed shows (any of which may since have been unfollowed).
+    case createGroup(shows: [Int])
+    /// A chip or Groups sheet row: the group joins the plan and its lineup is queued, or leaves the plan.
+    case togglePlan(group: Int)
+    /// A Group's Play Now.
+    case playGroup(group: Int)
+    case setAfterPlan(stop: Bool)
+    case clearPlan
 
     var description: String {
         switch self {
@@ -222,6 +230,11 @@ private enum Action: CustomStringConvertible {
         case .removeDownload(let ref): "remove the download of \(ref)"
         case .keepInterrupted(let keeps): keeps ? "turn Queue Interrupted Episode on" : "turn Queue Interrupted Episode off"
         case .relaunch(let background): background ? "relaunch after background" : "relaunch after a kill"
+        case .createGroup(let shows): "create a group of shows \(shows)"
+        case .togglePlan(let group): "toggle group \(group) in the plan"
+        case .playGroup(let group): "play group \(group) now"
+        case .setAfterPlan(let stop): stop ? "stop after the plan" : "play everything else after the plan"
+        case .clearPlan: "clear the plan"
         }
     }
 }
@@ -344,6 +357,12 @@ private final class SequenceApp {
     private var shows: [Show]
     private var feedIDs: [FeedID] = []
     private let clock = ManualClock()
+    private let defaultsName = "FeedHouseSequence.\(UUID().uuidString)"
+    private var groups: GroupLibrary!
+    private var planner: UpNextPlanner!
+    private var groupIDs: [UUID] = []
+    /// What the app's feed refresh hands every commit to: live updates, and putting Up Next back in plan order.
+    private var automation: GroupAutomation!
     private var keepsInterrupted: Bool
     private var store: LibraryStore!
     private var engine: ManualPlaybackEngine!
@@ -367,6 +386,10 @@ private final class SequenceApp {
         self.shows = shows
         self.keepsInterrupted = keepsInterrupted
         self.effects = effects
+    }
+
+    deinit {
+        UserDefaults(suiteName: defaultsName)?.removePersistentDomain(forName: defaultsName)
     }
 
     /// Three followed shows of 5–15 episodes, newest first, a few without a date or duration, and a sync account.
@@ -424,6 +447,11 @@ private final class SequenceApp {
             keepsInterruptedEpisode: { [unowned self] _ in keepsInterrupted }, now: { [clock] in clock.now }
         )
         player = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
+        groups = GroupLibrary(defaults: UserDefaults(suiteName: defaultsName)!)
+        planner = UpNextPlanner(groups: groups, library: store, now: { [clock] in clock.now })
+        planner.attach(player: player, controller: controller)
+        automation = GroupAutomation(groups: groups, library: store, now: { [clock] in clock.now })
+        automation.attach(player: player, reorderQueue: { [controller] in controller?.reorderQueue() })
         episodeActions = EpisodeActions(library: store, player: player)
         preparedIdentity = nil
     }
@@ -458,7 +486,7 @@ private final class SequenceApp {
         let queued = queue.randomElement(using: &rng).map(ref) ?? episode
         let show = Int.random(in: 0..<shows.count, using: &rng)
         let duration = store.episode(id: id(episode))?.duration.map(Int.init) ?? 600
-        switch Int.random(in: 0..<110, using: &rng) {
+        switch Int.random(in: 0..<122, using: &rng) {
         case 0..<12: return .play(episode)
         case 12..<14: return .playAt(episode, Int.random(in: 0...duration, using: &rng))
         case 14..<19: return .playQueued(queued)
@@ -492,7 +520,14 @@ private final class SequenceApp {
         case 104..<106:
             let upNext = (0..<Int.random(in: 0...3, using: &rng)).map { _ in ref(all.randomElement(using: &rng)!.id) }
             return .watchSession(episode, upNext: upNext)
-        default: return .relaunch(background: Bool.random(using: &rng))
+        case 106..<110: return .relaunch(background: Bool.random(using: &rng))
+        case 110..<113:
+            let picks = (0..<shows.count).filter { _ in Bool.random(using: &rng) }
+            return .createGroup(shows: picks.isEmpty ? [show] : picks)
+        case 113..<118: return .togglePlan(group: Int.random(in: 0..<4, using: &rng))
+        case 118..<121: return .playGroup(group: Int.random(in: 0..<4, using: &rng))
+        case 121..<122: return .setAfterPlan(stop: Bool.random(using: &rng))
+        default: return .clearPlan
         }
     }
 
@@ -568,7 +603,10 @@ private final class SequenceApp {
         case .dequeue(let ref):
             player.removeQueue(id(ref))
         case let .move(from, to):
-            QueueViewModel().moveQueue(from: IndexSet(integer: from), to: to, player: player)
+            // The list's drag: only Everything else rows move, by offsets within that section.
+            let viewModel = QueueViewModel()
+            let rest = viewModel.planLayout(queue: player.queue, groups: groups, planner: planner).rest
+            viewModel.moveRest(from: IndexSet(integer: from), to: to, rest: rest, player: player)
         case .clearQueue:
             player.clearQueue()
         case .catchUp(let show):
@@ -580,10 +618,11 @@ private final class SequenceApp {
             try await store.unfollow(feedID: feedIDs[show])
         case let .refresh(show, change):
             apply(change, to: show)
-            _ = try await store.commitFeedRefresh(
+            let committed = try await store.commitFeedRefresh(
                 feedID: feedIDs[show], outcome: .modified(podcast(show), FeedResponseMetadata()),
                 at: clock.now, alertsAuthorized: false
             )
+            automation.feedCommitted(newEpisodeIDs: committed.newEpisodeIDs)
         case let .remote(ref, position):
             try await pullRemotePlay(id(ref), position: position)
         case let .companion(ref, position):
@@ -604,13 +643,38 @@ private final class SequenceApp {
             keepsInterrupted = keeps
         case .relaunch(let background):
             if let message = try await relaunch(background: background) { return message }
+        case .createGroup(let showNumbers):
+            guard let group = groups.createGroup(
+                name: "Group \(groupIDs.count + 1)", podcastGUIDs: showNumbers.map { podcast($0).guid }
+            ) else { break }
+            groupIDs.append(group.id)
+        case .togglePlan(let number):
+            if let id = group(number) { planner.togglePlan(id) }
+        case .playGroup(let number):
+            guard let id = group(number) else { break }
+            if let first = planner.lineup(for: id).first { interruption = interrupting(first) }
+            planner.playNow(id)
+        case .setAfterPlan(let stop):
+            planner.setAfterPlan(stop ? .stop : .playEverythingElse)
+        case .clearPlan:
+            planner.clearPlan()
         }
+        // Followed-podcast changes reorder Up Next after the change has landed.
+        for _ in 0 ..< 3 { await Task.yield() }
         if let message = try await settleReportingFailure() { return message }
         effects.record(action, changed: store.snapshotRevision != revision)
         if let message = resumeViolation(after: previousIdentity, explicitStart: explicitStart) { return message }
         if let interruption, let message = interruptionViolation(interruption) { return message }
         forgetInterruptionsTheAppForgot()
+        if let message = planViolation() {
+            return message
+        }
         return try await violation()
+    }
+
+    /// The group an action's number names: the numbers wrap over the groups created so far.
+    private func group(_ number: Int) -> UUID? {
+        groupIDs.isEmpty ? nil : groupIDs[number % groupIDs.count]
     }
 
     private func interrupting(_ target: EpisodeID) -> Interruption? {
@@ -722,6 +786,7 @@ private final class SequenceApp {
         startPlayer()
         interruptedAt = [:]
         if let message = try await settleReportingFailure() { return message }
+        // The queue was in plan order when it was saved, and the player puts it in plan order when it starts again.
         guard self.current == current, self.queue == queue else {
             return "[relaunch] restored \(name(self.current)) + \(self.queue.map(name)), left \(name(current)) + \(queue.map(name))"
         }
@@ -823,6 +888,19 @@ private final class SequenceApp {
         return nil
     }
 
+    /// With a plan, the library's Up Next is exactly the plan's order of itself after every action: the head the
+    /// listener placed next, then each plan group's episodes, then the rest. Data that changes under the queue
+    /// (an episode played, redated or unfollowed) reorders it as it lands.
+    private func planViolation() -> String? {
+        guard !groups.plan.groupIDs.isEmpty else { return nil }
+        let saved = store.session
+        let ordered = planner.order(saved.queue, playing: saved.current)
+        guard ordered != saved.queue else { return nil }
+        return "[plan] Up Next \(saved.queue.map(name)) after \(name(saved.current)) isn't in plan order "
+            + "\(ordered.map(name)) (plan \(groups.plan.groupIDs.count) groups, head \(groups.plan.headEpisodeIDs.count), "
+            + "\(groups.plan.afterPlan == .stop ? "stop" : "everything else"))"
+    }
+
     /// Progress and the player's position stay within the episode.
     private func progressViolation() -> String? {
         for episode in store.allEpisodes
@@ -892,6 +970,7 @@ private final class SequenceApp {
               !ProgressRules.isComplete(position: interruption.position, duration: interruption.duration) else { return nil }
         let previous = interruption.previous
         if interruption.targetWasQueued || interruption.keepsInterrupted {
+            // With a plan the interrupted episode leads Up Next as the listener's "playing next" head.
             if queue.first == previous {
                 interruptedAt[previous] = interruption.position
             } else {

@@ -62,6 +62,8 @@ struct StoredEpisode: Equatable, Sendable {
     let download: DownloadMetadata?
     /// The feed's language, lowercased (for example `en-us`).
     let language: String?
+    /// The feed's `<itunes:episodeType>`; nil when it doesn't say.
+    let episodeType: EpisodeType?
     var isPlayed: Bool { listening.isPlayed }
     var isListened: Bool { listening.isPlayed || listening.furthestPosition > 0 }
 
@@ -111,7 +113,8 @@ struct StoredEpisode: Equatable, Sendable {
         transcriptsData: Data? = nil,
         language: String? = nil,
         generatedChaptersData: Data? = nil,
-        generatedChaptersOrigin: ChapterOrigin? = nil
+        generatedChaptersOrigin: ChapterOrigin? = nil,
+        episodeType: EpisodeType? = nil
     ) {
         self.id = id
         self.title = title
@@ -130,6 +133,7 @@ struct StoredEpisode: Equatable, Sendable {
         self.generatedChaptersOrigin = generatedChaptersOrigin
         transcriptStorage = StoredEpisodeDecodedStorage(data: transcriptsData)
         self.language = language
+        self.episodeType = episodeType
     }
 }
 
@@ -359,6 +363,9 @@ struct FeedEpisodeSummary: Equatable, Sendable {
     let catchUp: Int
     /// The newest of those, which Home offers as the feed's release.
     let newestNew: EpisodeID?
+    /// What a group plays from the feed: the unlistened episodes newer than the newest listened one, newest first and
+    /// including queued or current ones; only the newest episode when none was listened to; empty when unfollowed.
+    let unlistenedRecent: [EpisodeID]
 }
 
 /// The small pool of episodes most screens show, so they don't observe the whole library: each feed's latest
@@ -431,9 +438,14 @@ struct RecentEpisodes: Equatable, Sendable {
         var latest: [EpisodeID] = []
         var newCount = 0
         var newestNew: EpisodeID?
+        var newestEpisode: EpisodeID?
+        var unlistened: [EpisodeID] = []
         var reachedListened = false
+        // Without any listened episode only the newest is kept, so skip collecting the rest (catchUp still counts).
+        let anyListened = followed && episodes.contains(where: RecentEpisodeRules.isListened)
         if followed {
             for (_, episode) in RecentEpisodeRules.newestFirst(Array(episodes)) {
+                if newestEpisode == nil { newestEpisode = episode.id }
                 if latest.count < latestPerFeed { latest.append(episode.id) }
                 if reachedListened {
                     if latest.count == latestPerFeed { break }
@@ -441,9 +453,12 @@ struct RecentEpisodes: Equatable, Sendable {
                 }
                 if RecentEpisodeRules.isListened(episode) {
                     reachedListened = true
-                } else if !scheduled.contains(episode.id) {
-                    newCount += 1
-                    if newestNew == nil { newestNew = episode.id }
+                } else {
+                    if anyListened { unlistened.append(episode.id) }
+                    if !scheduled.contains(episode.id) {
+                        newCount += 1
+                        if newestNew == nil { newestNew = episode.id }
+                    }
                 }
             }
         }
@@ -452,7 +467,8 @@ struct RecentEpisodes: Equatable, Sendable {
             latest: latest,
             new: reachedListened ? newCount : 0,
             catchUp: newCount,
-            newestNew: reachedListened ? newestNew : nil
+            newestNew: reachedListened ? newestNew : nil,
+            unlistenedRecent: reachedListened ? unlistened : newestEpisode.map { [$0] } ?? []
         )
     }
 }
@@ -557,6 +573,8 @@ struct SyncAccountSnapshot: Equatable, Sendable {
 
 struct FeedRefreshCommitResult: Sendable {
     var newEpisodes = 0
+    /// Episodes this refresh inserted that are newer than the feed's newest before it; empty for a feed's first fetch.
+    var newEpisodeIDs: [EpisodeID] = []
     var queuedAlerts = 0
     /// Why new episodes produced no alert; nil when alerts were queued or nothing was new.
     var alertSkipReason: String?
@@ -677,6 +695,8 @@ struct LibraryWork: Equatable, Sendable {
     var snapshotRebuilds = 0
     /// Records inserted, changed or deleted by saves.
     var savedModels = 0
+    /// Episode records among `savedModels`.
+    var savedEpisodeRows = 0
     var fetchCalls = 0
     /// Records of every kind loaded by fetches.
     var rowsFetched = 0

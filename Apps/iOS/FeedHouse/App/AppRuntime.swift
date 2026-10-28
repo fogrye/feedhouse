@@ -9,6 +9,8 @@ final class AppRuntime {
     let libraryStore: LibraryStore
     let gPodderSyncService: GPodderSyncService
     let playbackController: PlaybackController
+    let groupLibrary: GroupLibrary
+    let upNextPlanner: UpNextPlanner
     let playerProxy: PlayerProxy
     let systemAudioBridge: SystemAudioBridge
     let companion: PhoneCompanion
@@ -30,6 +32,8 @@ final class AppRuntime {
         libraryStore: LibraryStore,
         gPodderSyncService: GPodderSyncService,
         playbackController: PlaybackController,
+        groupLibrary: GroupLibrary,
+        upNextPlanner: UpNextPlanner,
         playerProxy: PlayerProxy,
         systemAudioBridge: SystemAudioBridge,
         feedRefreshService: FeedRefreshService,
@@ -46,8 +50,13 @@ final class AppRuntime {
         self.libraryStore = libraryStore
         self.gPodderSyncService = gPodderSyncService
         self.playbackController = playbackController
+        self.groupLibrary = groupLibrary
+        self.upNextPlanner = upNextPlanner
         self.companion = PhoneCompanion(
-            library: libraryStore, player: playerProxy, controller: playbackController
+            library: libraryStore, player: playerProxy, controller: playbackController,
+            keptFeedIDs: { [groupLibrary, libraryStore] in
+                GroupAutomation.keptFeedIDs(groups: groupLibrary.groups, podcasts: libraryStore.podcasts)
+            }
         )
         self.playerProxy = playerProxy
         self.systemAudioBridge = systemAudioBridge
@@ -133,6 +142,11 @@ final class AppRuntime {
             keepsInterruptedEpisode: { PlaybackPreferences.keepsInterruptedEpisode(podcastGUID: $0) }
         )
         let playerProxy = PlayerProxy(controller: playbackController, artworkStore: artworkStore)
+        // After the store opened and fixtures seeded: fixtures write groups into user defaults.
+        let groupLibrary = GroupLibrary()
+        let upNextPlanner = UpNextPlanner(groups: groupLibrary, library: libraryStore)
+        playbackController.queueOrdering = upNextPlanner
+        upNextPlanner.attach(player: playerProxy, controller: playbackController)
         let systemAudioBridge = SystemAudioBridge(controller: playbackController, artworkStore: artworkStore)
 #if DEBUG
         if let scenario, let fixtureEngine {
@@ -164,8 +178,13 @@ final class AppRuntime {
         let maintenance = AppMaintenanceCoordinator(
             library: libraryStore, sync: syncService, feeds: feedRefreshService
         )
-        let downloadAutomation = DownloadAutomation(library: libraryStore, downloads: downloadService)
+        let downloadAutomation = DownloadAutomation(library: libraryStore, downloads: downloadService, groups: groupLibrary)
         feedRefreshService.attachDownloadAutomation(downloadAutomation)
+        let groupAutomation = GroupAutomation(groups: groupLibrary, library: libraryStore)
+        groupAutomation.attach(player: playerProxy, reorderQueue: { [weak playbackController] in
+            playbackController?.reorderQueue()
+        })
+        feedRefreshService.attachGroupAutomation(groupAutomation)
         maintenance.downloadAutomation = downloadAutomation
 #if DEBUG
         // Fixture runs reset download settings; they must not reach the listener's iCloud.
@@ -186,6 +205,7 @@ final class AppRuntime {
             downloadService: downloadService, mediaCache: mediaCache, artworkStore: artworkStore,
             libraryStore: libraryStore,
             gPodderSyncService: syncService, playbackController: playbackController,
+            groupLibrary: groupLibrary, upNextPlanner: upNextPlanner,
             playerProxy: playerProxy, systemAudioBridge: systemAudioBridge,
             feedRefreshService: feedRefreshService, notificationService: notificationService,
             maintenance: maintenance, discoveryClients: discoveryClients,
