@@ -11,8 +11,8 @@ final class DownloadsUITests: FeedHouseUITestCase, @unchecked Sendable {
 
         launch(scenario: "storageFull")
         openDownloadsFromLibrary()
-        XCTAssertTrue(downloadStatus("Storage full").waitForExistence(timeout: 5))
-        retryDownload()
+        XCTAssertTrue(downloadStatus("Waiting for space").waitForExistence(timeout: 5))
+        retryDownloadFromMenu()
         XCTAssertTrue(availableOfflineStatus.waitForExistence(timeout: 5))
     }
 
@@ -21,7 +21,7 @@ final class DownloadsUITests: FeedHouseUITestCase, @unchecked Sendable {
         // The downloaded counterpart is asserted by testSelectRemoveUndoAndSwipeRemove.
         launch(scenario: "offlineUnavailable")
         openDownloadsFromLibrary()
-        XCTAssertTrue(downloadStatus("Download failed · Atlas Signals").waitForExistence(timeout: 5))
+        XCTAssertTrue(downloadStatus("Download failed").waitForExistence(timeout: 5))
     }
 
     @MainActor
@@ -62,15 +62,23 @@ final class DownloadsUITests: FeedHouseUITestCase, @unchecked Sendable {
 
     @MainActor
     private func retryDownload() {
+        // Both download fixtures list a single row. A failed row's trailing control is Retry; it is found by
+        // label because the row's identifier covers the controls inside it.
+        let retry = app.buttons["Retry download of First Coordinates"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 5))
+        XCTAssertTrue(retry.isHittable)
+        retry.tap()
+    }
+
+    /// A row waiting for space keeps the options menu in its trailing slot, with Retry inside it.
+    @MainActor
+    private func retryDownloadFromMenu() {
         let options = app.buttons["Download options for First Coordinates"]
-        // Both download fixtures list a single row.
         XCTAssertTrue(options.waitForExistence(timeout: 5))
         XCTAssertTrue(options.isHittable)
         options.tap()
-
         let retry = app.buttons["downloads.retry"]
         XCTAssertTrue(retry.waitForExistence(timeout: 5))
-        XCTAssertTrue(retry.isHittable)
         retry.tap()
     }
 }

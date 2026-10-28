@@ -102,8 +102,11 @@ final class DownloadsViewModel {
             item.localURL == nil ? .failed : .downloaded
         case .failed(.storageFull):
             .storageBlocked
-        case .failed, .cancelled:
+        case .failed:
             .failed
+        // A stop the listener asked for is not a problem: no warning glyph, Retry stays on the row.
+        case .cancelled:
+            .available
         }
     }
 
@@ -124,11 +127,11 @@ final class DownloadsViewModel {
                 ? joined("File missing", podcastTitle)
                 : joined(podcastTitle, size)
         case .failed(.storageFull):
-            return joined("Storage full", size)
+            return joined("Waiting for space", size)
         case .failed(.missingFile):
             return joined("File missing", podcastTitle)
         case .failed:
-            return joined("Download failed", podcastTitle, size)
+            return joined("Download failed", size)
         case .cancelled:
             return joined("Cancelled", podcastTitle, size)
         }
@@ -153,11 +156,23 @@ final class DownloadsViewModel {
         }
     }
 
+    /// The progress of a transfer that is moving bytes, for the ring with Stop. A waiting one keeps the menu.
+    func transferProgress(_ item: DownloadSnapshot) -> Double? {
+        guard case let .downloading(progress) = item.state, !isWaiting(item) else { return nil }
+        return normalized(progress)
+    }
+
     func canRetry(_ item: DownloadSnapshot) -> Bool {
         switch item.state {
         case .failed, .cancelled: true
         default: false
         }
+    }
+
+    /// Retry takes the trailing slot for a failed or stopped transfer. Waiting for space keeps the menu: the
+    /// fix is freeing storage, not retrying one episode.
+    func showsRetryButton(_ item: DownloadSnapshot) -> Bool {
+        canRetry(item) && item.state != .failed(.storageFull)
     }
 
     func rowIdentifier(for episodeID: EpisodeID) -> String {

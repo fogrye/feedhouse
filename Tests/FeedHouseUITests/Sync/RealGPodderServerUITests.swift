@@ -73,9 +73,9 @@ final class RealGPodderServerUITests: FeedHouseUITestCase, @unchecked Sendable {
         XCTAssertEqual(storedRemote["position"] as? Int, 1_400)
 
         syncGPodderNow()
-        // Played rows offer Replay in the podcast's episode list.
+        // Played rows offer Play Again in the podcast's episode list.
         openLibraryPodcast()
-        let secondPlayed = app.buttons["Replay Second Bearings"]
+        let secondPlayed = app.buttons["Play Again Second Bearings"]
         XCTAssertTrue(secondPlayed.waitForExistence(timeout: 20), "Server-originated progress did not reach the Library")
         openGPodderSettings()
         let repair = app.buttons["sync.repair"]
@@ -87,7 +87,7 @@ final class RealGPodderServerUITests: FeedHouseUITestCase, @unchecked Sendable {
         repair.tap()
         openLibraryPodcast()
         XCTAssertTrue(secondPlayed.waitForExistence(timeout: 20), "Repair must retain server-originated progress")
-        let firstPlayed = app.buttons["Replay First Coordinates"]
+        let firstPlayed = app.buttons["Play Again First Coordinates"]
         XCTAssertTrue(firstPlayed.waitForExistence(timeout: 20), "Full repair must retain locally completed episodes")
     }
 

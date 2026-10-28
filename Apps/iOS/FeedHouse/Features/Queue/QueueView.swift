@@ -48,7 +48,7 @@ struct QueueView: View {
                                     for: row.episodeID, libraryStore: libraryStore
                                 ),
                                 artworkURL: row.artworkURL,
-                                state: .queued,
+                                state: .available,
                                 showsAction: false
                             )
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -71,15 +71,10 @@ struct QueueView: View {
                                 Button {
                                     player.playQueued(row.episodeID)
                                 } label: {
-                                    VStack(spacing: 3) {
-                                        Image(systemName: "forward.frame.fill")
-                                            .font(.system(size: 21, weight: .medium))
-                                        Text("Next").font(.system(size: 10))
-                                    }
-                                    .frame(width: 52, height: 52)
+                                    EpisodeRowActionLabel(state: .available)
                                 }
                                 .buttonStyle(.borderless)
-                                .foregroundStyle(Color.accentColor)
+                                .padding(.trailing, 8)
                                 .accessibilityLabel("Play \(row.title) now")
                                 .accessibilityIdentifier("queue.playQueued")
                             }

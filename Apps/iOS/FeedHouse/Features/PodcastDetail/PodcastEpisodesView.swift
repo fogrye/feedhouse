@@ -193,16 +193,10 @@ struct PodcastEpisodeRows: View {
                 Button {
                     viewModel.primaryAction(for: episode, player: player)
                 } label: {
-                    VStack(spacing: 3) {
-                        Image(systemName: presentation.state.actionSymbol)
-                            .font(.system(size: 21, weight: .medium))
-                        if let caption = presentation.state.actionCaption {
-                            Text(caption).font(.system(size: 10))
-                        }
-                    }
-                    .frame(width: 52, height: 52)
+                    EpisodeRowActionLabel(state: presentation.state)
                 }
                 .buttonStyle(.borderless)
+                .padding(.trailing, 8)
                 .accessibilityLabel(
                     "\(viewModel.primaryLabel(for: episode, state: presentation.state, player: player)) \(episode.title)"
                 )

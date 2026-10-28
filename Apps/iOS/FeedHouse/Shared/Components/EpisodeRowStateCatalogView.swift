@@ -29,6 +29,13 @@ struct EpisodeRowStateCatalogView: View {
                 )
                 .accessibilityIdentifier("episode.row.catalog.inProgress")
                 EpisodeRow(
+                    title: "In Progress + Downloaded",
+                    subtitle: "Today · 30 min left",
+                    artworkURL: artworkURL,
+                    state: .inProgress(progress: 0.4, isDownloaded: true)
+                )
+                .accessibilityIdentifier("episode.row.catalog.inProgress.downloaded")
+                EpisodeRow(
                     title: "Playing",
                     subtitle: "Today · 19 min left",
                     artworkURL: artworkURL,
@@ -37,9 +44,9 @@ struct EpisodeRowStateCatalogView: View {
                 .accessibilityIdentifier("episode.row.catalog.playing")
                 EpisodeRow(
                     title: "Downloading",
-                    subtitle: "Today · 42 min",
+                    subtitle: "Downloading 46% · 42 min",
                     artworkURL: artworkURL,
-                    state: .downloading(progress: 0.7)
+                    state: .downloading(progress: 0.46)
                 )
                 .accessibilityIdentifier("episode.row.catalog.downloading")
                 EpisodeRow(
@@ -51,7 +58,7 @@ struct EpisodeRowStateCatalogView: View {
                 .accessibilityIdentifier("episode.row.catalog.downloaded")
                 EpisodeRow(
                     title: "Played",
-                    subtitle: "Today · 42 min",
+                    subtitle: "Played · Today · 42 min",
                     artworkURL: artworkURL,
                     state: .played
                 )
@@ -65,14 +72,14 @@ struct EpisodeRowStateCatalogView: View {
                 .accessibilityIdentifier("episode.row.catalog.failed")
                 EpisodeRow(
                     title: "Storage Blocked",
-                    subtitle: "Storage full · Today · 42 min",
+                    subtitle: "Waiting for space · 42 min",
                     artworkURL: artworkURL,
                     state: .storageBlocked
                 )
                 .accessibilityIdentifier("episode.row.catalog.storageBlocked")
                 EpisodeRow(
                     title: "Queued",
-                    subtitle: "Today · 42 min",
+                    subtitle: "Up Next · Today · 42 min",
                     artworkURL: artworkURL,
                     state: .queued
                 )

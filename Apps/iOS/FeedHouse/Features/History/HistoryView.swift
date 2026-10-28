@@ -301,15 +301,7 @@ private struct HistoryRow: View {
                 Button {
                     viewModel.play(episode, player: player)
                 } label: {
-                    VStack(spacing: 3) {
-                        Image(systemName: state.actionSymbol)
-                            .font(.system(size: 21, weight: .medium))
-                        if let caption = state.actionCaption {
-                            Text(caption).font(.system(size: 10))
-                        }
-                    }
-                    .foregroundStyle(state.actionColor)
-                    .frame(width: 52, height: 52)
+                    EpisodeRowActionLabel(state: state)
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel("\(state.actionLabel) \(episode.title)")

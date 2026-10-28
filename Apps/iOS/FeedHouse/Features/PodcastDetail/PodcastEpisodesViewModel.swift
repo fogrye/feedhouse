@@ -73,9 +73,8 @@ final class PodcastEpisodeRowsViewModel {
 
     func primaryLabel(for episode: StoredEpisode, state: EpisodeRowState, player: PlayerProxy) -> String {
         switch state {
-        case .queued: "Play Now"
         case .playing: "Pause"
-        case .played: "Replay"
+        case .played: "Play Again"
         default: playLabel(for: episode, player: player)
         }
     }

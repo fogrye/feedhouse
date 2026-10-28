@@ -7,24 +7,32 @@ final class EpisodeRowUITests: FeedHouseUITestCase, @unchecked Sendable {
         launch(scenario: "emptyLibrary")
 
         let states = [
-            (identifier: "available", action: "Play"),
-            (identifier: "inProgress", action: "Play"),
-            (identifier: "playing", action: "Pause"),
-            (identifier: "downloading", action: "Pause"),
-            (identifier: "downloaded", action: "Play"),
-            (identifier: "played", action: "Replay"),
-            (identifier: "failed", action: "Retry"),
-            (identifier: "storageBlocked", action: "Manage"),
-            (identifier: "queued", action: "Next")
+            (identifier: "available", action: "Play", status: "Yesterday"),
+            (identifier: "inProgress", action: "Play", status: "min left"),
+            (identifier: "inProgress.downloaded", action: "Play", status: "min left"),
+            (identifier: "playing", action: "Pause", status: "min left"),
+            (identifier: "downloading", action: "Play", status: "Downloading 46%"),
+            (identifier: "downloaded", action: "Play", status: "Today"),
+            (identifier: "played", action: "Play", status: "Played"),
+            (identifier: "failed", action: "Play", status: "Download failed"),
+            (identifier: "storageBlocked", action: "Play", status: "Waiting for space"),
+            (identifier: "queued", action: "Play", status: "Up Next")
         ]
         for state in states {
             let row = app.descendants(matching: .any)["episode.row.catalog.\(state.identifier)"]
             XCTAssertTrue(row.waitForExistence(timeout: 5), "Missing \(state.identifier) catalog row")
             let value = row.value as? String ?? ""
-            XCTAssertTrue(value.contains(state.identifier))
+            XCTAssertTrue(
+                value.contains(state.identifier),
+                "Missing state key \(state.identifier) in \(value)"
+            )
             XCTAssertTrue(
                 value.contains(state.action),
                 "Missing \(state.action) in \(state.identifier) value"
+            )
+            XCTAssertTrue(
+                value.contains(state.status),
+                "Missing \(state.status) in \(state.identifier) value"
             )
         }
 
@@ -73,7 +81,7 @@ final class EpisodeRowUITests: FeedHouseUITestCase, @unchecked Sendable {
     }
 
     @MainActor
-    func testNinetyFivePercentCurrentEpisodeUsesReplayAction() {
+    func testNinetyFivePercentCurrentEpisodeOffersPlayAgain() {
         launch(scenario: "playerPaused")
         openPlayer()
         let progress = app.sliders["player.progress"]
@@ -83,6 +91,6 @@ final class EpisodeRowUITests: FeedHouseUITestCase, @unchecked Sendable {
 
         minimizePlayer()
         openLibraryPodcast()
-        XCTAssertTrue(app.buttons["Replay First Coordinates"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Play Again First Coordinates"].waitForExistence(timeout: 5))
     }
 }

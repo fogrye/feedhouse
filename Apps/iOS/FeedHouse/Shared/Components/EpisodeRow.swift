@@ -3,7 +3,8 @@ import SwiftUI
 import UIKit
 enum EpisodeRowState: Equatable, Sendable {
     case available
-    case inProgress(progress: Double)
+    /// `isDownloaded` carries the on-device glyph alongside the listening bar: a row shows one status glyph.
+    case inProgress(progress: Double, isDownloaded: Bool = false)
     case playing(progress: Double)
     case downloading(progress: Double)
     case downloaded
@@ -14,7 +15,7 @@ enum EpisodeRowState: Equatable, Sendable {
     var key: String {
         switch self {
         case .available: "available"
-        case .inProgress: "inProgress"
+        case .inProgress(_, let isDownloaded): isDownloaded ? "inProgress.downloaded" : "inProgress"
         case .playing: "playing"
         case .downloading: "downloading"
         case .downloaded: "downloaded"
@@ -46,6 +47,8 @@ struct EpisodeRowPresentation {
         subtitle = resolution.subtitle
     }
     private typealias Resolution = (state: EpisodeRowState, subtitle: String?)
+    /// Priority follows the design: playing, failed, waiting, downloading, Up Next, played, downloaded.
+    /// A row shows one status glyph, so the first match wins and later facts drop out.
     private static func resolve(
         episode: StoredEpisode,
         player: PlayerProxy,
@@ -58,13 +61,15 @@ struct EpisodeRowPresentation {
         if isCurrent, [.loading, .playing, .buffering].contains(player.playback.state) {
             return currentResolution(episode: episode, player: player, duration: duration)
         }
-        if let item = downloads.items[episode.id], case .downloading = item.state,
-           let resolution = downloadResolution(
-               episode: episode,
-               downloads: downloads,
-               duration: duration
-           ) {
+        if isCurrent, case .failed = player.playback.state {
+            return currentResolution(episode: episode, player: player, duration: duration)
+        }
+        if let item = downloads.items[episode.id],
+           let resolution = downloadResolution(item, episode: episode, duration: duration) {
             return resolution
+        }
+        if isQueued {
+            return (.queued, statusAndDate("Up Next", episode, duration))
         }
         // Only the current row may read the clock: every row that reads it re-renders on each tick.
         let position = isCurrent && player.clock.identity?.episodeID == episode.id
@@ -72,25 +77,22 @@ struct EpisodeRowPresentation {
             : episode.progress
         if episode.isPlayed
             || (isCurrent && ProgressRules.isComplete(position: position, duration: episode.duration)) {
-            return (.played, dateAndDuration(episode, duration))
+            return (.played, statusAndDate("Played", episode, duration))
         }
         if isCurrent {
             return currentResolution(episode: episode, player: player, duration: duration)
         }
-        if isQueued {
-            return (.queued, dateAndDuration(episode, duration))
+        let isDownloaded = episode.download != nil
+        if episode.progress > 0 {
+            return (
+                .inProgress(progress: fraction(episode.progress, duration: duration), isDownloaded: isDownloaded),
+                dateAndRemaining(episode, duration, episode.progress)
+            )
         }
-        if let resolution = downloadResolution(
-            episode: episode,
-            downloads: downloads,
-            duration: duration
-        ) {
-            return resolution
-        }
-        if episode.download != nil {
+        if isDownloaded {
             return (.downloaded, dateAndDuration(episode, duration))
         }
-        return libraryState(episode, duration)
+        return (.available, dateAndDuration(episode, duration))
     }
     private static func currentResolution(
         episode: StoredEpisode,
@@ -105,44 +107,37 @@ struct EpisodeRowPresentation {
         case .failed:
             return (.failed, statusAndDate("Playback failed", episode, duration))
         default:
-            return (.inProgress(progress: fraction), dateAndRemaining(episode, duration, position))
-        }
-    }
-    private static func downloadResolution(
-        episode: StoredEpisode,
-        downloads: DownloadService,
-        duration: TimeInterval?
-    ) -> Resolution? {
-        guard let item = downloads.items[episode.id] else { return nil }
-        switch item.state {
-        case .queued:
-            return (.queued, dateAndDuration(episode, duration))
-        case .downloading(let progress):
-            return (.downloading(progress: clamped(progress)), dateAndDuration(episode, duration))
-        case .downloaded:
-            return (.downloaded, dateAndDuration(episode, duration))
-        case .failed(.storageFull):
-            return (.storageBlocked, statusAndDate("Storage full", episode, duration))
-        case .failed:
-            return (.failed, statusAndDate("Download failed", episode, duration))
-        case .cancelled:
-            return libraryState(episode, duration)
-        }
-    }
-    private static func libraryState(
-        _ episode: StoredEpisode,
-        _ duration: TimeInterval?
-    ) -> Resolution {
-        if episode.isPlayed {
-            return (.played, dateAndDuration(episode, duration))
-        }
-        if episode.progress > 0 {
             return (
-                .inProgress(progress: fraction(episode.progress, duration: duration)),
-                dateAndRemaining(episode, duration, episode.progress)
+                .inProgress(progress: fraction, isDownloaded: episode.download != nil),
+                dateAndRemaining(episode, duration, position)
             )
         }
-        return (.available, dateAndDuration(episode, duration))
+    }
+    /// Only the download facts that outrank the rest: a transfer or a problem. A finished or cancelled
+    /// download falls through to the episode's own state.
+    private static func downloadResolution(
+        _ item: DownloadSnapshot,
+        episode: StoredEpisode,
+        duration: TimeInterval?
+    ) -> Resolution? {
+        switch item.state {
+        case .queued:
+            return (.downloading(progress: 0), statusAndDuration("Waiting to download", duration))
+        case .downloading(let progress):
+            // No bytes yet: the transfer waits its turn (or for Wi-Fi), as on the Downloads screen.
+            guard item.bytesWritten > 0 else {
+                return (.downloading(progress: 0), statusAndDuration("Waiting to download", duration))
+            }
+            let value = clamped(progress)
+            let percent = Int((value * 100).rounded())
+            return (.downloading(progress: value), statusAndDuration("Downloading \(percent)%", duration))
+        case .failed(.storageFull):
+            return (.storageBlocked, statusAndDuration("Waiting for space", duration))
+        case .failed:
+            return (.failed, statusAndDate("Download failed", episode, duration))
+        case .downloaded, .cancelled:
+            return nil
+        }
     }
     private static func duration(_ value: TimeInterval?) -> TimeInterval? {
         guard let value, value.isFinite, value > 0 else { return nil }
@@ -176,6 +171,9 @@ struct EpisodeRowPresentation {
         _ status: String, _ episode: StoredEpisode, _ duration: TimeInterval?
     ) -> String {
         [status, dateAndDuration(episode, duration)].compactMap { $0 }.joined(separator: " · ")
+    }
+    private static func statusAndDuration(_ status: String, _ duration: TimeInterval?) -> String {
+        [status, duration.map { "\(Int(ceil($0 / 60))) min" }].compactMap { $0 }.joined(separator: " · ")
     }
     static func dateAndDuration(_ episode: StoredEpisode, _ duration: TimeInterval?) -> String? {
         let validDuration = Self.duration(duration)
@@ -256,6 +254,11 @@ struct EpisodeRow: View {
                     HStack(spacing: 4) {
                         if state.isPlaying {
                             PlayingBarsView()
+                        } else if let statusSymbol {
+                            Image(systemName: statusSymbol)
+                                .font(.subheadline)
+                                .foregroundStyle(state.statusColor)
+                                .accessibilityHidden(true)
                         }
                         Text(subtitle)
                             .font(.subheadline)
@@ -267,9 +270,7 @@ struct EpisodeRow: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if showsAction {
-                stateAction
-                    .foregroundStyle(state.actionColor)
-                    .frame(width: 44, height: 52)
+                EpisodeRowActionLabel(state: state)
             }
         }
         .padding(.leading, layout.leading)
@@ -292,6 +293,11 @@ struct EpisodeRow: View {
         .accessibilityLabel(title)
         .accessibilityValue(rowAccessibilityValue)
     }
+    /// The compact layout is the Downloads list, where progress lives in the trailing ring and waiting reads
+    /// as plain words, so only problems keep a glyph there.
+    private var statusSymbol: String? {
+        layout == .compact && !state.isProblem ? nil : state.statusSymbol
+    }
     private var rowAccessibilityValue: String {
         [state.accessibilityValue, subtitle, showsAction ? state.actionLabel : nil]
             .compactMap { $0 }
@@ -309,24 +315,24 @@ struct EpisodeRow: View {
         }
         .frame(height: 3)
     }
-    @ViewBuilder
-    private var stateAction: some View {
-        VStack(spacing: 3) {
-            Image(systemName: state.actionSymbol)
-                .font(.system(size: 21, weight: .medium))
-            if let caption = state.actionCaption {
-                Text(caption)
-                    .font(.system(size: 10))
-            }
-        }
-        .accessibilityLabel(state.actionLabel)
+}
+/// The one trailing action of an episode row: Play, or Pause while it plays. The same glyph, size and
+/// place on every row; the row's status lives in its subtitle.
+struct EpisodeRowActionLabel: View {
+    let state: EpisodeRowState
+    var body: some View {
+        Image(systemName: state.actionSymbol)
+            .font(.system(size: 21, weight: .medium))
+            .foregroundStyle(Color.accentColor)
+            .frame(width: 44, height: 44)
+            .accessibilityLabel(state.actionLabel)
     }
 }
 extension EpisodeRowState {
-    /// Listening progress for the row's bar. A download shows its own progress in the action caption instead.
+    /// Listening progress for the row's bar. Download progress is words in the subtitle instead.
     var progress: Double? {
         switch self {
-        case .inProgress(let progress), .playing(let progress):
+        case .inProgress(let progress, _), .playing(let progress):
             progress.isFinite ? min(max(progress, 0), 1) : 0
         default:
             nil
@@ -336,44 +342,31 @@ extension EpisodeRowState {
         if case .playing = self { return true }
         return false
     }
-    var actionSymbol: String {
+    var isProblem: Bool {
         switch self {
-        case .failed: "arrow.counterclockwise"
-        case .storageBlocked: "externaldrive.badge.exclamationmark"
-        case .queued: "forward.frame.fill"
-        case .playing: "pause.fill"
-        case .downloading: "pause.circle"
-        case .played: "arrow.uturn.backward"
-        case .downloaded: "play.circle"
-        case .available, .inProgress: "play.fill"
+        case .failed, .storageBlocked: true
+        default: false
         }
     }
-    var actionLabel: String {
+    var actionSymbol: String { isPlaying ? "pause.fill" : "play.fill" }
+    var actionLabel: String { isPlaying ? "Pause" : "Play" }
+    /// The glyph before the subtitle; the playing equalizer replaces it for `.playing`.
+    var statusSymbol: String? {
         switch self {
-        case .available, .inProgress, .downloaded: "Play"
-        case .playing, .downloading: "Pause"
-        case .played: "Replay"
-        case .failed: "Retry"
-        case .storageBlocked: "Manage"
-        case .queued: "Next"
+        case .failed, .storageBlocked: "exclamationmark.triangle"
+        case .downloading: "arrow.down.circle"
+        case .downloaded, .inProgress(_, isDownloaded: true): "arrow.down.circle.fill"
+        case .played: "checkmark"
+        case .queued: "list.bullet"
+        case .available, .playing, .inProgress: nil
         }
     }
-    var actionCaption: String? {
-        switch self {
-        case .available, .inProgress, .playing: nil
-        case .downloaded: "Play"
-        case .played: "Replay"
-        case .queued: "Next"
-        case .downloading(let progress): "\(Int((min(max(progress, 0), 1) * 100).rounded()))%"
-        case .failed: "Retry"
-        case .storageBlocked: "Manage"
-        }
-    }
-    var actionColor: Color {
+    var statusColor: Color {
         switch self {
         case .failed: .red
         case .storageBlocked: .brown
-        default: .accentColor
+        case .downloading: .accentColor
+        default: .secondary
         }
     }
     var subtitleColor: Color {

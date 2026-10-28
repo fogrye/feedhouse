@@ -48,7 +48,7 @@ final class AppShellUITests: FeedHouseUITestCase, @unchecked Sendable {
         XCTAssertTrue(podcast.waitForExistence(timeout: 5))
         podcast.tap()
 
-        let replay = app.buttons["Replay First Coordinates"]
+        let replay = app.buttons["Play Again First Coordinates"]
         XCTAssertTrue(replay.waitForExistence(timeout: 10))
         attachScreenshot(named: "Delayed-save committed played row")
     }

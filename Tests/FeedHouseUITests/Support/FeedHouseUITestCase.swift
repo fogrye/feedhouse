@@ -308,7 +308,7 @@ class FeedHouseUITestCase: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(app.descendants(matching: .any)["downloads.list"].waitForExistence(timeout: 5))
     }
 
-    /// A Downloads row subtitle, matched by its leading status or podcast ("Storage full · 52 MB").
+    /// A Downloads row subtitle, matched by its leading status or podcast ("Waiting for space · 52 MB").
     @MainActor
     func downloadStatus(_ prefix: String) -> XCUIElement {
         app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch

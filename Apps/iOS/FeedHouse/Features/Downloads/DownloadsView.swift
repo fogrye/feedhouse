@@ -221,6 +221,11 @@ struct DownloadsView: View {
                 showsAction: false,
                 layout: .compact
             )
+            .contextMenu {
+                if !viewModel.isSelecting {
+                    rowActions(for: item, episode: episode)
+                }
+            }
 
             if viewModel.isSelecting {
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
@@ -229,6 +234,29 @@ struct DownloadsView: View {
                     .frame(width: 44, height: 44)
                     .padding(.trailing, 4)
                     .accessibilityHidden(true)
+            } else if let progress = viewModel.transferProgress(item) {
+                Button {
+                    downloads.cancel(item.episodeID)
+                } label: {
+                    DownloadProgressRing(progress: progress)
+                        .frame(width: 44, height: 44)
+                }
+                .buttonStyle(.borderless)
+                .padding(.trailing, 4)
+                .accessibilityLabel("Stop download of \(title)")
+                .accessibilityIdentifier("downloads.stop")
+            } else if viewModel.showsRetryButton(item), episode != nil {
+                Button {
+                    downloads.retry(item.episodeID)
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 17, weight: .medium))
+                        .frame(width: 44, height: 44)
+                }
+                .buttonStyle(.borderless)
+                .padding(.trailing, 4)
+                .accessibilityLabel("Retry download of \(title)")
+                .accessibilityIdentifier("downloads.retry")
             } else {
                 Menu {
                     rowActions(for: item, episode: episode)
@@ -348,6 +376,25 @@ struct DownloadsView: View {
         .glassEffect(.regular, in: Capsule())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("downloads.removedToast")
+    }
+}
+
+/// A moving transfer's trailing control: progress around the ring, Stop in the middle.
+private struct DownloadProgressRing: View {
+    let progress: Double
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(Color(uiColor: .tertiarySystemFill), lineWidth: 3)
+            Circle()
+                .trim(from: 0, to: progress)
+                .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+            RoundedRectangle(cornerRadius: 2)
+                .fill(Color.accentColor)
+                .frame(width: 10, height: 10)
+        }
+        .frame(width: 30, height: 30)
     }
 }
 

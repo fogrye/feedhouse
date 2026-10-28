@@ -222,20 +222,11 @@ struct HomeView: View {
                 Button {
                     viewModel.play(episode.id, player: player)
                 } label: {
-                    VStack(spacing: 3) {
-                        Image(systemName: presentation.state.actionSymbol)
-                            .font(.system(size: 21, weight: .medium))
-                        if let caption = presentation.state.actionCaption {
-                            Text(caption).font(.system(size: 10))
-                        }
-                    }
-                    .foregroundStyle(presentation.state.actionColor)
-                    .frame(width: 52, height: 52)
+                    EpisodeRowActionLabel(state: presentation.state)
                 }
                 .buttonStyle(.borderless)
-                .accessibilityLabel(
-                    "\(presentation.state == .queued ? "Play Now" : presentation.state.actionLabel) \(episode.title)"
-                )
+                .padding(.trailing, 8)
+                .accessibilityLabel("\(presentation.state.actionLabel) \(episode.title)")
             }
         }
     }

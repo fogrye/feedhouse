@@ -124,7 +124,7 @@ private extension PlayerQueueView {
                     title: row.title,
                     subtitle: viewModel.queueSubtitle(for: row.episodeID, libraryStore: libraryStore),
                     artworkURL: row.artworkURL,
-                    state: .queued,
+                    state: .available,
                     showsAction: false
                 )
             }
