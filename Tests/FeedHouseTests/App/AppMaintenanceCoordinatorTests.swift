@@ -303,4 +303,5 @@ private actor MaintenanceTransport: GPodderTransport {
         actionUploads += 1
         return .init(rewrites: [], serverTimestamp: 1)
     }
+    func logout() async {}
 }

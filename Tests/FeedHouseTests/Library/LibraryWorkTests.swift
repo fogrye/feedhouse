@@ -208,6 +208,27 @@ final class LibraryWorkTests: XCTestCase {
         }
     }
 
+    /// With a standard sync account a transition also queues a file action; that stays bounded.
+    @MainActor
+    func testRecordingAndRemovingADownloadWithASyncAccount() async throws {
+        try await assertWorkIndependentOfLibrarySize { store, feedID in
+            let generation = UUID()
+            _ = try await store.commitSyncBaseline(
+                configuration: GPodderConfiguration(
+                    serverURL: URL(string: "https://sync.example.com")!, username: "listener", deviceID: "phone"
+                ),
+                generation: generation, credentialKey: "account.\(generation.uuidString).secret",
+                serverKindRaw: "standard", actionCursorSupported: true,
+                subscriptions: GPodderSubscriptionPullResult(add: [], remove: [], timestamp: 1),
+                actions: GPodderEpisodeActionPullResult(actions: [], serverTimestamp: 1),
+                activeEpisodeID: nil, at: self.start
+            )
+            await store.resetWork()
+            try await store.recordDownload(episodeID: EpisodeID(feedID: feedID, guid: "e12"), relativePath: "d/e12", byteCount: 1)
+            try await store.removeDownload(episodeID: EpisodeID(feedID: feedID, guid: "e12"))
+        }
+    }
+
     @MainActor
     func testStoringGeneratedChapters() async throws {
         try await assertWorkIndependentOfLibrarySize { store, feedID in

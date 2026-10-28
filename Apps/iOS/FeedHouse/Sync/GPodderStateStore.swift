@@ -74,9 +74,16 @@ enum GPodderStateStoreError: Error, Equatable {
 
 protocol GPodderSecretStoring: Sendable {
     func value(for key: String) throws -> String?
-    func set(_ value: String, for key: String) throws
+    /// `thisDeviceOnly` keeps the value out of backups that restore onto another device.
+    func set(_ value: String, for key: String, thisDeviceOnly: Bool) throws
     func removeValue(for key: String) throws
     func keys(withPrefix prefix: String) throws -> [String]
+}
+
+extension GPodderSecretStoring {
+    func set(_ value: String, for key: String) throws {
+        try set(value, for: key, thisDeviceOnly: false)
+    }
 }
 
 final class GPodderKeychain: GPodderSecretStoring, @unchecked Sendable {
@@ -103,12 +110,14 @@ final class GPodderKeychain: GPodderSecretStoring, @unchecked Sendable {
         return value
     }
 
-    func set(_ value: String, for key: String) throws {
+    func set(_ value: String, for key: String, thisDeviceOnly: Bool) throws {
         let data = Data(value.utf8)
         let query = itemQuery(for: key)
         let attributes: [String: Any] = [
             kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock
+            kSecAttrAccessible as String: thisDeviceOnly
+                ? kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+                : kSecAttrAccessibleAfterFirstUnlock
         ]
         let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
         if status == errSecItemNotFound {
@@ -161,6 +170,8 @@ actor GPodderStateStore {
         static let serverURL = "gpodder.serverURL"
         static let username = "gpodder.username"
         static let deviceID = "gpodder.deviceID"
+        /// Keychain key of this phone's server device ID; outside `account.` so credential cleanup keeps it.
+        static let secretDeviceID = "device.id"
         static let password = "password"
         static let appToken = "appToken"
         static let actionImportVersion = "gpodder.actionImportVersion"
@@ -195,14 +206,23 @@ actor GPodderStateStore {
         URL.applicationSupportDirectory.appendingPathComponent("GPodder", isDirectory: true)
     }
 
-    func candidateDeviceID() -> String {
-        if let deviceID = defaults.string(forKey: Key.deviceID) {
+    /// This phone's server device ID. The Keychain survives a reinstall, so the same server device is reused;
+    /// an ID from before the Keychain was used (UserDefaults) is adopted so existing installs keep theirs.
+    func candidateDeviceID() throws -> String {
+        if let deviceID = try secrets.value(for: Key.secretDeviceID) {
             return deviceID
         }
-        let deviceID = UUID().uuidString.lowercased()
-        defaults.set(deviceID, forKey: Key.deviceID)
+        let deviceID = defaults.string(forKey: Key.deviceID) ?? UUID().uuidString.lowercased()
+        try secrets.set(deviceID, for: Key.secretDeviceID, thisDeviceOnly: true)
         return deviceID
     }
+
+    /// Records the connected account's device ID for later reinstalls. Best effort: a Keychain failure changes nothing.
+    func rememberDeviceIDIfMissing(_ deviceID: String) {
+        guard (try? secrets.value(for: Key.secretDeviceID)) == nil else { return }
+        try? secrets.set(deviceID, for: Key.secretDeviceID, thisDeviceOnly: true)
+    }
+
     /// Legacy global values are read only while importing an existing account.
     func credentials() throws -> GPodderCredentials {
         GPodderCredentials(

@@ -332,6 +332,209 @@ final class LibraryStoreSyncTests: XCTestCase {
         XCTAssertNotEqual(library.episode(id: id)?.listening.passID, originalPass)
     }
 
+    // MARK: Download and delete file actions
+
+    @MainActor
+    private func connect(_ library: LibraryStore, kind: String = "standard") async throws -> UUID {
+        let generation = UUID()
+        _ = try await library.commitSyncBaseline(
+            configuration: configuration, generation: generation,
+            credentialKey: "account.\(generation.uuidString).secret", serverKindRaw: kind,
+            actionCursorSupported: true,
+            subscriptions: GPodderSubscriptionPullResult(add: [], remove: [], timestamp: 1),
+            actions: GPodderEpisodeActionPullResult(actions: [], serverTimestamp: 1),
+            activeEpisodeID: nil, at: Date()
+        )
+        return generation
+    }
+
+    @MainActor
+    private func playbackActions(_ library: LibraryStore, _ generation: UUID)
+        async throws -> (id: UUID, actions: [[String: Any]])? {
+        guard let batch = try await library.captureSyncBatch(
+            domain: .playback, limit: 100, expectedGeneration: generation
+        ) else { return nil }
+        let actions = try XCTUnwrap(JSONSerialization.jsonObject(with: batch.body) as? [[String: Any]])
+        return (batch.id, actions)
+    }
+
+    @MainActor
+    func testDownloadThenRemovalQueuesCoalescedFileActionsWithoutTouchingListening() async throws {
+        let library = try await LibraryStore.open(storeURL: storeURL)
+        let followed = try await library.follow(localPodcast)
+        let feedID = try XCTUnwrap(followed.newFeedID)
+        let id = EpisodeID(feedID: feedID, guid: "local")
+        let generation = try await connect(library)
+        let before = try XCTUnwrap(library.episode(id: id)).listening
+
+        try await library.recordDownload(episodeID: id, relativePath: "d/local", byteCount: 5)
+        let first = try await playbackActions(library, generation)
+        let download = try XCTUnwrap(first)
+        XCTAssertEqual(download.actions.count, 1)
+        XCTAssertEqual(download.actions.first?["action"] as? String, "download")
+        XCTAssertEqual(download.actions.first?["device"] as? String, "phone")
+        XCTAssertEqual(download.actions.first?["guid"] as? String, "local")
+        let stamp = try XCTUnwrap(download.actions.first?["timestamp"] as? String)
+        XCTAssertNotNil(
+            stamp.range(of: #"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$"#, options: .regularExpression),
+            "timestamp must be plain UTC without a zone suffix: \(stamp)"
+        )
+        try await library.acknowledgeSyncBatch(batchID: download.id, rewrites: [:], expectedGeneration: generation)
+        let afterAck = try await playbackActions(library, generation)
+        XCTAssertNil(afterAck)
+
+        try await library.recordDownload(episodeID: id, relativePath: "d/local", byteCount: 5)
+        try await library.removeDownload(episodeID: id)
+        try await library.recordDownload(episodeID: id, relativePath: "d/local2", byteCount: 6)
+        try await library.removeDownload(episodeID: id)
+        let second = try await playbackActions(library, generation)
+        let removal = try XCTUnwrap(second)
+        XCTAssertEqual(removal.actions.map { $0["action"] as? String }, ["delete"])
+        XCTAssertEqual(removal.actions.first?["device"] as? String, "phone")
+
+        let after = try XCTUnwrap(library.episode(id: id)).listening
+        XCTAssertEqual(after, before)
+    }
+
+    @MainActor
+    func testFileActionBatchesNeverExceedTheActionLimitAndCoverEveryEpisodeOnce() async throws {
+        let library = try await LibraryStore.open(inMemory: true)
+        let guids = (0..<60).map { "ep\($0)" }
+        let followed = try await library.follow(Podcast(
+            requestedURL: feedURL, effectiveURL: feedURL, title: "Many",
+            episodes: guids.map {
+                Episode(guid: $0, title: $0, enclosureURL: URL(string: "https://example.com/\($0).mp3")!,
+                        duration: 80)
+            }
+        ))
+        let feedID = try XCTUnwrap(followed.newFeedID)
+        let generation = try await connect(library)
+        for guid in guids {
+            try await library.setPlayed(EpisodeID(feedID: feedID, guid: guid), isPlayed: true)
+        }
+        while let listening = try await playbackActions(library, generation) {
+            try await library.acknowledgeSyncBatch(
+                batchID: listening.id, rewrites: [:], expectedGeneration: generation
+            )
+        }
+        for guid in guids {
+            try await library.recordDownload(
+                episodeID: EpisodeID(feedID: feedID, guid: guid), relativePath: "d/\(guid)", byteCount: 1
+            )
+        }
+        var downloaded: [String] = []
+        var batches = 0
+        while let batch = try await playbackActions(library, generation) {
+            batches += 1
+            XCTAssertLessThanOrEqual(batch.actions.count, 100)
+            for (index, action) in batch.actions.enumerated() where action["action"] as? String == "download" {
+                let guid = try XCTUnwrap(action["guid"] as? String)
+                downloaded.append(guid)
+                XCTAssertLessThan(index + 1, batch.actions.count)
+                let next = batch.actions[index + 1]
+                XCTAssertEqual(next["action"] as? String, "play")
+                XCTAssertEqual(next["guid"] as? String, guid)
+            }
+            try await library.acknowledgeSyncBatch(
+                batchID: batch.id, rewrites: [:], expectedGeneration: generation
+            )
+        }
+        XCTAssertGreaterThan(batches, 1)
+        XCTAssertEqual(downloaded.sorted(), guids.sorted())
+    }
+
+    @MainActor
+    func testNoFileActionWithoutStandardAccountOrSubscription() async throws {
+        // No account.
+        let bare = try await LibraryStore.open(inMemory: true)
+        let bareFollowed = try await bare.follow(localPodcast)
+        let bareFeed = try XCTUnwrap(bareFollowed.newFeedID)
+        let bareID = EpisodeID(feedID: bareFeed, guid: "local")
+        try await bare.recordDownload(episodeID: bareID, relativePath: "d/local", byteCount: 1)
+        try await bare.removeDownload(episodeID: bareID)
+        let connectedLater = try await connect(bare)
+        let none = try await playbackActions(bare, connectedLater)
+        XCTAssertNil(none)
+
+        // Nextcloud account.
+        let nextcloud = try await LibraryStore.open(inMemory: true)
+        let ncFollowed = try await nextcloud.follow(localPodcast)
+        let ncFeed = try XCTUnwrap(ncFollowed.newFeedID)
+        let ncID = EpisodeID(feedID: ncFeed, guid: "local")
+        let ncGeneration = try await connect(nextcloud, kind: "nextcloud")
+        try await nextcloud.recordDownload(episodeID: ncID, relativePath: "d/local", byteCount: 1)
+        let ncNone = try await playbackActions(nextcloud, ncGeneration)
+        XCTAssertNil(ncNone)
+
+        // Unsubscribed podcast and an unchanged path.
+        let library = try await LibraryStore.open(inMemory: true)
+        let followed = try await library.follow(localPodcast)
+        let feedID = try XCTUnwrap(followed.newFeedID)
+        let id = EpisodeID(feedID: feedID, guid: "local")
+        let generation = try await connect(library)
+        try await library.recordDownload(episodeID: id, relativePath: "d/local", byteCount: 1)
+        let queued = try await playbackActions(library, generation)
+        let batch = try XCTUnwrap(queued)
+        try await library.acknowledgeSyncBatch(batchID: batch.id, rewrites: [:], expectedGeneration: generation)
+        try await library.recordDownload(episodeID: id, relativePath: "d/local", byteCount: 1)
+        let same = try await playbackActions(library, generation)
+        XCTAssertNil(same)
+        try await library.removeDownload(episodeID: id)
+        let removed = try await playbackActions(library, generation)
+        let removal = try XCTUnwrap(removed)
+        try await library.acknowledgeSyncBatch(batchID: removal.id, rewrites: [:], expectedGeneration: generation)
+        try await library.unfollow(feedID: feedID)
+        try await library.recordDownload(episodeID: id, relativePath: "d/local", byteCount: 1)
+        let unsubscribed = try await playbackActions(library, generation)
+        XCTAssertNil(unsubscribed)
+    }
+
+    @MainActor
+    func testFileActionReassertsListeningStateAndIsRemovedOnAcknowledge() async throws {
+        let library = try await LibraryStore.open(storeURL: storeURL)
+        let followed = try await library.follow(localPodcast)
+        let feedID = try XCTUnwrap(followed.newFeedID)
+        let id = EpisodeID(feedID: feedID, guid: "local")
+        let otherOutcome = try await library.follow(Podcast(
+            requestedURL: remoteURL, effectiveURL: remoteURL, title: "Other", episodes: [
+                Episode(guid: "fresh", title: "Fresh",
+                        enclosureURL: URL(string: "https://example.net/fresh.mp3")!, duration: 60)
+            ]
+        ))
+        let untouchedFeed = try XCTUnwrap(otherOutcome.newFeedID)
+        let untouched = EpisodeID(feedID: untouchedFeed, guid: "fresh")
+        let generation = try await connect(library)
+
+        let selected = try await library.selectPlaybackEpisode(id)
+        let selection = try XCTUnwrap(selected)
+        let metadata = PlaybackSessionMetadata(queue: [], rate: 1, sleepDeadline: nil, sleepEndEpisode: nil)
+        try await library.enqueuePlaybackCheckpoint(PlaybackCheckpoint(
+            token: selection.token, position: 35, mediaDuration: 80,
+            occurredAt: Date().addingTimeInterval(-10), reason: .pause
+        ), metadata: metadata).value
+        let listening = try await playbackActions(library, generation)
+        let listeningBatch = try XCTUnwrap(listening)
+        try await library.acknowledgeSyncBatch(
+            batchID: listeningBatch.id, rewrites: [:], expectedGeneration: generation
+        )
+
+        try await library.recordDownload(episodeID: id, relativePath: "d/local", byteCount: 1)
+        try await library.recordDownload(episodeID: untouched, relativePath: "d/fresh", byteCount: 1)
+        let captured = try await playbackActions(library, generation)
+        let batch = try XCTUnwrap(captured)
+        let local = batch.actions.filter { $0["guid"] as? String == "local" }
+        XCTAssertEqual(local.map { $0["action"] as? String }, ["download", "play"])
+        XCTAssertEqual(local.last?["position"] as? Int, 35)
+        XCTAssertEqual(local.last?["total"] as? Int, 80)
+        XCTAssertEqual(local.last?["device"] as? String, "phone")
+        let fresh = batch.actions.filter { $0["guid"] as? String == "fresh" }
+        XCTAssertEqual(fresh.map { $0["action"] as? String }, ["download"])
+
+        try await library.acknowledgeSyncBatch(batchID: batch.id, rewrites: [:], expectedGeneration: generation)
+        let drained = try await playbackActions(library, generation)
+        XCTAssertNil(drained)
+    }
+
     private var configuration: GPodderConfiguration {
         GPodderConfiguration(serverURL: serverURL, username: "listener", deviceID: "phone")
     }

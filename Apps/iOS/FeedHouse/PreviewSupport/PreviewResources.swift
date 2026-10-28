@@ -48,7 +48,7 @@ final class PreviewSecrets: GPodderSecretStoring, @unchecked Sendable {
     func value(for key: String) throws -> String? {
         lock.withLock { values[key] }
     }
-    func set(_ value: String, for key: String) throws {
+    func set(_ value: String, for key: String, thisDeviceOnly _: Bool) throws {
         lock.withLock { values[key] = value }
     }
     func removeValue(for key: String) throws {

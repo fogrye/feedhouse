@@ -90,8 +90,10 @@ struct GPodderEpisodeAction: Codable, Equatable, Identifiable, Sendable {
         try container.encodeIfPresent(guid, forKey: .guid)
         try container.encode(action, forKey: .action)
         if let timestamp {
+            // goPodder stores NULL for timestamps with a zone suffix or fractional seconds; the gpodder events
+            // spec example and AntennaPod send plain UTC `yyyy-MM-ddTHH:mm:ss`, which every server accepts.
             try container.encode(
-                ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: TimeInterval(timestamp))),
+                Date(timeIntervalSince1970: TimeInterval(timestamp)).formatted(Self.wireTimestamp),
                 forKey: .timestamp
             )
         }
@@ -100,6 +102,11 @@ struct GPodderEpisodeAction: Codable, Equatable, Identifiable, Sendable {
         try container.encodeIfPresent(total, forKey: .total)
         try container.encodeIfPresent(device, forKey: .device)
     }
+
+    /// UTC `yyyy-MM-ddTHH:mm:ss`: no zone suffix and no fractional seconds.
+    private static let wireTimestamp = Date.ISO8601FormatStyle(timeZone: .gmt)
+        .year().month().day().dateSeparator(.dash).dateTimeSeparator(.standard)
+        .time(includingFractionalSeconds: false).timeSeparator(.colon)
 }
 extension GPodderEpisodeAction {
     func with(podcast: String? = nil, device: String? = nil) -> GPodderEpisodeAction {

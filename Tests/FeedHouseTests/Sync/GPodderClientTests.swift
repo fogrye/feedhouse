@@ -201,6 +201,28 @@ final class GPodderClientTests: XCTestCase {
         XCTAssertEqual(requests[2].cookie, "sessionid=test-session")
         XCTAssertEqual(requests[3].cookie, "sessionid=test-session")
     }
+    func testDeviceRegistrationSendsTheGivenCaptionAndMobileType() async throws {
+        GPodderURLProtocol.configure(.gpodder)
+        _ = try await makeClient(deviceCaption: "Test Pod on iPad").pullSubscriptions(since: 0)
+        let registration = try XCTUnwrap(
+            GPodderURLProtocol.requests.first { $0.path == "/api/2/devices/alice/phone.json" }
+        )
+        let body = try XCTUnwrap(registration.body)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: String])
+        XCTAssertEqual(json, ["caption": "Test Pod on iPad", "type": "mobile"])
+    }
+
+    func testCurrentDeviceNameIsAppNameOnADeviceFamily() {
+        let name = GPodderDeviceName.current
+        let parts = name.components(separatedBy: " on ")
+        XCTAssertEqual(parts.count, 2, name)
+        XCTAssertFalse(parts[0].isEmpty)
+        XCTAssertTrue(["iPhone", "iPad", "Mac"].contains(parts[1]), name)
+        XCTAssertEqual(GPodderDeviceName.family(machine: "iPhone17,1", isiOSAppOnMac: false), "iPhone")
+        XCTAssertEqual(GPodderDeviceName.family(machine: "iPad16,3", isiOSAppOnMac: false), "iPad")
+        XCTAssertEqual(GPodderDeviceName.family(machine: "Mac14,2", isiOSAppOnMac: true), "Mac")
+        XCTAssertEqual(GPodderDeviceName.family(machine: "", isiOSAppOnMac: false), "iPhone")
+    }
     func testRejectedStandardLoginStopsAfterLoginWithTheEnteredCredentials() async throws {
         GPodderURLProtocol.configure(.loginRejected)
         do {
@@ -311,6 +333,72 @@ final class GPodderClientTests: XCTestCase {
         XCTAssertEqual(GPodderURLProtocol.requests.last?.body, body)
     }
 
+    func testEncodedActionTimestampIsPlainUTCAndDecodesBack() throws {
+        let action = GPodderEpisodeAction(
+            podcast: "https://example.com/feed.xml", episode: "https://example.com/episode.mp3",
+            action: "play", timestamp: 1_793_181_600, position: 5
+        )
+        let data = try JSONEncoder().encode(action)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(json["timestamp"] as? String, "2026-10-28T10:00:00")
+        XCTAssertEqual(try JSONDecoder().decode(GPodderEpisodeAction.self, from: data).timestamp, 1_793_181_600)
+    }
+
+    func testStoredZoneSuffixedTimestampsStillDecode() throws {
+        for stamp in ["2023-11-14T22:13:20Z", "2023-11-14T22:13:20+00:00", "2023-11-14T22:13:20.000Z",
+                      "2023-11-14T22:13:20", "1700000000"] {
+            let body = Data(#"{"podcast":"https://example.com/f.xml","episode":"https://example.com/e.mp3","action":"play","timestamp":"\#(stamp)"}"#.utf8)
+            XCTAssertEqual(try JSONDecoder().decode(GPodderEpisodeAction.self, from: body).timestamp, 1_700_000_000, stamp)
+        }
+    }
+
+    func testStandardPushAcceptsDownloadAndDeleteActions() async throws {
+        GPodderURLProtocol.configure(.gpodder)
+        let body = Data(#"[{"action":"download","podcast":"https://example.com/feed.xml","episode":"https://example.com/e1.mp3","timestamp":"2023-11-14T22:13:20"},{"action":"delete","podcast":"https://example.com/feed.xml","episode":"https://example.com/e1.mp3","timestamp":"2023-11-14T22:13:21"}]"#.utf8)
+        let result = try await makeClient().pushEpisodeActions(body: body)
+        XCTAssertEqual(result.serverTimestamp, 1_700_000_021)
+        XCTAssertEqual(GPodderURLProtocol.requests.last?.body, body)
+    }
+
+    func testPushRejectsUnknownActions() async {
+        GPodderURLProtocol.configure(.gpodder)
+        let body = Data(#"[{"action":"stream","podcast":"https://example.com/feed.xml","episode":"https://example.com/e1.mp3","timestamp":"2023-11-14T22:13:20"}]"#.utf8)
+        do {
+            _ = try await makeClient().pushEpisodeActions(body: body)
+            XCTFail("Expected malformed request")
+        } catch {
+            XCTAssertEqual(error as? GPodderError, .malformedResponse)
+        }
+    }
+
+    func testStandardLogoutPostsWithTheSessionCookie() async throws {
+        GPodderURLProtocol.configure(.gpodder)
+        let client = makeClient()
+        _ = try await client.pullSubscriptions(since: 1)
+        await client.logout()
+        let logout = try XCTUnwrap(GPodderURLProtocol.requests.last)
+        XCTAssertEqual(logout.path, "/api/2/auth/alice/logout.json")
+        XCTAssertEqual(logout.method, "POST")
+        XCTAssertEqual(logout.cookie, "sessionid=test-session")
+        // The cleared session logs in again on next use instead of replaying a dead cookie.
+        _ = try await client.pullSubscriptions(since: 1)
+        XCTAssertEqual(GPodderURLProtocol.requests.filter { $0.path == "/api/2/auth/alice/login.json" }.count, 2)
+    }
+
+    func testLogoutBeforeAnyLoginSendsNothing() async {
+        GPodderURLProtocol.configure(.gpodder)
+        await makeClient(persistedCapabilities: .standard).logout()
+        XCTAssertTrue(GPodderURLProtocol.requests.isEmpty)
+    }
+
+    func testNextcloudLogoutSendsNothing() async throws {
+        let client = makeClient(persistedCapabilities: .nextcloud)
+        _ = try await client.pullSubscriptions(since: 0)
+        let before = GPodderURLProtocol.requests.count
+        await client.logout()
+        XCTAssertEqual(GPodderURLProtocol.requests.count, before)
+    }
+
     func testMalformedSuccessfulResponsesCannotAcknowledgeOrAdvanceCursor() async throws {
         let capabilities: GPodderServerKind = .nextcloud
         let malformed = [
@@ -403,7 +491,8 @@ final class GPodderClientTests: XCTestCase {
     }
     private func makeClient(
         serverURL: URL = URL(string: "https://sync.example.test")!,
-        persistedCapabilities: GPodderServerKind? = nil
+        persistedCapabilities: GPodderServerKind? = nil,
+        deviceCaption: String = "FeedHouse on iPhone"
     ) -> GPodderClient {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [GPodderURLProtocol.self]
@@ -411,7 +500,8 @@ final class GPodderClientTests: XCTestCase {
             configuration: GPodderConfiguration(serverURL: serverURL, username: "alice", deviceID: "phone"),
             password: "secret",
             session: URLSession(configuration: configuration),
-            persistedCapabilities: persistedCapabilities
+            persistedCapabilities: persistedCapabilities,
+            deviceCaption: deviceCaption
         )
     }
 }
@@ -586,6 +676,8 @@ private final class GPodderURLProtocol: URLProtocol {
             return .status(404)
         case "/api/2/auth/alice/login.json":
             return GPodderURLProtocolResponse(statusCode: 200, body: Data(), headers: ["Set-Cookie": "sessionid=test-session; Path=/"])
+        case "/api/2/auth/alice/logout.json":
+            return GPodderURLProtocolResponse(statusCode: 200, body: Data(), headers: [:])
         case "/api/2/devices/alice/phone.json":
             return .json("{}")
         case "/subscriptions/alice.json":

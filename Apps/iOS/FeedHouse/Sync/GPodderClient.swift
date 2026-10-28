@@ -1,5 +1,42 @@
 import Foundation
 // swiftlint:disable file_length
+
+/// The caption this phone shows on the server's device list, e.g. "FeedHouse on iPhone".
+nonisolated enum GPodderDeviceName {
+    static let current: String = "\(appName) on \(family(machine: machineIdentifier))"
+
+    private static var appName: String {
+        let info = Bundle.main.infoDictionary
+        for key in ["CFBundleDisplayName", "CFBundleName"] {
+            if let name = (info?[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+                return name
+            }
+        }
+        return "FeedHouse"
+    }
+
+    /// "iPhone17,1" -> "iPhone", "iPad16,3" -> "iPad"; a Mac running the iOS app -> "Mac".
+    static func family(machine: String, isiOSAppOnMac: Bool = ProcessInfo.processInfo.isiOSAppOnMac) -> String {
+        if isiOSAppOnMac { return "Mac" }
+        let letters = String(machine.prefix { $0.isLetter })
+        return letters.isEmpty ? "iPhone" : letters
+    }
+
+    private static var machineIdentifier: String {
+#if targetEnvironment(simulator)
+        if let model = ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] { return model }
+#endif
+        var info = utsname()
+        uname(&info)
+        let capacity = MemoryLayout.size(ofValue: info.machine)
+        return withUnsafePointer(to: &info.machine) {
+            $0.withMemoryRebound(to: CChar.self, capacity: capacity) {
+                String(cString: $0)
+            }
+        }
+    }
+}
+
 actor GPodderClient {
     private typealias API = GPodderServerKind
     private let configuration: GPodderConfiguration
@@ -10,14 +47,17 @@ actor GPodderClient {
     private var detectedAPI: API?
     private var sessionCookie: String?
     private var isDeviceRegistered = false
+    private let deviceCaption: String
     init(
         configuration: GPodderConfiguration,
         password: String,
         session: URLSession? = nil,
-        persistedCapabilities: GPodderServerKind? = nil
+        persistedCapabilities: GPodderServerKind? = nil,
+        deviceCaption: String = GPodderDeviceName.current
     ) {
         self.configuration = configuration
         self.password = password
+        self.deviceCaption = deviceCaption
         self.session = session ?? Self.makeSession()
         baseURL = Self.normalizedBaseURL(configuration.serverURL)
         basicAuthorization = "Basic \(Data("\(configuration.username):\(password)".utf8).base64EncodedString())"
@@ -72,7 +112,7 @@ actor GPodderClient {
               !actions.isEmpty, actions.count <= 100,
               actions.allSatisfy({
                   Self.validAddress($0.podcast) && Self.validAddress($0.episode)
-                      && $0.timestamp != nil && ($0.action == "play" || $0.action == "new")
+                      && $0.timestamp != nil && Self.pushableActions.contains($0.action)
               })
         else { throw GPodderError.malformedResponse }
         let api = try await detectAPI()
@@ -83,6 +123,19 @@ actor GPodderClient {
             rewrites: response.rewrites,
             serverTimestamp: response.timestamp?.value
         )
+    }
+    private static let pushableActions: Set<String> = ["play", "new", "download", "delete"]
+
+    /// Best-effort session teardown for the standard API. Never logs in again; every error is ignored.
+    func logout() async {
+        defer {
+            sessionCookie = nil
+            isDeviceRegistered = false
+        }
+        guard detectedAPI == .standard, sessionCookie != nil,
+              let url = try? endpoint(["api", "2", "auth", configuration.username, "logout.json"])
+        else { return }
+        _ = try? await requestOnce(url, method: "POST", body: nil)
     }
     private func detectAPI() async throws -> API {
         if let detectedAPI { return detectedAPI }
@@ -108,7 +161,7 @@ actor GPodderClient {
             sessionCookie = String(cookie)
         }
         guard !isDeviceRegistered else { return }
-        _ = try await post(deviceURL(), body: JSONEncoder().encode(Device(caption: "FeedHouse", type: "mobile")))
+        _ = try await post(deviceURL(), body: JSONEncoder().encode(Device(caption: deviceCaption, type: "mobile")))
         isDeviceRegistered = true
     }
 

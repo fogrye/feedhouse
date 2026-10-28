@@ -84,6 +84,8 @@ enum UITestFixtureCatalog {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
         defaults?.set("feedhouse-ui-test-device", forKey: "gpodder.deviceID")
+        // The Keychain-first device ID read must see this value, never one left by an earlier run.
+        try secrets.set("feedhouse-ui-test-device", for: "device.id")
         if let requestServerURL {
             defaults?.set(requestServerURL.absoluteString, forKey: "gpodder.serverURL")
             defaults?.set("ui-request-user", forKey: "gpodder.username")
@@ -139,7 +141,7 @@ enum UITestFixtureCatalog {
             defaults.string(forKey: key)
         }
 
-        func set(_ value: String, for key: String) throws {
+        func set(_ value: String, for key: String, thisDeviceOnly _: Bool) throws {
             defaults.set(value, forKey: key)
         }
 

@@ -342,6 +342,86 @@ final class GPodderStateStoreTests: XCTestCase {
         )
     }
 
+    func testCandidateDeviceIDIsGeneratedOnceAndWrittenToSecretsNotDefaults() async throws {
+        let first = try await makeStore().candidateDeviceID()
+        let second = try await makeStore().candidateDeviceID()
+
+        XCTAssertEqual(first, second)
+        XCTAssertEqual(first, first.lowercased())
+        XCTAssertNotNil(UUID(uuidString: first))
+        XCTAssertEqual(try secrets.value(for: "device.id"), first)
+        XCTAssertNil(defaults.string(forKey: "gpodder.deviceID"))
+    }
+
+    func testDeviceIDSurvivesReinstallWhenOnlyKeychainIsKept() async throws {
+        let before = try await makeStore().candidateDeviceID()
+
+        let reinstalledSuite = makeIsolatedDefaultsSuite()
+        let reinstalled = GPodderStateStore(defaultsSuiteName: reinstalledSuite, secrets: secrets, directory: directory)
+        let after = try await reinstalled.candidateDeviceID()
+
+        XCTAssertEqual(after, before)
+        let otherPhone = GPodderStateStore(
+            defaultsSuiteName: makeIsolatedDefaultsSuite(), secrets: InMemorySecrets(), directory: directory
+        )
+        let otherID = try await otherPhone.candidateDeviceID()
+        XCTAssertNotEqual(otherID, before)
+    }
+
+    func testLegacyDefaultsDeviceIDIsAdoptedIntoSecrets() async throws {
+        seedLegacyDefaults()
+
+        let adopted = try await makeStore().candidateDeviceID()
+
+        XCTAssertEqual(adopted, "phone")
+        XCTAssertEqual(try secrets.value(for: "device.id"), "phone")
+    }
+
+    func testKeychainDeviceIDWinsOverLegacyDefaults() async throws {
+        seedLegacyDefaults()
+        try secrets.set("keychain-device", for: "device.id")
+
+        let deviceID = try await makeStore().candidateDeviceID()
+
+        XCTAssertEqual(deviceID, "keychain-device")
+    }
+
+    func testDeviceIDIsWrittenAsThisDeviceOnly() async throws {
+        _ = try await makeStore().candidateDeviceID()
+        XCTAssertEqual(secrets.lastThisDeviceOnly(forKey: "device.id"), true)
+
+        let other = InMemorySecrets()
+        await GPodderStateStore(defaultsSuiteName: suiteName, secrets: other, directory: directory)
+            .rememberDeviceIDIfMissing("connected-device")
+        XCTAssertEqual(try other.value(for: "device.id"), "connected-device")
+        XCTAssertEqual(other.lastThisDeviceOnly(forKey: "device.id"), true)
+    }
+
+    func testRememberDeviceIDKeepsExistingValueAndSwallowsKeychainFailures() async throws {
+        try secrets.set("existing", for: "device.id")
+        await makeStore().rememberDeviceIDIfMissing("connected-device")
+        XCTAssertEqual(try secrets.value(for: "device.id"), "existing")
+
+        let failing = InMemorySecrets()
+        failing.failNextSet(forKey: "device.id")
+        await GPodderStateStore(defaultsSuiteName: suiteName, secrets: failing, directory: directory)
+            .rememberDeviceIDIfMissing("connected-device")
+        XCTAssertNil(try failing.value(for: "device.id"))
+    }
+
+    func testCredentialCleanupKeepsDeviceID() async throws {
+        let store = makeStore()
+        let deviceID = try await store.candidateDeviceID()
+        let key = try await store.stageCredential(
+            generation: UUID(), configuration: makeConfiguration(), secret: "secret"
+        )
+
+        try await store.cleanupCredentials(keeping: nil)
+
+        XCTAssertNil(try secrets.value(for: key))
+        XCTAssertEqual(try secrets.value(for: "device.id"), deviceID)
+    }
+
     private func makeConfiguration() -> GPodderConfiguration {
         GPodderConfiguration(
             serverURL: URL(string: "https://sync.example.com")!,

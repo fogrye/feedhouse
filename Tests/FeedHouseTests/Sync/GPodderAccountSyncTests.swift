@@ -410,6 +410,7 @@ private actor ScriptedTransport: GPodderTransport {
         return .init(actions: actions, serverTimestamp: actionCursor, responseServerTime: Date())
     }
 
+    func logout() async {}
     func pushEpisodeActions(body: Data) async throws -> GPodderEpisodeActionPushResult {
         events.append(.pushActions)
         uploadedActions.append(try JSONDecoder().decode([GPodderEpisodeAction].self, from: body))

@@ -12,6 +12,7 @@ final class InMemorySecrets: GPodderSecretStoring, @unchecked Sendable {
     private var failingRemoveKey: String?
     private var readsLocked = false
     private var listingLocked = false
+    private var thisDeviceOnlyFlags: [String: Bool] = [:]
 
     /// The next write to `key` throws `setFailed`.
     func failNextSet(forKey key: String) { withLock { failingSetKey = key } }
@@ -31,7 +32,10 @@ final class InMemorySecrets: GPodderSecretStoring, @unchecked Sendable {
         }
     }
 
-    func set(_ value: String, for key: String) throws {
+    /// Whether the last write to `key` asked for this-device-only storage; nil when never written.
+    func lastThisDeviceOnly(forKey key: String) -> Bool? { withLock { thisDeviceOnlyFlags[key] } }
+
+    func set(_ value: String, for key: String, thisDeviceOnly: Bool) throws {
         try withLock {
             if failingSetKey == key || failingSetText.map(value.contains) == true {
                 failingSetKey = nil
@@ -39,6 +43,7 @@ final class InMemorySecrets: GPodderSecretStoring, @unchecked Sendable {
                 throw InMemorySecretsError.setFailed
             }
             values[key] = value
+            thisDeviceOnlyFlags[key] = thisDeviceOnly
         }
     }
 

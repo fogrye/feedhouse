@@ -9,6 +9,7 @@ protocol GPodderTransport: Sendable {
     func pushSubscriptions(body: Data) async throws -> GPodderSubscriptionPushResult
     func pullEpisodeActions(query: GPodderEpisodeActionQuery) async throws -> GPodderEpisodeActionPullResult
     func pushEpisodeActions(body: Data) async throws -> GPodderEpisodeActionPushResult
+    func logout() async
 }
 extension GPodderClient: GPodderTransport {}
 
@@ -86,6 +87,7 @@ final class GPodderSyncService {
                     service.errorMessage = nil
                     return
                 }
+                await service.stateStore.rememberDeviceIDIfMissing(account.deviceID)
                 let config = GPodderConfiguration(
                     serverURL: account.serverURL, username: account.username, deviceID: account.deviceID
                 )
@@ -137,7 +139,7 @@ final class GPodderSyncService {
             do {
                 let candidate = try service.candidateConfiguration(
                     serverURL: serverURL, username: username,
-                    deviceID: await service.stateStore.candidateDeviceID()
+                    deviceID: try await service.stateStore.candidateDeviceID()
                 )
                 let candidateTransport = service.transportFactory(candidate, Self.normalizedSecret(secret), nil)
                 let capability = try await candidateTransport.testConnection()
@@ -188,6 +190,9 @@ final class GPodderSyncService {
     func disconnect() async {
         await serializeAccountOperation { service in
             await service.cancelSync()
+            if let transport = service.transport {
+                await Self.bestEffortLogout(transport)
+            }
             do {
                 let oldKey = try await service.libraryStore.syncAccount()?.credentialKey
                 try await service.libraryStore.removeSyncAccount()
@@ -199,6 +204,15 @@ final class GPodderSyncService {
             } catch {
                 service.errorMessage = service.message(for: error)
             }
+        }
+    }
+
+    private static func bestEffortLogout(_ transport: any GPodderTransport) async {
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await transport.logout() }
+            group.addTask { try? await Task.sleep(for: .seconds(5)) }
+            _ = await group.next()
+            group.cancelAll()
         }
     }
 

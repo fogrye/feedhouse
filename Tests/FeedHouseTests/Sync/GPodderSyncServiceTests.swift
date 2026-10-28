@@ -298,7 +298,7 @@ private enum ServiceFailure: Error { case request }
 
 private enum TransportEvent: Equatable {
     case probe, current, subscriptions(Int), actions(GPodderEpisodeActionQuery)
-    case pushSubscriptions, pushActions
+    case pushSubscriptions, pushActions, logout
 }
 
 private actor RecordingTransport: GPodderTransport {
@@ -360,6 +360,7 @@ private actor RecordingTransport: GPodderTransport {
         events.append(.pushActions)
         return .init(rewrites: [], serverTimestamp: 30)
     }
+    func logout() async { events.append(.logout) }
 }
 
 private final class TransportFactoryBox: @unchecked Sendable {

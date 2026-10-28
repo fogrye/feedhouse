@@ -55,13 +55,20 @@ final class RealGPodderServerUITests: FeedHouseUITestCase, @unchecked Sendable {
         XCTAssertEqual(localAction["podcast"] as? String, feed)
         XCTAssertEqual(localAction["action"] as? String, "play")
         XCTAssertEqual(localAction["position"] as? Int, 1_979)
+        // goPodder stores no timestamp for zone-suffixed values, so this fails if FeedHouse sends `...Z` again.
+        XCTAssertNotNil(localAction["timestamp"] as? String, "goPodder dropped FeedHouse's action timestamp")
+        XCTAssertNotNil(localAction["device"] as? String)
 
         let remoteAction: [String: Any] = [
             "podcast": feed,
             "episode": "https://fixtures.feedhouse.example/atlas-002.mp3",
             "guid": "atlas-002",
             "action": "play",
-            "timestamp": ISO8601DateFormatter().string(from: Date().addingTimeInterval(2)),
+            // Plain UTC, as AntennaPod sends it.
+            "timestamp": Date().addingTimeInterval(2).formatted(
+                .iso8601.year().month().day().dateSeparator(.dash).dateTimeSeparator(.standard)
+                    .time(includingFractionalSeconds: false).timeSeparator(.colon)
+            ),
             "position": 1_400,
             "started": 1,
             "total": 1_400,

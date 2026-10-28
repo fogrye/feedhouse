@@ -975,8 +975,13 @@ actor LibraryDatabase {
             throw LibraryStoreError.unknownEpisode(episodeID)
         }
 
-        record.downloadRelativePath = metadata?.relativePath
-        record.downloadByteCount = metadata?.byteCount
+        let hadFile = record.downloadRelativePath != nil
+        Self.assign(\.downloadRelativePath, metadata?.relativePath, to: record)
+        Self.assign(\.downloadByteCount, metadata?.byteCount, to: record)
+        let hasFile = metadata != nil
+        if hadFile != hasFile {
+            try enqueueEpisodeFileAction(record, action: hasFile ? "download" : "delete", at: .now)
+        }
         try saveAndPublish()
     }
 
@@ -1443,6 +1448,48 @@ actor LibraryDatabase {
         marker.localRevision = episode.localRevision
         marker.payloadData = payload
         if kind == "completion" && total == nil { marker.blockedReason = "durationUnavailable" }
+        context.insert(marker)
+    }
+
+    /// Queues one informational `download`/`delete` action for a subscribed episode on a standard
+    /// server. It touches no listening field and requests no sync; the next exchange uploads it.
+    private func enqueueEpisodeFileAction(
+        _ episode: StoredEpisodeRecord, action kind: String, at date: Date
+    ) throws {
+        var accountFetch = FetchDescriptor<StoredSyncAccountRecord>()
+        accountFetch.fetchLimit = 1
+        guard let account = try fetch(accountFetch, in: context).first,
+              account.serverKindRaw == GPodderServerKind.standard.rawValue,
+              let generation = UUID(uuidString: account.generation) else { return }
+        let feedID = episode.feedID
+        var podcastFetch = FetchDescriptor<StoredPodcastRecord>(
+            predicate: #Predicate { $0.feedID == feedID }
+        )
+        podcastFetch.fetchLimit = 1
+        guard let podcast = try fetch(podcastFetch, in: context).first, podcast.isSubscribed else { return }
+        let entity = episode.stableID
+        let domain = GPodderSyncDomain.playback.rawValue
+        let pending = try fetch(FetchDescriptor<StoredSyncMarkerRecord>(
+            predicate: #Predicate { $0.entityID == entity && $0.domainRaw == domain }
+        ), in: context)
+        for prior in pending where prior.batchID == nil
+            && (prior.kindRaw == "download" || prior.kindRaw == "delete") {
+            context.delete(prior)
+        }
+        let wire = GPodderEpisodeAction(
+            podcast: podcast.effectiveURL, episode: episode.enclosureURL, guid: episode.guid,
+            action: kind, timestamp: Int(date.timeIntervalSince1970), device: account.deviceID
+        )
+        let marker = StoredSyncMarkerRecord(
+            markerKey: UUID().uuidString, generation: generation, domainRaw: domain,
+            entityID: entity, modifiedAt: date
+        )
+        marker.kindRaw = kind
+        marker.passID = episode.listenPassID
+        marker.localRevision = episode.localRevision
+        marker.payloadData = try JSONEncoder().encode(SyncOutboxEvent(
+            version: 1, subscribedURL: nil, isSubscribed: nil, action: wire
+        ))
         context.insert(marker)
     }
 
@@ -1983,7 +2030,7 @@ actor LibraryDatabase {
                     Self.episodeIDString(EpisodeID(feedID: FeedID(rawValue: podcast.feedID), guid: $0))
                 }
             })
-        let selected = Array(rows.filter { $0.batchID == nil && !claimed.contains($0.entityID)
+        var selected = Array(rows.filter { $0.batchID == nil && !claimed.contains($0.entityID)
             && !deferred.contains($0.entityID) && !$0.evidenceUploaded
             && ($0.blockedReason == nil || $0.blockedReason == "durationUnavailable") }
             .prefix(max(0, min(100, limit))))
@@ -2000,18 +2047,69 @@ actor LibraryDatabase {
             body = try JSONSerialization.data(withJSONObject: ["add": additions, "remove": removals],
                                               options: [.sortedKeys])
         case .playback:
-            let kind = try fetch(FetchDescriptor<StoredSyncAccountRecord>(), in: context).first?.serverKindRaw
-            let actions = events.compactMap { $0.action }.map { action in
+            let account = try fetch(FetchDescriptor<StoredSyncAccountRecord>(), in: context).first
+            let kind = account?.serverKindRaw
+            var actions: [GPodderEpisodeAction] = []
+            let fileEntities = Array(Set(selected.filter { $0.kindRaw == "download" || $0.kindRaw == "delete" }
+                .map(\.entityID)))
+            var episodes: [String: StoredEpisodeRecord] = [:]
+            var podcasts: [String: StoredPodcastRecord] = [:]
+            if !fileEntities.isEmpty {
+                episodes = Dictionary(
+                    try fetch(FetchDescriptor<StoredEpisodeRecord>(
+                        predicate: #Predicate { fileEntities.contains($0.stableID) }
+                    ), in: context).map { ($0.stableID, $0) },
+                    uniquingKeysWith: { first, _ in first }
+                )
+                let feedIDs = Array(Set(episodes.values.map(\.feedID)))
+                podcasts = Dictionary(
+                    try fetch(FetchDescriptor<StoredPodcastRecord>(
+                        predicate: #Predicate { feedIDs.contains($0.feedID) }
+                    ), in: context).map { ($0.feedID, $0) },
+                    uniquingKeysWith: { first, _ in first }
+                )
+            }
+            let deviceID = account?.deviceID
+            let budget = max(0, min(100, limit))
+            var included = 0
+            for (index, row) in selected.enumerated() {
+                guard var action = events[index].action else { throw LibraryStoreError.saveFailed }
                 if kind == GPodderServerKind.nextcloud.rawValue && action.action == "new" {
-                    return GPodderEpisodeAction(
+                    action = GPodderEpisodeAction(
                         podcast: action.podcast, episode: action.episode, guid: action.guid,
                         action: "play", timestamp: action.timestamp, position: 0,
                         started: action.total.map { _ in 0 }, total: action.total, device: action.device
                     )
                 }
-                return action
+                var rowActions = [action]
+                if row.kindRaw == "download" || row.kindRaw == "delete" {
+                    // goPodder keeps one row per episode (last write wins), so a bare download/delete
+                    // would make the server forget the episode's position and played state. Re-assert
+                    // the current listening state right after it. It keeps the state's own time: a
+                    // newer stamp would let clients like AntennaPod take stale progress as newer.
+                    if let episode = episodes[row.entityID],
+                       episode.playedState == true || episode.furthestProgress > 0,
+                       let podcast = podcasts[episode.feedID], let deviceID,
+                       let stamp = episode.listeningUpdatedAt.map({ Int($0.timeIntervalSince1970) })
+                        ?? (episode.lastLocalWireTimestamp > 0 ? episode.lastLocalWireTimestamp : nil) {
+                        let duration = episode.observedDuration ?? episode.duration
+                        let total = duration.flatMap { $0.isFinite && $0 > 0 ? Self.wholeSeconds($0) : nil }
+                        let position = episode.playedState == true
+                            ? total : Self.wholeSeconds(episode.furthestProgress)
+                        rowActions.append(GPodderEpisodeAction(
+                            podcast: podcast.effectiveURL, episode: episode.enclosureURL, guid: episode.guid,
+                            action: "play", timestamp: stamp,
+                            position: position, started: total.map { _ in 0 }, total: total,
+                            device: deviceID
+                        ))
+                    }
+                }
+                // The server rejects more than 100 actions per POST; re-asserted plays count.
+                if included > 0 && actions.count + rowActions.count > budget { break }
+                actions.append(contentsOf: rowActions)
+                included += 1
             }
-            guard actions.count == selected.count else { throw LibraryStoreError.saveFailed }
+            selected = Array(selected.prefix(included))
             body = try JSONEncoder().encode(actions)
         }
         let id = UUID()
@@ -2092,6 +2190,7 @@ actor LibraryDatabase {
         var retired = Set<String>()
         for row in claimed {
             guard row.domainRaw == GPodderSyncDomain.playback.rawValue,
+                  row.kindRaw != "download", row.kindRaw != "delete",
                   let episode = episodes[row.entityID],
                   let data = row.payloadData,
                   let action = try JSONDecoder().decode(SyncOutboxEvent.self, from: data).action
