@@ -28,3 +28,17 @@ This Mac has little free disk, and several sessions often run at once. Sessions 
    - `@AppStorage` lives in leaf views only.
    - Subviews taking closures under frequently updating parents are `Equatable` and use `.equatable()`.
 5. Run the gates `REVIEW.md` lists for what the diff touches, and report each as passed, failed or not run. Passing steps 1–4 isn't a review.
+
+## Publishing to TestFlight
+
+"Commit and publish" means TestFlight, not `git push` (`origin` is the upstream YourPods repo with unrelated history; never push to it unasked).
+
+1. Bump `CURRENT_PROJECT_VERSION` in both targets of `project.yml`, commit `chore: build N`, run `xcodegen generate`.
+2. Archive and upload in one shell with only system tools, or the export fails with "missing Xcode-Token":
+   ```sh
+   export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+   xcodebuild -project FeedHouse.xcodeproj -scheme FeedHouseRelease -configuration Release -destination 'generic/platform=iOS' -archivePath <dir>/FeedHouse.xcarchive -derivedDataPath .build/DeviceDerived -allowProvisioningUpdates archive -quiet
+   xcodebuild -exportArchive -archivePath <dir>/FeedHouse.xcarchive -exportOptionsPlist <plist> -exportPath <dir>/export -allowProvisioningUpdates
+   ```
+   The plist has `method` = `app-store-connect`, `destination` = `upload`, `signingStyle` = `automatic`. This uploads to App Store Connect for TestFlight only; it never submits for App Store review. "Release" is the build configuration TestFlight requires, and `FeedHouseRelease` is the scheme that builds it. Repeated "exited 0 but produced no further output" lines are harmless; success prints "Uploading to App Store Connect".
+3. If the export still fails, move the archive to `~/Library/Developer/Xcode/Archives/<date>/` and tell the user to upload it from Organizer. Delete the temp archive and plist afterwards.
