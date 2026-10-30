@@ -156,6 +156,7 @@ struct GroupSettingsView: View {
                     Text(GroupFormat.label(order)).tag(order)
                 }
             }
+            .tint(AppTheme.labelAccent)
             .pickerStyle(.menu)
             .accessibilityIdentifier("group.settings.episodeOrder")
             NavigationLink(value: GroupSettingsPage.queueRotation(group.id)) {
@@ -167,6 +168,7 @@ struct GroupSettingsView: View {
                     Text(GroupFormat.label(played)).tag(played)
                 }
             }
+            .tint(AppTheme.labelAccent)
             .pickerStyle(.menu)
             .accessibilityIdentifier("group.settings.played")
             Toggle(

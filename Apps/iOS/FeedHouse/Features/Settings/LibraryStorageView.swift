@@ -113,6 +113,7 @@ private struct AudioStorageSection: View {
                     Text(limit.label).tag(limit)
                 }
             }
+            .tint(AppTheme.labelAccent)
             .accessibilityIdentifier("settings.storage.cacheLimit")
             Button("Clear Cache", role: .destructive) {
                 confirmingClear = true

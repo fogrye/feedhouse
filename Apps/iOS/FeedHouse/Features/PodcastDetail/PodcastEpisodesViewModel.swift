@@ -71,14 +71,6 @@ final class PodcastEpisodeRowsViewModel {
         player.playOrToggle(episode.id, isPlayed: episode.isPlayed)
     }
 
-    func primaryLabel(for episode: StoredEpisode, state: EpisodeRowState, player: PlayerProxy) -> String {
-        switch state {
-        case .playing: "Pause"
-        case .played: "Play Again"
-        default: playLabel(for: episode, player: player)
-        }
-    }
-
     func playLabel(for episode: StoredEpisode, player: PlayerProxy) -> String {
         // Never read the ticking clock here: the context menu tracks this read, and rebuilding an open
         // menu every tick drops the item under the finger (no highlight, missed slide-to-select).

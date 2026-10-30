@@ -36,6 +36,7 @@ struct GroupDownloadsView: View {
                         Text(GroupSettingsFormat.keepLatest(count)).tag(count)
                     }
                 }
+                .tint(AppTheme.labelAccent)
                 .pickerStyle(.menu)
                 .accessibilityIdentifier("group.downloads.keep")
                 Toggle(

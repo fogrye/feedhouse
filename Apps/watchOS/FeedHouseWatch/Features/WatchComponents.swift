@@ -421,10 +421,10 @@ private struct WatchButtonLabelStyle: LabelStyle {
 private struct WatchBadgeLabelStyle: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: 4) {
-            configuration.icon.font(.system(size: 13)).frame(width: 14, height: 14).accessibilityHidden(true)
-            configuration.title.font(WatchFont.metaMedium)
+            configuration.icon.font(.caption2).accessibilityHidden(true)
+            configuration.title.font(.caption2)
         }
-        .foregroundStyle(WatchStyle.accent)
+        .foregroundStyle(.secondary)
     }
 }
 

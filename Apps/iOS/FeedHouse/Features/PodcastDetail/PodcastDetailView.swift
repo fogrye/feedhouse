@@ -414,7 +414,7 @@ struct FollowingMenu: View {
                 Image(systemName: "chevron.down")
                     .font(.system(size: 12, weight: .semibold))
             }
-            .foregroundStyle(.tint)
+            .foregroundStyle(AppTheme.labelAccent)
             .padding(.horizontal, 12)
             .frame(height: 34)
             .background(.tint.opacity(0.12), in: Capsule(style: .continuous))

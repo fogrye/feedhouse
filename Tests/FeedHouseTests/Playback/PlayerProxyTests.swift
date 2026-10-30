@@ -111,7 +111,6 @@ final class PlayerProxyTests: XCTestCase {
         XCTAssertEqual(player.playback.state, .loading)
         let state = EpisodeRowPresentation(episode: episode, player: player, downloads: downloads, isQueued: false).state
         XCTAssertTrue(state.isPlaying)
-        XCTAssertEqual(rows.primaryLabel(for: episode, state: state, player: player), "Pause")
         XCTAssertEqual(rows.playLabel(for: episode, player: player), "Pause")
 
         rows.primaryAction(for: episode, player: player)

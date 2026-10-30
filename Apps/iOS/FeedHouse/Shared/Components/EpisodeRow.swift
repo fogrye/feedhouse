@@ -319,13 +319,13 @@ struct EpisodeRow: View {
         .frame(height: 3)
     }
 }
-/// The one trailing action of an episode row: Play, or Pause while it plays. The same glyph, size and
-/// place on every row; the row's status lives in its subtitle.
+/// The one trailing action of an episode row: Play, Pause while it plays, or Play from Beginning once
+/// played. The same size and place on every row; the row's status lives in its subtitle.
 struct EpisodeRowActionLabel: View {
     let state: EpisodeRowState
     var body: some View {
         Image(systemName: state.actionSymbol)
-            .font(.system(size: 21, weight: .medium))
+            .font(.system(size: state == .played ? 24 : 21, weight: .medium))
             .foregroundStyle(Color.accentColor)
             .frame(width: 44, height: 44)
             .accessibilityLabel(state.actionLabel)
@@ -351,8 +351,20 @@ extension EpisodeRowState {
         default: false
         }
     }
-    var actionSymbol: String { isPlaying ? "pause.fill" : "play.fill" }
-    var actionLabel: String { isPlaying ? "Pause" : "Play" }
+    var actionSymbol: String {
+        switch self {
+        case .playing: "pause.fill"
+        case .played: "arrow.counterclockwise"
+        default: "play.fill"
+        }
+    }
+    var actionLabel: String {
+        switch self {
+        case .playing: "Pause"
+        case .played: "Play from beginning"
+        default: "Play"
+        }
+    }
     /// The glyph before the subtitle; the playing equalizer replaces it for `.playing`.
     var statusSymbol: String? {
         switch self {

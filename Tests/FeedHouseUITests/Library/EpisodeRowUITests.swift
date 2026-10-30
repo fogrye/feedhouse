@@ -77,7 +77,7 @@ final class EpisodeRowUITests: FeedHouseUITestCase, @unchecked Sendable {
         attachScreenshot(named: "History row paused during a load")
 
         openLibraryPodcast()
-        playThenPause("First Coordinates", idleAction: "Resume")
+        playThenPause("First Coordinates", idleAction: "Play")
     }
 
     @MainActor
@@ -91,6 +91,6 @@ final class EpisodeRowUITests: FeedHouseUITestCase, @unchecked Sendable {
 
         minimizePlayer()
         openLibraryPodcast()
-        XCTAssertTrue(app.buttons["Play Again First Coordinates"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Play from beginning First Coordinates"].waitForExistence(timeout: 5))
     }
 }

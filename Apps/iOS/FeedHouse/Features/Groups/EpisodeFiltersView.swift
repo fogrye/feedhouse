@@ -22,6 +22,7 @@ struct EpisodeFiltersView: View {
                         Text(GroupSettingsFormat.maximumLength(length)).tag(length)
                     }
                 }
+                .tint(AppTheme.labelAccent)
                 .pickerStyle(.menu)
                 .accessibilityIdentifier("group.filters.maximumLength")
                 Picker(
@@ -35,6 +36,7 @@ struct EpisodeFiltersView: View {
                         Text(GroupSettingsFormat.publishedWithin(within)).tag(within)
                     }
                 }
+                .tint(AppTheme.labelAccent)
                 .pickerStyle(.menu)
                 .accessibilityIdentifier("group.filters.publishedWithin")
                 Toggle(

@@ -52,6 +52,7 @@ struct PodcastEpisodesView: View {
                         }
                     }
                     .menuIndicator(.hidden)
+                    .tint(AppTheme.labelAccent)
                     .accessibilityIdentifier("podcast.episodes.sort")
                     .accessibilityLabel(viewModel.sortOrder.title)
 
@@ -197,9 +198,7 @@ struct PodcastEpisodeRows: View {
                 }
                 .buttonStyle(.borderless)
                 .padding(.trailing, 8)
-                .accessibilityLabel(
-                    "\(viewModel.primaryLabel(for: episode, state: presentation.state, player: player)) \(episode.title)"
-                )
+                .accessibilityLabel("\(presentation.state.actionLabel) \(episode.title)")
                 .accessibilityIdentifier("podcast.episode.primaryAction")
             }
         }

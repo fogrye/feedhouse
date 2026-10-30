@@ -300,7 +300,7 @@ struct PlayerPanelHeader: View {
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.down")
                     .font(.headline.weight(.semibold))
-                    .foregroundStyle(.tint)
+                    .foregroundStyle(AppTheme.labelAccent)
                     .frame(width: 44, height: Self.artworkSide)
             }
             .padding(.horizontal, Self.horizontalPadding)

@@ -24,6 +24,7 @@ struct SettingsView: View {
                         Text(PlaybackSpeedRates.text(rate)).tag(rate)
                     }
                 }
+                .tint(AppTheme.labelAccent)
                 .accessibilityIdentifier("settings.rate")
 
                 Toggle("Queue Interrupted Episode", isOn: $keepsInterruptedEpisode)
@@ -43,6 +44,7 @@ struct SettingsView: View {
                         Text(style.label).tag(style.rawValue)
                     }
                 }
+                .tint(AppTheme.labelAccent)
                 .accessibilityIdentifier("settings.durationFormat")
             }
 

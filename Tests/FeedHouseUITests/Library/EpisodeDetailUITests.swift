@@ -173,7 +173,7 @@ final class EpisodeDetailUITests: FeedHouseUITestCase, @unchecked Sendable {
             ? episodeInfo.buttons["BackButton"]
             : episodeInfo.buttons.firstMatch
         back.tap()
-        let rowReplay = app.buttons["Play Again First Coordinates"]
+        let rowReplay = app.buttons["Play from beginning First Coordinates"]
         XCTAssertTrue(rowReplay.waitForExistence(timeout: 5))
         rowReplay.tap()
         XCTAssertTrue(app.buttons["player.mini"].wait(for: \.label, toEqual: "First Coordinates, Atlas Signals", timeout: 5))

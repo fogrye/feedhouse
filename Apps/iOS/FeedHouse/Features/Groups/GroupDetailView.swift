@@ -200,7 +200,7 @@ struct GroupDetailView: View {
                 } label: {
                     Image(systemName: "chevron.down")
                         .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(AppTheme.glyphAccent)
+                        .foregroundStyle(AppTheme.labelAccent)
                         .frame(width: 50, height: 50)
                         .background(AppTheme.softFill, in: Circle())
                         .contentShape(Circle())
