@@ -76,25 +76,6 @@ struct NewGroupView: View {
                 Text(viewModel.footer)
             }
             .listSectionSeparator(.hidden)
-
-            Section {
-                Button {
-                    create()
-                } label: {
-                    Text("Create Group")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity, minHeight: 50)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(AppTheme.primary)
-                .buttonBorderShape(.capsule)
-                .disabled(!viewModel.canCreate)
-                .accessibilityIdentifier("newGroup.create")
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-                .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-            }
-            .listSectionSeparator(.hidden)
         }
         .listStyle(.grouped)
         .scrollContentBackground(.hidden)
@@ -103,6 +84,16 @@ struct NewGroupView: View {
         .navigationTitle("New Group")
         .navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("newGroup.list")
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Create", action: create)
+                    .buttonStyle(.borderedProminent)
+                    .tint(AppTheme.primary)
+                    .fontWeight(.semibold)
+                    .disabled(!viewModel.canCreate)
+                    .accessibilityIdentifier("newGroup.create")
+            }
+        }
         .playbackDockScrollBehavior(onDirection: onPlaybackDockScroll)
         .alert("Couldn’t Create Group", isPresented: $viewModel.creationFailed) {
             Button("OK", role: .cancel) {}

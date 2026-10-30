@@ -16,7 +16,6 @@ final class AddToGroupUITests: GroupsUITestCase, @unchecked Sendable {
                 XCTAssertEqual(element("addToGroup.row.\(name)").value as? String, "Not selected", name)
             }
             XCTAssertTrue(element("addToGroup.footer").exists)
-            XCTAssertTrue(element("addToGroup.new").exists)
         }
 
         step("Toggling groups updates the count in the header") {
@@ -55,27 +54,6 @@ final class AddToGroupUITests: GroupsUITestCase, @unchecked Sendable {
         openAddToGroup()
         waitForLabel(element("addToGroup.header"), equalTo: "Radiolab · In 1 Group")
         XCTAssertEqual(element("addToGroup.row.Tech News").value as? String, "Not selected")
-    }
-
-    /// New Group… closes the sheet and opens New Group with the podcast already picked.
-    @MainActor
-    func testWhatHappensWhenNewGroupIsChosenInTheAddToGroupSheet() {
-        launchGroups()
-        openPodcastFromLibrary("Radiolab")
-        openAddToGroup()
-
-        element("addToGroup.new").tap()
-        XCTAssertTrue(element("addToGroup.sheet").waitForNonExistence(timeout: 5))
-        let name = element("newGroup.name")
-        XCTAssertTrue(name.waitForExistence(timeout: 5), "New Group didn't open")
-        waitForLabel(element("newGroup.selectedCount"), equalTo: "Podcasts · 1 Selected")
-        let list = element("newGroup.list")
-        let radiolab = element("newGroup.podcast.Radiolab")
-        scroll(to: radiolab, in: list)
-        XCTAssertEqual(radiolab.value as? String, "Selected")
-        let create = element("newGroup.create")
-        scroll(to: create, in: list)
-        XCTAssertFalse(create.isEnabled, "Create needs a name")
     }
 
     /// A followed podcast in no group that shares a category with one offers "Add to <Group>?"; Add joins it.

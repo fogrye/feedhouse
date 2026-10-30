@@ -77,6 +77,7 @@ private struct ManageGroupPodcastsContent: View {
                         viewModel.commit(to: groupLibrary)
                         dismiss()
                     }
+                    .tint(AppTheme.primary)
                     .accessibilityIdentifier("group.manage.done")
                 }
             }

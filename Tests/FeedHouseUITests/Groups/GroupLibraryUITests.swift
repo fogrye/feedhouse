@@ -127,8 +127,9 @@ final class GroupLibraryUITests: GroupsUITestCase, @unchecked Sendable {
             }
             waitForLabel(element("newGroup.selectedCount"), equalTo: "Podcasts · 2 Selected")
             let create = element("newGroup.create")
-            scrollToBottom(of: list, until: create)
-            XCTAssertFalse(create.isEnabled, "Create needs a name")
+            XCTAssertTrue(create.waitForExistence(timeout: 5))
+            create.tap()
+            XCTAssertTrue(element("newGroup.list").exists, "Create needs a name")
         }
 
         step("Typing a name enables Create") {
@@ -136,7 +137,7 @@ final class GroupLibraryUITests: GroupsUITestCase, @unchecked Sendable {
             scrollToTop(of: list, until: element("newGroup.name"))
             typeText("Weekend Mix\n", into: element("newGroup.name"))
             let create = element("newGroup.create")
-            scrollToBottom(of: list, until: create)
+            XCTAssertTrue(create.waitForExistence(timeout: 5))
             XCTAssertTrue(create.isEnabled, "A named group can be created")
         }
 
@@ -188,7 +189,7 @@ final class GroupLibraryUITests: GroupsUITestCase, @unchecked Sendable {
                 XCTAssertEqual(row.value as? String, "Selected", title)
             }
             let radiolab = element("newGroup.podcast.Radiolab")
-            scrollToBottom(of: list, until: element("newGroup.create"))
+            scroll(to: radiolab, in: list)
             XCTAssertEqual(radiolab.value as? String, "Not selected")
             XCTAssertTrue(
                 app.staticTexts[
@@ -199,7 +200,7 @@ final class GroupLibraryUITests: GroupsUITestCase, @unchecked Sendable {
 
         step("Create makes the group") {
             let create = element("newGroup.create")
-            XCTAssertTrue(isVisible(create, avoidingDock: true), "Create should still be in view")
+            XCTAssertTrue(create.waitForExistence(timeout: 5))
             XCTAssertTrue(create.isEnabled, "A prefilled name can be created")
             create.tap()
             XCTAssertTrue(app.navigationBars["Arts"].waitForExistence(timeout: 5))

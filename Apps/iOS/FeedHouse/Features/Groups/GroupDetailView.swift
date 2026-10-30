@@ -177,11 +177,12 @@ struct GroupDetailView: View {
                 } label: {
                     Text(isInPlan ? "Play Now" : "Play First")
                         .font(.headline)
+                        .foregroundStyle(.white)
                         .frame(maxWidth: .infinity, minHeight: 50)
+                        .background(AppTheme.primary, in: Capsule())
+                        .contentShape(Capsule())
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(AppTheme.primary)
-                .buttonBorderShape(.capsule)
+                .buttonStyle(.plain)
                 .accessibilityIdentifier("group.detail.play")
                 Menu {
                     Section("Play \(group.name)") {
@@ -212,11 +213,11 @@ struct GroupDetailView: View {
             Button {} label: {
                 Text("Nothing to Play")
                     .font(.headline)
+                    .foregroundStyle(.white)
                     .frame(maxWidth: .infinity, minHeight: 50)
+                    .background(AppTheme.primary.opacity(0.4), in: Capsule())
             }
-            .buttonStyle(.borderedProminent)
-            .tint(AppTheme.primary)
-            .buttonBorderShape(.capsule)
+            .buttonStyle(.plain)
             .disabled(true)
             .accessibilityIdentifier("group.detail.play")
         }

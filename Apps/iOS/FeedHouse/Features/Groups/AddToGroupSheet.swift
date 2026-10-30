@@ -6,7 +6,6 @@ struct AddToGroupSheet: View {
     let podcastTitle: String
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.pushNavigationRoute) private var push
     @Environment(LibraryStore.self) private var libraryStore
     @Environment(GroupLibrary.self) private var groupLibrary
     @State private var selection: Set<UUID>?
@@ -45,24 +44,6 @@ struct AddToGroupSheet: View {
                     Text("Podcasts can belong to more than one group.")
                         .accessibilityIdentifier("addToGroup.footer")
                 }
-
-                Section {
-                    Button {
-                        let guid = podcastGUID
-                        dismiss()
-                        push(NewGroupRoute(podcastGUIDs: [guid]))
-                    } label: {
-                        Text("New Group…")
-                            .foregroundStyle(.tint)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
-                    .listRowBackground(
-                        Capsule().fill(Color(uiColor: .secondarySystemGroupedBackground))
-                    )
-                    .listRowSeparator(.hidden)
-                    .accessibilityIdentifier("addToGroup.new")
-                }
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
@@ -80,6 +61,7 @@ struct AddToGroupSheet: View {
                         groupLibrary.setGroups(selected, forPodcast: podcastGUID)
                         dismiss()
                     }
+                    .tint(AppTheme.primary)
                     .accessibilityIdentifier("addToGroup.done")
                 }
             }
