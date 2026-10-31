@@ -172,7 +172,8 @@ class GroupsUITestCase: FeedHouseUITestCase, @unchecked Sendable {
         let inset = topInset ?? navigationBottom()
         for _ in 0 ..< maxDrags where !isVisible(target, topInset: inset, avoidingDock: avoidingDock) {
             let isAbove = frame(of: target).map { $0.minY < inset } ?? false
-            drag(list, up: !isAbove, fraction: 0.5)
+            // A third of the list: half-list drags can step over the window between a pinned header and the dock.
+            drag(list, up: !isAbove, fraction: 0.3)
         }
         XCTAssertTrue(
             isVisible(target, topInset: inset, avoidingDock: avoidingDock),
@@ -401,7 +402,8 @@ class GroupsUITestCase: FeedHouseUITestCase, @unchecked Sendable {
         scrollQueueToTop()
         let barBottom = frame(of: chip("allGroups"))?.maxY
         scroll(
-            to: target, in: element("queue.list"), topInset: barBottom.map { $0 + 8 } ?? 180, maxDrags: 12,
+            // The pinned bar's header fades out over 20pt below the chips; rows there are still covered.
+            to: target, in: element("queue.list"), topInset: barBottom.map { $0 + 28 } ?? 200, maxDrags: 12,
             file: file, line: line
         )
     }

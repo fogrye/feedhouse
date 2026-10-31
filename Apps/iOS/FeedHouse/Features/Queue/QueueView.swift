@@ -199,6 +199,9 @@ struct QueueView: View {
                     groupsBar(bar)
                         .listRowInsets(EdgeInsets())
                         .textCase(nil)
+                        .listRowBackground(Color.clear)
+                        .padding(.bottom, PinnedHeaderEdge.fadeHeight)
+                        .background { PinnedHeaderEdge() }
                 }
             } else {
                 Section {
@@ -491,6 +494,25 @@ extension View {
             .accessibilityIdentifier("queue.remove")
             .tint(.red)
         }
+    }
+}
+
+
+/// The groups bar's pinned-header backdrop: the screen background behind the chips, fading out in the header's bottom
+/// padding like the navigation bar's scroll-edge effect, so rows soften as they pass under it instead of meeting a
+/// hard edge. The fade stays inside the header: List clips header cells.
+private struct PinnedHeaderEdge: View {
+    static let fadeHeight: CGFloat = 20
+
+    var body: some View {
+        let background = Color(uiColor: .systemGroupedBackground)
+        VStack(spacing: 0) {
+            background
+            LinearGradient(colors: [background, background.opacity(0)], startPoint: .top, endPoint: .bottom)
+                .frame(height: Self.fadeHeight)
+        }
+        .ignoresSafeArea(edges: .horizontal)
+        .allowsHitTesting(false)
     }
 }
 
