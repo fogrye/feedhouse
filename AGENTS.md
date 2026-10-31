@@ -8,10 +8,10 @@ This Mac has little free disk, and several sessions often run at once. Sessions 
 
 - Check `df -h /` before a build, test run or trace. Under 20 GB free, clean up your own output first; under 10 GB, stop and tell the user.
 - Reuse derived data: `-derivedDataPath .build/ValidationDerived` (what `scripts/validate.py` uses), `.build/DeviceDerived` for device builds. Never make a new `-derivedDataPath` per task or attempt; each one costs about 1 GB.
-- One result bundle per scenario, at `.build/Results/<scenario>.xcresult`. Delete it before rerunning; don't add a new name per attempt. Screenshots, logs and traces go in your scratchpad, not `.build/` or `build/`.
+- One result bundle per scenario, at `.build/Results/<scenario>.xcresult`. Delete it before rerunning; don't add a new name per attempt. Screenshots, logs, recordings and traces go in `/tmp/feedhouse`, not `.build/` or `build/`. Throwaway probe tests are named `ZZ*.swift`.
 - Reuse an existing simulator. Don't create new ones.
 - A worktree carries its own `.build` (1–4 GB). Delete it when you stop, and `git worktree remove` the worktree once its work is merged.
-- Before you finish, delete what you created. Leave other sessions' output alone, and ask before touching `artifacts/` (backups of the listener's data) or `.build/LocalFirstMigrationBaseline` (old-schema stores).
+- Before you finish, delete what you created: `python3 scripts/cleanup.py` (add `--devices` to remove FeedHouse QA from the phone and watch). Leave other sessions' output alone, and ask before touching `artifacts/` (backups of the listener's data) or `.build/LocalFirstMigrationBaseline` (old-schema stores).
 
 ## Before committing
 
