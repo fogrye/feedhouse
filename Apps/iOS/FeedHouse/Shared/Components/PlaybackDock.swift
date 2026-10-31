@@ -38,6 +38,8 @@ enum PlaybackDockTab: Hashable, CaseIterable {
 enum PlaybackDockScrollDirection: Sendable, Equatable {
     case downward
     case top
+    /// The listener put a finger on the scroll view, as opposed to it coasting on its own.
+    case dragBegan
 }
 
 extension EnvironmentValues {
@@ -106,7 +108,10 @@ private struct PlaybackDockScrollBehavior: ViewModifier {
                     downwardDistance = 0
                 }
             }
-            .onScrollPhaseChange { _, phase, context in
+            .onScrollPhaseChange { old, phase, context in
+                if phase == .interacting, old != .interacting {
+                    onDirection(.dragBegan)
+                }
                 if phase == .idle {
                     downwardDistance = 0
                     return

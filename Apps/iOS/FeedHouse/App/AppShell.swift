@@ -63,7 +63,7 @@ struct AppShell: View {
                 player: player,
                 selection: Binding(get: { viewModel.selection }, set: viewModel.selectDockTab),
                 isCompact: viewModel.isPlaybackDockCompact,
-                onExpand: { viewModel.setPlaybackDockCompact(false) },
+                onExpand: { viewModel.expandPlaybackDock() },
                 onOpen: { snapshot in viewModel.playerPresentation.present(snapshot) }
             )
             .offset(y: isDockHidden ? 240 : 12)
@@ -99,7 +99,7 @@ struct AppShell: View {
         .onChange(of: player.prepared?.identity) { _, identity in
             if identity == nil {
                 viewModel.playerPresentation.dismiss()
-                viewModel.setPlaybackDockCompact(false)
+                viewModel.expandPlaybackDock()
             }
         }
         .tint(AppTheme.primary)

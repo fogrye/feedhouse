@@ -27,18 +27,34 @@ final class AppShellViewModel {
     let playerPresentation = PlayerMorphPresentationState()
     private(set) var isPlaybackDockCompact = false
     private(set) var isPlaybackDockHidden = false
+    /// When the listener expands the dock, the scroll that was already coasting can't collapse it again, and
+    /// a new drag can't either until this passes: their tap wins and they have time to pick a tab.
+    private var collapseHeldUntil: ContinuousClock.Instant?
+    private var collapseHeldUntilDrag = false
+    private static let userExpandHold: Duration = .seconds(2)
 
     func updatePlaybackDock(for direction: PlaybackDockScrollDirection, hasPlayer: Bool) {
         switch direction {
         case .downward:
-            guard hasPlayer else { return }
+            guard hasPlayer, !collapseHeldUntilDrag else { return }
+            if let collapseHeldUntil, ContinuousClock.now < collapseHeldUntil { return }
+            collapseHeldUntil = nil
             setPlaybackDockCompact(true)
         case .top:
             setPlaybackDockCompact(false)
+        case .dragBegan:
+            collapseHeldUntilDrag = false
         }
     }
 
-    func setPlaybackDockCompact(_ isCompact: Bool) {
+    /// Expansion the listener asked for, as opposed to the scroll position.
+    func expandPlaybackDock() {
+        collapseHeldUntil = ContinuousClock.now + Self.userExpandHold
+        collapseHeldUntilDrag = true
+        setPlaybackDockCompact(false)
+    }
+
+    private func setPlaybackDockCompact(_ isCompact: Bool) {
         guard isPlaybackDockCompact != isCompact else { return }
         withAnimation(.easeInOut(duration: 0.28)) {
             isPlaybackDockCompact = isCompact
@@ -57,7 +73,7 @@ final class AppShellViewModel {
             return
         }
         if isPlaybackDockCompact {
-            setPlaybackDockCompact(false)
+            expandPlaybackDock()
             return
         }
         path = NavigationPath()
