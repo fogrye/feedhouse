@@ -33,6 +33,10 @@ final class WatchPlayer {
     @ObservationIgnored private var lastCheckpointAt = Date.distantPast
     /// What Now Playing was last told: the system extrapolates from it until the next update.
     @ObservationIgnored private var nowPlayingAnchor: (position: TimeInterval, at: Date, rate: Double)?
+    /// The Watch has played this session itself, so it is the Now Playing app. Until then (a session shared from
+    /// the iPhone, or after a handoff back) it publishes nothing: an idle local entry makes watchOS show the
+    /// Watch's paused session instead of the iPhone's, and hide Now Playing altogether.
+    @ObservationIgnored private var ownsNowPlaying = false
     /// The iPhone is taking this episode over. The Watch plays on until it confirms but records no progress: the
     /// iPhone saves its start, and a newer Watch cursor would pull the iPhone back when it lands there.
     @ObservationIgnored private var isHandingOff = false
@@ -189,6 +193,7 @@ final class WatchPlayer {
             engine.play()
             isPlaying = true
             isLoading = false
+            ownsNowPlaying = true
             updateNowPlaying()
         } catch {
             guard currentGeneration == generation else { return }
@@ -261,6 +266,7 @@ final class WatchPlayer {
         isPlaying = false
         isLoading = false
         isHandingOff = false
+        ownsNowPlaying = false
         releaseStream()
         updateNowPlaying()
     }
@@ -418,6 +424,7 @@ final class WatchPlayer {
             isLoading = false
             error = nil
             issue = nil
+            ownsNowPlaying = true
             updateNowPlaying()
         } catch {
             guard generation == currentGeneration else { return }
@@ -614,9 +621,14 @@ final class WatchPlayer {
     }
 
     private func updateNowPlaying() {
-        guard let episodeID, let episode = library.episode(id: episodeID) else {
+        for (command, _) in commandTargets where command.isEnabled != ownsNowPlaying {
+            command.isEnabled = ownsNowPlaying
+        }
+        guard ownsNowPlaying, let episodeID, let episode = library.episode(id: episodeID) else {
             nowPlayingAnchor = nil
-            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            if MPNowPlayingInfoCenter.default().nowPlayingInfo != nil {
+                MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            }
             return
         }
         let elapsed = livePosition
