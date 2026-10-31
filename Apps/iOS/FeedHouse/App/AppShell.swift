@@ -11,6 +11,11 @@ struct AppShell: View {
     @Environment(EpisodeActions.self) private var episodeActions
     @State private var viewModel = AppShellViewModel()
     @State private var playerMorph = PlayerMorphCoordinator()
+    @State private var libraryViewModel = LibraryViewModel()
+    @State private var queueViewModel = QueueViewModel()
+    /// The tab whose root toolbar shows. It follows `selection` one update later: replacing the root and its items
+    /// in one update swaps the bar instantly, while changing items under a root already in place morphs the glass.
+    @State private var toolbarTab = PlaybackDockTab.home
 
     var body: some View {
         // The viewport follows the dock; scroll views only collapse it when the shorter margin still scrolls.
@@ -22,14 +27,36 @@ struct AppShell: View {
             : reservedDockHeight - PlaybackDock.contentHeight(isCompact: true, hasPlayer: hasPlayer)
 
         ZStack {
-            selectedTabContent
-                .contentMargins(.bottom, reservedDockHeight, for: .scrollContent)
-                .contentMargins(.bottom, reservedDockHeight, for: .scrollIndicators)
-                .environment(\.playbackDockCollapseReduction, collapseReduction)
-                .environment(\.playbackDockHeight, isDockHidden ? 0 : reservedDockHeight)
-                .environment(\.setPlaybackDockHidden, SetPlaybackDockHiddenAction(viewModel: viewModel))
-                .environment(\.selectPlaybackDockTab, SelectPlaybackDockTabAction(viewModel: viewModel))
-                .environment(\.pushNavigationRoute, PushNavigationRouteAction(viewModel: viewModel))
+            NavigationStack(path: $viewModel.path) {
+                tabRoot
+                    .toolbar {
+                        if toolbarTab == .library {
+                            LibraryToolbar(viewModel: libraryViewModel)
+                        } else if toolbarTab == .upNext {
+                            QueueToolbar(viewModel: queueViewModel)
+                        }
+                    }
+                    .onChange(of: viewModel.selection) { old, tab in
+                        // Leaving a tab drops its transient state, as it did when each tab rebuilt its own screen.
+                        if old == .upNext { queueViewModel.leave() }
+                        if old == .library {
+                            libraryViewModel.searchText = ""
+                            libraryViewModel.filter = .all
+                        }
+                        // A turn later than the root swap: Library's search bar leaves the bar in that update,
+                        // and an item change in the same update would snap instead of morphing.
+                        DispatchQueue.main.async {
+                            withAnimation(.smooth) { toolbarTab = tab }
+                        }
+                    }
+            }
+            .contentMargins(.bottom, reservedDockHeight, for: .scrollContent)
+            .contentMargins(.bottom, reservedDockHeight, for: .scrollIndicators)
+            .environment(\.playbackDockCollapseReduction, collapseReduction)
+            .environment(\.playbackDockHeight, isDockHidden ? 0 : reservedDockHeight)
+            .environment(\.setPlaybackDockHidden, SetPlaybackDockHiddenAction(viewModel: viewModel))
+            .environment(\.selectPlaybackDockTab, SelectPlaybackDockTabAction(viewModel: viewModel))
+            .environment(\.pushNavigationRoute, PushNavigationRouteAction(viewModel: viewModel))
         }
         .overlay(alignment: .bottom) {
             PlaybackDock(
@@ -87,40 +114,18 @@ struct AppShell: View {
         }
     }
 
+    /// The selected tab's root. Every tab shares the one NavigationStack, so its bar persists across tabs and
+    /// the glass toolbar morphs between their items, as it does on a push.
     @ViewBuilder
-    private var selectedTabContent: some View {
+    private var tabRoot: some View {
         switch viewModel.selection {
         case .home:
-            homeTab
-        case .library:
-            libraryTab
-        case .upNext:
-            upNextTab
-        case .settings:
-            settingsTab
-        }
-    }
-
-    private var homeTab: some View {
-        NavigationStack(path: $viewModel.homePath) {
             HomeView(onPlaybackDockScroll: { updatePlaybackDock(for: $0) })
-        }
-    }
-
-    private var libraryTab: some View {
-        NavigationStack(path: $viewModel.libraryPath) {
-            LibraryView(onPlaybackDockScroll: { updatePlaybackDock(for: $0) })
-        }
-    }
-
-    private var upNextTab: some View {
-        NavigationStack(path: $viewModel.upNextPath) {
-            QueueView(onPlaybackDockScroll: { updatePlaybackDock(for: $0) })
-        }
-    }
-
-    private var settingsTab: some View {
-        NavigationStack(path: $viewModel.settingsPath) {
+        case .library:
+            LibraryView(viewModel: libraryViewModel, onPlaybackDockScroll: { updatePlaybackDock(for: $0) })
+        case .upNext:
+            QueueView(viewModel: queueViewModel, onPlaybackDockScroll: { updatePlaybackDock(for: $0) })
+        case .settings:
             SettingsView(onPlaybackDockScroll: { updatePlaybackDock(for: $0) })
         }
     }

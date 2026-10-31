@@ -13,6 +13,15 @@ final class QueueViewModel {
     /// The plan ✕ cleared, put back by Undo.
     @ObservationIgnored private var clearedPlan: UpNextPlan?
 
+    /// Leaving Up Next drops its transient state, as when the tab rebuilt its own view model.
+    func leave() {
+        editMode = .inactive
+        undoMessage = nil
+        clearedPlan = nil
+        confirmingClear = false
+        showsGroups = false
+    }
+
     /// "Hard Fork · 58 min" (Sketch "Episode Row/Queued").
     func queueSubtitle(for row: QueueRowProjection, libraryStore: LibraryStore) -> String? {
         guard let episode = libraryStore.episode(id: row.episodeID) else { return nil }

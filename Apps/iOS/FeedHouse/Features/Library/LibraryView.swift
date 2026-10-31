@@ -5,7 +5,12 @@ import UIKit
 struct LibraryView: View {
     let onPlaybackDockScroll: @MainActor @Sendable (PlaybackDockScrollDirection) -> Void
 
-    init(onPlaybackDockScroll: @escaping @MainActor @Sendable (PlaybackDockScrollDirection) -> Void = { _ in }) {
+    /// AppShell owns the view model: its toolbar (`LibraryToolbar`) lives on the shell so it morphs between tabs.
+    init(
+        viewModel: LibraryViewModel,
+        onPlaybackDockScroll: @escaping @MainActor @Sendable (PlaybackDockScrollDirection) -> Void = { _ in }
+    ) {
+        self.viewModel = viewModel
         self.onPlaybackDockScroll = onPlaybackDockScroll
     }
 
@@ -18,7 +23,7 @@ struct LibraryView: View {
 
     @Environment(\.pushNavigationRoute) private var push
 
-    @State private var viewModel = LibraryViewModel()
+    @Bindable private var viewModel: LibraryViewModel
 
     var body: some View {
         let visiblePodcasts = viewModel.podcasts(in: libraryStore, groups: groupLibrary)
@@ -34,8 +39,6 @@ struct LibraryView: View {
                     }
                     .accessibilityIdentifier("library.addPodcast")
                 }
-            } else if visiblePodcasts.isEmpty {
-                emptyResult
             } else {
                 podcastList(visiblePodcasts)
             }
@@ -43,19 +46,6 @@ struct LibraryView: View {
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle("Library")
         .toolbarTitleDisplayMode(.large)
-        .searchable(
-            text: $viewModel.searchText,
-            placement: .navigationBarDrawer(displayMode: .always),
-            prompt: "Search Library"
-        )
-        .toolbar {
-            if !libraryStore.libraryList.podcasts.isEmpty {
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    filterMenu
-                    addMenu
-                }
-            }
-        }
         .onChange(of: groupLibrary.groups.map(\.id), initial: true) { _, ids in
             viewModel.dropMissingGroupFilter(groupIDs: ids)
         }
@@ -82,10 +72,48 @@ struct LibraryView: View {
         }
     }
 
+    /// Library's search, the first row under the title. A field rather than `.searchable`: the shared navigation
+    /// stack swaps tab roots under one bar, and a root swapped in that way never gets its search drawer installed.
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            TextField("Search Library", text: $viewModel.searchText)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+                .accessibilityIdentifier("library.search")
+            if !viewModel.searchText.isEmpty {
+                Button {
+                    viewModel.searchText = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear Search")
+                .accessibilityIdentifier("library.search.clear")
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(minHeight: 44)
+        .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+    }
+
     private func podcastList(_ visiblePodcasts: [StoredPodcast]) -> some View {
         let showsGroups = !viewModel.isSearching
         return List {
-            if showsGroups {
+            searchField
+                .padding(.horizontal, 16)
+                .padding(.bottom, 4)
+                .plainListRow()
+            if visiblePodcasts.isEmpty {
+                // Kept inside the List so the search field stays the same view, and focused, as results come and go.
+                emptyResult
+                    .frame(maxWidth: .infinity, minHeight: 360)
+                    .plainListRow()
+            } else if showsGroups {
                 shortcuts
                 groupsSection
                 sectionTitle("Podcasts")
@@ -179,73 +207,6 @@ struct LibraryView: View {
                 .accessibilityIdentifier("library.filter.clear")
             }
         }
-    }
-
-    private var filterMenu: some View {
-        Menu {
-            filterChoice("All", filter: .all, identifier: "library.filter.all")
-            filterChoice("Downloaded", filter: .downloaded, identifier: "library.filter.downloaded")
-            filterChoice("Unplayed", filter: .unplayed, identifier: "library.filter.unplayed")
-            if !groupLibrary.groups.isEmpty {
-                Section("Groups") {
-                    ForEach(groupLibrary.groups) { group in
-                        Button {
-                            viewModel.toggleGroupFilter(group.id)
-                        } label: {
-                            if viewModel.filter == .group(group.id) {
-                                Label(group.name, systemImage: "checkmark")
-                            } else {
-                                Text(group.name)
-                            }
-                        }
-                        .accessibilityIdentifier("library.filter.group.\(group.name)")
-                    }
-                }
-            }
-        } label: {
-            Image(
-                systemName: viewModel.isFiltering
-                    ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease"
-            )
-            .foregroundStyle(viewModel.isFiltering ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
-        }
-        .accessibilityLabel("Filter")
-        .accessibilityValue(viewModel.isFiltering ? "On" : "Off")
-        .accessibilityIdentifier("library.filter")
-    }
-
-    private func filterChoice(_ title: String, filter: LibraryViewModel.Filter, identifier: String) -> some View {
-        Button {
-            viewModel.filter = filter
-        } label: {
-            if viewModel.filter == filter {
-                Label(title, systemImage: "checkmark")
-            } else {
-                Text(title)
-            }
-        }
-        .accessibilityIdentifier(identifier)
-    }
-
-    private var addMenu: some View {
-        Menu {
-            Button {
-                push(LibraryRoute.addPodcast)
-            } label: {
-                Label("Add Podcast", systemImage: "magnifyingglass")
-            }
-            .accessibilityIdentifier("library.addPodcast")
-            Button {
-                push(NewGroupRoute())
-            } label: {
-                Label("New Group", systemImage: "plus")
-            }
-            .accessibilityIdentifier("library.addGroup")
-        } label: {
-            Image(systemName: "plus")
-        }
-        .accessibilityLabel("Add")
-        .accessibilityIdentifier("library.add")
     }
 
     private func sectionTitle(_ title: String) -> some View {
@@ -393,7 +354,91 @@ struct LibraryView: View {
         }
         .buttonStyle(.plain)
     }
+}
 
+/// Library's root toolbar: Filter and Add. AppShell hosts it so the glass morphs between tabs.
+struct LibraryToolbar: ToolbarContent {
+    let viewModel: LibraryViewModel
+
+    @Environment(LibraryStore.self) private var libraryStore
+    @Environment(GroupLibrary.self) private var groupLibrary
+    @Environment(\.pushNavigationRoute) private var push
+
+    var body: some ToolbarContent {
+        if !libraryStore.libraryList.podcasts.isEmpty {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                filterMenu
+                addMenu
+            }
+        }
+    }
+
+    private var filterMenu: some View {
+        Menu {
+            filterChoice("All", filter: .all, identifier: "library.filter.all")
+            filterChoice("Downloaded", filter: .downloaded, identifier: "library.filter.downloaded")
+            filterChoice("Unplayed", filter: .unplayed, identifier: "library.filter.unplayed")
+            if !groupLibrary.groups.isEmpty {
+                Section("Groups") {
+                    ForEach(groupLibrary.groups) { group in
+                        Button {
+                            viewModel.toggleGroupFilter(group.id)
+                        } label: {
+                            if viewModel.filter == .group(group.id) {
+                                Label(group.name, systemImage: "checkmark")
+                            } else {
+                                Text(group.name)
+                            }
+                        }
+                        .accessibilityIdentifier("library.filter.group.\(group.name)")
+                    }
+                }
+            }
+        } label: {
+            Image(
+                systemName: viewModel.isFiltering
+                    ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease"
+            )
+            .foregroundStyle(viewModel.isFiltering ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+        }
+        .accessibilityLabel("Filter")
+        .accessibilityValue(viewModel.isFiltering ? "On" : "Off")
+        .accessibilityIdentifier("library.filter")
+    }
+
+    private func filterChoice(_ title: String, filter: LibraryViewModel.Filter, identifier: String) -> some View {
+        Button {
+            viewModel.filter = filter
+        } label: {
+            if viewModel.filter == filter {
+                Label(title, systemImage: "checkmark")
+            } else {
+                Text(title)
+            }
+        }
+        .accessibilityIdentifier(identifier)
+    }
+
+    private var addMenu: some View {
+        Menu {
+            Button {
+                push(LibraryRoute.addPodcast)
+            } label: {
+                Label("Add Podcast", systemImage: "magnifyingglass")
+            }
+            .accessibilityIdentifier("library.addPodcast")
+            Button {
+                push(NewGroupRoute())
+            } label: {
+                Label("New Group", systemImage: "plus")
+            }
+            .accessibilityIdentifier("library.addGroup")
+        } label: {
+            Image(systemName: "plus")
+        }
+        .accessibilityLabel("Add")
+        .accessibilityIdentifier("library.add")
+    }
 }
 
 /// Library's screens, pushed through the tab's path so reselecting Library pops them.
@@ -406,17 +451,21 @@ private enum LibraryRoute: Hashable {
 
 #if DEBUG
 #Preview("Library") {
+    @Previewable @State var viewModel = LibraryViewModel()
     PreviewHost { _ in
         NavigationStack {
-            LibraryView()
+            LibraryView(viewModel: viewModel)
+                .toolbar { LibraryToolbar(viewModel: viewModel) }
         }
     }
 }
 
 #Preview("Library - Empty") {
+    @Previewable @State var viewModel = LibraryViewModel()
     PreviewHost(.empty) { _ in
         NavigationStack {
-            LibraryView()
+            LibraryView(viewModel: viewModel)
+                .toolbar { LibraryToolbar(viewModel: viewModel) }
         }
     }
 }

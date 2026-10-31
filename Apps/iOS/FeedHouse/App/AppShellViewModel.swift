@@ -15,11 +15,15 @@ final class AppShellViewModel {
         var scrollToLatestEpisodes = false
     }
 
-    var selection = PlaybackDockTab.home
-    var homePath = NavigationPath()
-    var libraryPath = NavigationPath()
-    var upNextPath = NavigationPath()
-    var settingsPath = NavigationPath()
+    private(set) var selection = PlaybackDockTab.home
+    /// Each tab keeps its own history; the one NavigationStack shows the selected tab's, so its bar (and the
+    /// glass toolbar) stays put and morphs between tabs instead of being replaced.
+    private var paths: [PlaybackDockTab: NavigationPath] = [:]
+
+    var path: NavigationPath {
+        get { paths[selection] ?? NavigationPath() }
+        set { paths[selection] = newValue }
+    }
     let playerPresentation = PlayerMorphPresentationState()
     private(set) var isPlaybackDockCompact = false
     private(set) var isPlaybackDockHidden = false
@@ -49,69 +53,57 @@ final class AppShellViewModel {
 
     func selectDockTab(_ tab: PlaybackDockTab) {
         guard selection == tab else {
-            selection = tab
+            switchTab(to: tab)
             return
         }
         if isPlaybackDockCompact {
             setPlaybackDockCompact(false)
             return
         }
-        switch tab {
-        case .home: homePath = NavigationPath()
-        case .library: libraryPath = NavigationPath()
-        case .upNext: upNextPath = NavigationPath()
-        case .settings: settingsPath = NavigationPath()
+        path = NavigationPath()
+    }
+
+    /// Between two tab roots the bar morphs. Any other switch replaces the stack's screens, which must not
+    /// read as a push or pop, so it happens without animation.
+    private func switchTab(to tab: PlaybackDockTab) {
+        if path.isEmpty, paths[tab]?.isEmpty ?? true {
+            withAnimation(.smooth(duration: 0.35)) { selection = tab }
+        } else {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { selection = tab }
         }
     }
 
     /// Root screens push through the tab's path, so reselecting the tab pops them with the usual animation.
     func push(_ route: any Hashable) {
-        switch selection {
-        case .home: homePath.append(route)
-        case .library: libraryPath.append(route)
-        case .upNext: upNextPath.append(route)
-        case .settings: settingsPath.append(route)
-        }
+        path.append(route)
     }
 
     /// Swaps the screen on top of the selected tab's path for another (New Group → the group it created).
     func replaceTop(with route: any Hashable) {
-        switch selection {
-        case .home:
-            if !homePath.isEmpty { homePath.removeLast() }
-            homePath.append(route)
-        case .library:
-            if !libraryPath.isEmpty { libraryPath.removeLast() }
-            libraryPath.append(route)
-        case .upNext:
-            if !upNextPath.isEmpty { upNextPath.removeLast() }
-            upNextPath.append(route)
-        case .settings:
-            if !settingsPath.isEmpty { settingsPath.removeLast() }
-            settingsPath.append(route)
-        }
+        if !path.isEmpty { path.removeLast() }
+        path.append(route)
     }
 
     /// Pops every screen pushed on the selected tab (Delete Group leaves the group's screens behind it).
     func popToRoot() {
-        switch selection {
-        case .home: homePath = NavigationPath()
-        case .library: libraryPath = NavigationPath()
-        case .upNext: upNextPath = NavigationPath()
-        case .settings: settingsPath = NavigationPath()
-        }
+        path = NavigationPath()
+    }
+
+    /// Opens a route on Home from outside the tabs (player, notifications).
+    private func openOnHome(_ route: any Hashable) {
+        playerPresentation.dismiss()
+        if selection != .home { switchTab(to: .home) }
+        path.append(route)
     }
 
     func openPlayerEpisode(_ episodeID: EpisodeID, initiallyShowsNotes: Bool) {
-        playerPresentation.dismiss()
-        selection = .home
-        homePath.append(EpisodeRoute(episodeID: episodeID, initiallyShowsNotes: initiallyShowsNotes))
+        openOnHome(EpisodeRoute(episodeID: episodeID, initiallyShowsNotes: initiallyShowsNotes))
     }
 
     func openPlayerPodcast(_ feedID: FeedID) {
-        playerPresentation.dismiss()
-        selection = .home
-        homePath.append(PodcastRoute(feedID: feedID))
+        openOnHome(PodcastRoute(feedID: feedID))
     }
 
     func openNotification(
@@ -120,13 +112,11 @@ final class AppShellViewModel {
         libraryStore: LibraryStore
     ) {
         notifications.pendingNavigation = nil
-        playerPresentation.dismiss()
-        selection = .home
         if let episodeID = route.episodeID,
            libraryStore.episode(id: episodeID) != nil {
-            homePath.append(EpisodeRoute(episodeID: episodeID, initiallyShowsNotes: false))
+            openOnHome(EpisodeRoute(episodeID: episodeID, initiallyShowsNotes: false))
         } else {
-            homePath.append(PodcastRoute(feedID: route.feedID))
+            openOnHome(PodcastRoute(feedID: route.feedID))
         }
     }
 }

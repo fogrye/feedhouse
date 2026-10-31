@@ -5,7 +5,12 @@ import UIKit
 struct QueueView: View {
     let onPlaybackDockScroll: @MainActor @Sendable (PlaybackDockScrollDirection) -> Void
 
-    init(onPlaybackDockScroll: @escaping @MainActor @Sendable (PlaybackDockScrollDirection) -> Void = { _ in }) {
+    /// AppShell owns the view model: its toolbar (`QueueToolbar`) lives on the shell so it morphs between tabs.
+    init(
+        viewModel: QueueViewModel,
+        onPlaybackDockScroll: @escaping @MainActor @Sendable (PlaybackDockScrollDirection) -> Void = { _ in }
+    ) {
+        self.viewModel = viewModel
         self.onPlaybackDockScroll = onPlaybackDockScroll
     }
 
@@ -16,7 +21,7 @@ struct QueueView: View {
     @Environment(UpNextPlanner.self) private var planner
     @Environment(\.pushNavigationRoute) private var push
 
-    @State private var viewModel = QueueViewModel()
+    @Bindable private var viewModel: QueueViewModel
 
     var body: some View {
         // The plan divides the queue once per evaluation; the bar, subtitle and list all read this value.
@@ -30,53 +35,6 @@ struct QueueView: View {
             .episodeRouteDestinations(onPlaybackDockScroll: onPlaybackDockScroll)
             .navigationTitle(viewModel.editMode.isEditing ? "Edit Up Next" : "Up Next")
             .navigationBarTitleDisplayMode(viewModel.editMode.isEditing ? .inline : .large)
-            .toolbar {
-                if viewModel.editMode.isEditing {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button("Cancel") {
-                            viewModel.editMode = .inactive
-                        }
-                        .accessibilityIdentifier("queue.edit.cancel")
-                    }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("Done") {
-                            viewModel.editMode = .inactive
-                        }
-                        .accessibilityIdentifier("queue.edit.done")
-                    }
-                } else if !player.queue.isEmpty {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Menu {
-                            Button {
-                                viewModel.editMode = .active
-                            } label: {
-                                Label("Edit Up Next", systemImage: "arrow.up.arrow.down")
-                            }
-                            .accessibilityIdentifier("queue.reorder")
-                            if layout.hasPlan {
-                                Button {
-                                    withAnimation(.snappy) { viewModel.clearPlan(planner: planner) }
-                                } label: {
-                                    Label("Clear Play Order", systemImage: "xmark.circle")
-                                }
-                                .accessibilityIdentifier("queue.clearPlan")
-                            }
-                            Divider()
-                            Button(role: .destructive) {
-                                viewModel.confirmingClear = true
-                            } label: {
-                                Label("Clear Up Next", systemImage: "trash")
-                            }
-                            .tint(.red)
-                            .accessibilityIdentifier("queue.clear")
-                        } label: {
-                            Image(systemName: "ellipsis")
-                        }
-                        .accessibilityLabel("More")
-                        .accessibilityIdentifier("queue.more")
-                    }
-                }
-            }
             .sheet(isPresented: $viewModel.showsGroups) {
                 GroupsSheet()
             }
@@ -516,19 +474,81 @@ private struct PinnedHeaderEdge: View {
     }
 }
 
+/// Up Next's root toolbar: ⋯ (Edit, Clear Play Order, Clear), or Cancel and Done while editing. AppShell hosts it
+/// so the glass morphs between tabs and between editing and not.
+struct QueueToolbar: ToolbarContent {
+    let viewModel: QueueViewModel
+
+    @Environment(PlayerProxy.self) private var player
+    @Environment(GroupLibrary.self) private var groups
+    @Environment(UpNextPlanner.self) private var planner
+
+    var body: some ToolbarContent {
+        if viewModel.editMode.isEditing {
+            ToolbarItem(placement: .topBarLeading) {
+                Button("Cancel") {
+                    viewModel.editMode = .inactive
+                }
+                .accessibilityIdentifier("queue.edit.cancel")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Done") {
+                    viewModel.editMode = .inactive
+                }
+                .accessibilityIdentifier("queue.edit.done")
+            }
+        } else if !player.queue.isEmpty {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button {
+                        viewModel.editMode = .active
+                    } label: {
+                        Label("Edit Up Next", systemImage: "arrow.up.arrow.down")
+                    }
+                    .accessibilityIdentifier("queue.reorder")
+                    if groups.plan.groupIDs.contains(where: { groups.group(id: $0) != nil }) {
+                        Button {
+                            withAnimation(.snappy) { viewModel.clearPlan(planner: planner) }
+                        } label: {
+                            Label("Clear Play Order", systemImage: "xmark.circle")
+                        }
+                        .accessibilityIdentifier("queue.clearPlan")
+                    }
+                    Divider()
+                    Button(role: .destructive) {
+                        viewModel.confirmingClear = true
+                    } label: {
+                        Label("Clear Up Next", systemImage: "trash")
+                    }
+                    .tint(.red)
+                    .accessibilityIdentifier("queue.clear")
+                } label: {
+                    Image(systemName: "ellipsis")
+                }
+                .accessibilityLabel("More")
+                .accessibilityIdentifier("queue.more")
+            }
+        }
+    }
+}
+
 #if DEBUG
 #Preview("Up Next") {
+    @Previewable @State var viewModel = QueueViewModel()
     PreviewHost { _ in
         NavigationStack {
-            QueueView()
+            QueueView(viewModel: viewModel)
+                .toolbar { QueueToolbar(viewModel: viewModel) }
         }
     }
 }
 
 #Preview("Up Next - Empty") {
+    @Previewable @State var viewModel = QueueViewModel()
     PreviewHost(.empty) { _ in
         NavigationStack {
-            QueueView()
+            QueueView(viewModel: viewModel)
+                .toolbar { QueueToolbar(viewModel: viewModel) }
         }
     }
 }

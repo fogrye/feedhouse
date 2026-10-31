@@ -40,7 +40,7 @@ final class AppShellUITests: FeedHouseUITestCase, @unchecked Sendable {
 
         // Reselecting Library pops back to its root, where search lives.
         tab("Library").tap()
-        let search = app.searchFields["Search Library"]
+        let search = app.textFields["library.search"]
         XCTAssertTrue(search.waitForExistence(timeout: 5))
         search.tap()
         search.typeText("Atlas")
