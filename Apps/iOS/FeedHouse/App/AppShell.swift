@@ -14,7 +14,7 @@ struct AppShell: View {
     @State private var libraryViewModel = LibraryViewModel()
     @State private var queueViewModel = QueueViewModel()
     /// The tab whose root toolbar shows. It follows `selection` one update later: replacing the root and its items
-    /// in one update swaps the bar instantly, while changing items under a root already in place morphs the glass.
+    /// in one update leaves the new root without its items.
     @State private var toolbarTab = PlaybackDockTab.home
 
     var body: some View {
@@ -43,10 +43,10 @@ struct AppShell: View {
                             libraryViewModel.searchText = ""
                             libraryViewModel.filter = .all
                         }
-                        // A turn later than the root swap: Library's search bar leaves the bar in that update,
-                        // and an item change in the same update would snap instead of morphing.
+                        // A turn later than the root swap: Library's search bar leaves the bar in that update.
+                        // No animation: an animated swap lags the title by a third of a second.
                         DispatchQueue.main.async {
-                            withAnimation(.smooth) { toolbarTab = tab }
+                            toolbarTab = tab
                         }
                     }
             }

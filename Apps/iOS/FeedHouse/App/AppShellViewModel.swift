@@ -79,11 +79,13 @@ final class AppShellViewModel {
         path = NavigationPath()
     }
 
-    /// Between two tab roots the bar morphs. Any other switch replaces the stack's screens, which must not
-    /// read as a push or pop, so it happens without animation.
+    /// Switching tabs swaps the root without a transaction animation: animating it makes the navigation bar
+    /// cross-fade the large title out and back in. The dock still animates its selection on its own.
+    /// Between two roots the toolbar items change a turn later, under a bar already in place (see `AppShell`).
+    /// Any other switch replaces the stack's screens, which must not read as a push or pop.
     private func switchTab(to tab: PlaybackDockTab) {
         if path.isEmpty, paths[tab]?.isEmpty ?? true {
-            withAnimation(.smooth(duration: 0.35)) { selection = tab }
+            selection = tab
         } else {
             var transaction = Transaction()
             transaction.disablesAnimations = true
