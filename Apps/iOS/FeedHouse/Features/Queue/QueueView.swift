@@ -157,9 +157,7 @@ struct QueueView: View {
                     groupsBar(bar)
                         .listRowInsets(EdgeInsets())
                         .textCase(nil)
-                        .listRowBackground(Color.clear)
-                        .padding(.bottom, PinnedHeaderEdge.fadeHeight)
-                        .background { PinnedHeaderEdge() }
+                        .background { ScrollEdgeElement() }
                 }
             } else {
                 Section {
@@ -455,22 +453,67 @@ extension View {
     }
 }
 
+/// Registers the pinned groups bar with the list's top scroll-edge effect, so the navigation bar's blur extends down
+/// behind the chips and the title and bar read as one surface. It registers only while the bar is pinned: before
+/// that, the title and subtitle sit above it and must stay sharp. SwiftUI has no modifier for a List header: this
+/// finds the header's reusable view and the collection view and attaches UIKit's container interaction.
+private struct ScrollEdgeElement: UIViewRepresentable {
+    func makeUIView(context _: Context) -> AttachingView { AttachingView() }
+    func updateUIView(_ view: AttachingView, context _: Context) { view.attach() }
 
-/// The groups bar's pinned-header backdrop: the screen background behind the chips, fading out in the header's bottom
-/// padding like the navigation bar's scroll-edge effect, so rows soften as they pass under it instead of meeting a
-/// hard edge. The fade stays inside the header: List clips header cells.
-private struct PinnedHeaderEdge: View {
-    static let fadeHeight: CGFloat = 20
+    final class AttachingView: UIView {
+        private let interaction = UIScrollEdgeElementContainerInteraction()
+        private weak var header: UICollectionReusableView?
+        private weak var scrollView: UICollectionView?
+        private var offsetObservation: NSKeyValueObservation?
 
-    var body: some View {
-        let background = Color(uiColor: .systemGroupedBackground)
-        VStack(spacing: 0) {
-            background
-            LinearGradient(colors: [background, background.opacity(0)], startPoint: .top, endPoint: .bottom)
-                .frame(height: Self.fadeHeight)
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            interaction.edge = .top
         }
-        .ignoresSafeArea(edges: .horizontal)
-        .allowsHitTesting(false)
+
+        @available(*, unavailable)
+        required init?(coder _: NSCoder) { nil }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            attach()
+        }
+
+        func attach() {
+            var foundHeader: UICollectionReusableView?
+            var view = superview
+            while let current = view {
+                if foundHeader == nil, let reusable = current as? UICollectionReusableView { foundHeader = reusable }
+                if let collectionView = current as? UICollectionView {
+                    guard let foundHeader else { return }
+                    if interaction.view !== foundHeader {
+                        interaction.view?.removeInteraction(interaction)
+                        foundHeader.addInteraction(interaction)
+                    }
+                    header = foundHeader
+                    if scrollView !== collectionView {
+                        scrollView = collectionView
+                        offsetObservation = collectionView.observe(\.contentOffset) { [weak self] _, _ in
+                            MainActor.assumeIsolated { self?.updatePinned() }
+                        }
+                    }
+                    updatePinned()
+                    return
+                }
+                view = current.superview
+            }
+        }
+
+        /// Pinned once the header's resting place has scrolled up to the visible top, where the list holds it.
+        private func updatePinned() {
+            guard let header, let scrollView else { return }
+            let visibleTop = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
+            let isPinned = header.frame.minY <= visibleTop + 0.5
+            let target = isPinned ? scrollView : nil
+            if interaction.scrollView !== target { interaction.scrollView = target }
+        }
     }
 }
 

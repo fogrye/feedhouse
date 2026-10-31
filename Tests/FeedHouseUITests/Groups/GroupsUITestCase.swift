@@ -402,7 +402,7 @@ class GroupsUITestCase: FeedHouseUITestCase, @unchecked Sendable {
         scrollQueueToTop()
         let barBottom = frame(of: chip("allGroups"))?.maxY
         scroll(
-            // The pinned bar's header fades out over 20pt below the chips; rows there are still covered.
+            // The pinned bar's backdrop softens rows for about 24pt below the chips; rows there aren't clear yet.
             to: target, in: element("queue.list"), topInset: barBottom.map { $0 + 28 } ?? 200, maxDrags: 12,
             file: file, line: line
         )

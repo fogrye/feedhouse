@@ -84,6 +84,5 @@ struct UpNextGroupsBar: View, Equatable {
         }
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity)
-        .background(Color(uiColor: .systemGroupedBackground))
     }
 }
