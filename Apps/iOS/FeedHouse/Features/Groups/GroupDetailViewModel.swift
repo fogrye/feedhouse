@@ -25,8 +25,8 @@ final class GroupDetailViewModel {
     private(set) var isChangingPlayed = false
     private var lastMarked: MarkedPlayed?
 
-    /// "3 podcasts · Newest first · One per podcast" | "In plan · 2nd · after Tech News" | "No podcasts yet" |
-    /// "3 podcasts · All caught up".
+    /// "3 podcasts" | "In plan · 2nd · after Tech News" | "No podcasts yet" | "3 podcasts · All caught up".
+    /// Episode order and rotation are on the settings card below, so the line doesn't repeat them.
     static func subtitle(
         group: PodcastGroup,
         memberCount: Int,
@@ -42,10 +42,7 @@ final class GroupDetailViewModel {
             if let previousPlanGroupName { text += " · after \(previousPlanGroupName)" }
             return Subtitle(text: text, isAccent: true)
         }
-        let rules = group.rules
-        let text = [podcasts, GroupFormat.label(rules.episodeOrder), GroupFormat.label(rules.rotation)]
-            .joined(separator: " · ")
-        return Subtitle(text: text, isAccent: false)
+        return Subtitle(text: podcasts, isAccent: false)
     }
 
     /// Marks the lineup's unplayed episodes played one at a time (each marking also leaves Up Next); episodes

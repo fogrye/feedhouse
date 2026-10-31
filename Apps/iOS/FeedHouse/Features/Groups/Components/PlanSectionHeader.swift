@@ -131,54 +131,44 @@ struct PlanEndRow: View, Equatable {
     }
 }
 
-/// Compact "Up Next" header of the player's queue panel with plan summary
-/// (Sketch "Player/Section Header/Up Next Plan").
+/// Compact "Up Next" header of the player's queue panel (Sketch "Player/Section Header/Up Next Plan").
+/// The plan's groups follow as their own headers, so it carries no plan summary.
 struct PlayerPlanHeader: View, Equatable {
     let count: Int
-    /// "Tech News, then Interviews, then everything else"; `nil` while there is no plan.
-    var planSummary: String?
     var accessibilityIdentifier = "player.queue.header"
     var clearAccessibilityIdentifier = "player.queue.clear"
     let onClear: () -> Void
 
     nonisolated static func == (lhs: PlayerPlanHeader, rhs: PlayerPlanHeader) -> Bool {
-        lhs.count == rhs.count && lhs.planSummary == rhs.planSummary
+        lhs.count == rhs.count
             && lhs.accessibilityIdentifier == rhs.accessibilityIdentifier
             && lhs.clearAccessibilityIdentifier == rhs.clearAccessibilityIdentifier
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        HStack(spacing: 8) {
             HStack(spacing: 8) {
-                HStack(spacing: 8) {
-                    Text("Up Next")
-                        .font(.title3.weight(.semibold))
-                    Text("\(count)")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Up Next, \(count) episodes")
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier(accessibilityIdentifier)
-                Spacer(minLength: 8)
-                Button(role: .destructive, action: onClear) {
-                    Label("Clear", systemImage: "trash")
-                        .font(.body)
-                        .foregroundStyle(.red)
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Clear Up Next")
-                .accessibilityIdentifier(clearAccessibilityIdentifier)
-            }
-            if let planSummary {
-                Text(planSummary)
-                    .font(.footnote)
+                Text("Up Next")
+                    .font(.title3.weight(.semibold))
+                Text("\(count)")
+                    .font(.subheadline)
                     .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
             }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Up Next, \(count) episodes")
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier(accessibilityIdentifier)
+            Spacer(minLength: 8)
+            Button(role: .destructive, action: onClear) {
+                Label("Clear", systemImage: "trash")
+                    .font(.body)
+                    .foregroundStyle(.red)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Clear Up Next")
+            .accessibilityIdentifier(clearAccessibilityIdentifier)
         }
         .padding(.horizontal, 20)
         .padding(.top, 4)
@@ -238,9 +228,7 @@ private struct PlanHeaderPreviewContent: View {
             PlanEndRow(lastGroupName: "Interviews", stopsAfterPlan: true, onChange: { _ in })
             PlanSectionHeader(title: "Not in your plan", meta: "4 episodes · 2 h 41 m")
             Divider().padding(.vertical, 12)
-            PlayerPlanHeader(
-                count: 9, planSummary: "Tech News, then Interviews, then everything else", onClear: {}
-            )
+            PlayerPlanHeader(count: 9, onClear: {})
             PlayerGroupHeader(title: "Tech News", meta: "3 ep · 2 h 8 m", order: 1)
             PlanEndRow(lastGroupName: "Interviews", stopsAfterPlan: false, isCompact: true, onChange: { _ in })
         }

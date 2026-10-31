@@ -97,7 +97,7 @@ final class QueueViewModel {
         }
         let stops = groups.plan.afterPlan == .stop
         let restDuration = planner.remainingDuration(of: layout.rest)
-        remaining += restDuration
+        if !stops { remaining += restDuration }
         let rest = layout.rest.compactMap { entries[$0] }
         return QueuePlanLayout(
             head: head,
@@ -127,17 +127,12 @@ final class QueueViewModel {
         )
     }
 
-    /// The line under the large title.
-    func subtitle(layout: QueuePlanLayout, hasGroups: Bool) -> String {
+    /// The line under the large title: what will play, "9 episodes · 6 h 26 m". Stopping after the plan
+    /// counts only the plan. The plan's order and the groups are on screen, so the line doesn't repeat them.
+    func subtitle(layout: QueuePlanLayout) -> String {
         if editMode.isEditing { return "Drag items to reorder" }
-        if layout.hasPlan {
-            if layout.isFinished { return GroupFormat.caughtUpSentence(groupNames: layout.planNames) }
-            return GroupFormat.planSentence(
-                groupNames: layout.planNames, afterPlan: layout.stopsAfterPlan ? .stop : .playEverythingElse
-            )
-        }
-        let summary = GroupFormat.summary(count: layout.total, duration: layout.remaining, long: true)
-        return hasGroups ? "\(summary) · Tap groups to hear them first" : summary
+        if layout.isFinished { return GroupFormat.caughtUpSentence(groupNames: layout.planNames) }
+        return GroupFormat.summary(count: layout.upcomingCount, duration: layout.remaining, long: true)
     }
 
     /// "A has nothing left to play." / "A and B have nothing left to play."
@@ -215,8 +210,14 @@ struct QueuePlanLayout: Equatable {
     let restOrder: Int?
     let planNames: [String]
     let stopsAfterPlan: Bool
+    /// Time left in what will play: everything, or only the plan when it stops after the plan.
     let remaining: TimeInterval
     let total: Int
+
+    /// Episodes that will play: everything, or only the plan when it stops after the plan.
+    var upcomingCount: Int {
+        stopsAfterPlan ? head.count + sections.reduce(0) { $0 + $1.entries.count } : total
+    }
 
     var hasPlan: Bool { !sections.isEmpty }
     /// A plan whose groups have nothing queued.

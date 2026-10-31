@@ -16,7 +16,7 @@ struct PlayerQueueView: View {
     var body: some View {
         let layout = viewModel.planLayout(queue: player.queue, groups: groups, planner: planner)
         VStack(spacing: 0) {
-            queueHeader(layout)
+            queueHeader
             Divider()
                 .padding(.horizontal, 16)
                 .accessibilityHidden(true)
@@ -67,7 +67,7 @@ struct PlayerQueueView: View {
 private extension PlayerQueueView {
 
     @ViewBuilder
-    private func queueHeader(_ layout: QueuePlanLayout) -> some View {
+    private var queueHeader: some View {
         if player.queue.isEmpty {
             HStack {
                 Text("Up Next")
@@ -84,21 +84,11 @@ private extension PlayerQueueView {
         } else {
             PlayerPlanHeader(
                 count: player.queue.count,
-                planSummary: planSummary(layout),
                 onClear: { [viewModel] in viewModel.confirmingClear = true }
             )
             .equatable()
             .padding(.top, 8)
         }
-    }
-
-    private func planSummary(_ layout: QueuePlanLayout) -> String? {
-        guard layout.hasPlan else { return nil }
-        return layout.isFinished
-            ? GroupFormat.caughtUpSentence(groupNames: layout.planNames)
-            : GroupFormat.planSentence(
-                groupNames: layout.planNames, afterPlan: layout.stopsAfterPlan ? .stop : .playEverythingElse
-            )
     }
 
     @ViewBuilder

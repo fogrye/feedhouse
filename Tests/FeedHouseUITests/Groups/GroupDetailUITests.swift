@@ -8,7 +8,7 @@ final class GroupDetailUITests: GroupsUITestCase, @unchecked Sendable {
 
         step("The detail lists the rules and the podcasts") {
             openGroupFromLibrary("Tech News")
-            waitForLabel(detailSubtitle(), equalTo: "3 podcasts · Newest first · One per podcast")
+            waitForLabel(detailSubtitle(), equalTo: "3 podcasts")
             XCTAssertEqual(element("group.detail.play").label, "Play First")
             XCTAssertEqual(element("group.detail.episodeOrder").value as? String, "Newest first")
             XCTAssertEqual(element("group.detail.rotation").value as? String, "One per podcast")
@@ -28,7 +28,7 @@ final class GroupDetailUITests: GroupsUITestCase, @unchecked Sendable {
             waitForLabel(element("group.detail.play"), equalTo: "Play Now")
 
             openUpNext()
-            waitForLabel(app.staticTexts["queue.subtitle"], equalTo: "Tech News, then everything else")
+            waitForLabel(app.staticTexts["queue.subtitle"], equalTo: "12 episodes · 10 h 26 m")
             let sequence = queueSequence()
             XCTAssertEqual(sequence.first, "section:Tech News", "\(sequence)")
             assertOrder(sequence, ["section:Tech News", "row:decoder-08", "section:everythingElse"])
@@ -46,7 +46,7 @@ final class GroupDetailUITests: GroupsUITestCase, @unchecked Sendable {
     func testWhatHappensWhenTechNewsIsMarkedAsPlayedAndUndone() {
         launchGroups()
         openGroupFromLibrary("Tech News")
-        waitForLabel(detailSubtitle(), equalTo: "3 podcasts · Newest first · One per podcast")
+        waitForLabel(detailSubtitle(), equalTo: "3 podcasts")
 
         step("Mark All as Played shows a toast and empties the lineup") {
             element("group.detail.more").tap()
@@ -69,7 +69,7 @@ final class GroupDetailUITests: GroupsUITestCase, @unchecked Sendable {
             // The toast floats above the playback dock instead of behind it.
             XCTAssertTrue(isVisible(undo, avoidingDock: true), "The toast sits behind the dock")
             undo.tap()
-            waitForLabel(detailSubtitle(), equalTo: "3 podcasts · Newest first · One per podcast")
+            waitForLabel(detailSubtitle(), equalTo: "3 podcasts")
             let play = element("group.detail.play")
             waitForLabel(play, equalTo: "Play First")
             XCTAssertTrue(play.isEnabled)
@@ -163,7 +163,7 @@ final class GroupDetailUITests: GroupsUITestCase, @unchecked Sendable {
         step("The detail shows the new name and rules") {
             goBack()
             XCTAssertTrue(app.navigationBars["Tech Briefing"].waitForExistence(timeout: 5))
-            waitForLabel(detailSubtitle(), equalTo: "3 podcasts · Oldest first · By release date")
+            waitForLabel(detailSubtitle(), equalTo: "3 podcasts")
             XCTAssertEqual(element("group.detail.episodeOrder").value as? String, "Oldest first")
             XCTAssertEqual(element("group.detail.rotation").value as? String, "By release date")
         }
@@ -175,7 +175,7 @@ final class GroupDetailUITests: GroupsUITestCase, @unchecked Sendable {
 
             relaunchPreservingState()
             openGroupFromLibrary("Tech Briefing")
-            waitForLabel(detailSubtitle(), equalTo: "3 podcasts · Oldest first · By release date")
+            waitForLabel(detailSubtitle(), equalTo: "3 podcasts")
             openSettings()
             element("group.settings.rotation").tap()
             waitForValue(element("group.rotation.byReleaseDate"), "Selected")

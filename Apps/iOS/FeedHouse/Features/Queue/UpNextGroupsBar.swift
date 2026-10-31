@@ -66,7 +66,8 @@ struct UpNextGroupsBar: View, Equatable {
                     AllGroupsChip(action: onOpenSheet)
                 }
                 .padding(.trailing, 16)
-                .padding(.vertical, 6)
+                .padding(.top, 6)
+                .padding(.bottom, 12)
             }
             .scrollIndicators(.hidden)
             // The plan changes inside the callers' `withAnimation`, so chips glide to their places, ✕ grows in or out

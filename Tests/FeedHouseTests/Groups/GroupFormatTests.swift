@@ -18,21 +18,6 @@ final class GroupFormatTests: XCTestCase {
         XCTAssertEqual(GroupFormat.episodeCount(2), "2 ep")
     }
 
-    func testPlanSentence() {
-        XCTAssertEqual(
-            GroupFormat.planSentence(groupNames: ["Tech News", "Interviews"], afterPlan: .playEverythingElse),
-            "Tech News, then Interviews, then everything else"
-        )
-        XCTAssertEqual(
-            GroupFormat.planSentence(groupNames: ["Tech News", "Interviews"], afterPlan: .stop),
-            "Tech News, then Interviews, then stop"
-        )
-    }
-
-    func testPlanSentenceWithOneGroupAndStop() {
-        XCTAssertEqual(GroupFormat.planSentence(groupNames: ["Tech News"], afterPlan: .stop), "Tech News, then stop")
-    }
-
     func testCaughtUpSentence() {
         XCTAssertEqual(GroupFormat.caughtUpSentence(groupNames: ["Tech News"]), "Tech News is caught up")
         XCTAssertEqual(

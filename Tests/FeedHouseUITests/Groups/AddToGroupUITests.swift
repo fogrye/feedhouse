@@ -34,7 +34,7 @@ final class AddToGroupUITests: GroupsUITestCase, @unchecked Sendable {
 
         step("The group's detail lists the podcast") {
             openGroupFromLibrary("Design & Architecture")
-            waitForLabel(detailSubtitle(), equalTo: "4 podcasts · Newest first · One per podcast")
+            waitForLabel(detailSubtitle(), equalTo: "4 podcasts")
             scroll(to: element("group.detail.podcast.Radiolab"), in: element("group.detail.list"))
         }
     }

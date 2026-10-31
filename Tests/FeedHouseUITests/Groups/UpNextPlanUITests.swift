@@ -20,10 +20,7 @@ final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
                 frame(of: chip("Interviews"))?.maxX ?? .infinity, frame(of: chip("allGroups"))?.minX ?? 0,
                 "All groups ends the bar"
             )
-            let subtitle = app.staticTexts["queue.subtitle"]
-            XCTAssertTrue(subtitle.waitForExistence(timeout: 5))
-            XCTAssertTrue(subtitle.label.contains("9 episodes"), subtitle.label)
-            XCTAssertTrue(subtitle.label.contains("Tap groups to hear them first"), subtitle.label)
+            waitForLabel(app.staticTexts["queue.subtitle"], equalTo: "9 episodes · 9 h 14 m")
         }
 
         var plannedRows = Set<String>()
@@ -42,7 +39,7 @@ final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
                 "✕ leads the chosen groups"
             )
             waitForLabel(
-                app.staticTexts["queue.subtitle"], equalTo: "Tech News, then Interviews, then everything else"
+                app.staticTexts["queue.subtitle"], equalTo: "14 episodes · 12 h 26 m"
             )
 
             let sequence = queueSequence()
@@ -82,7 +79,7 @@ final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
             XCTAssertTrue(notInPlan.label.hasPrefix("Not in your plan"), notInPlan.label)
             XCTAssertFalse(element("queue.plan.section.everythingElse").exists)
             scrollQueueToTop()
-            waitForLabel(app.staticTexts["queue.subtitle"], equalTo: "Tech News, then Interviews, then stop")
+            waitForLabel(app.staticTexts["queue.subtitle"], equalTo: "8 episodes · 6 h 13 m")
         }
     }
 
@@ -95,7 +92,7 @@ final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
         step("Stopping after the plan changes the sentence") {
             openUpNext()
             waitForLabel(
-                app.staticTexts["queue.subtitle"], equalTo: "Tech News, then Interviews, then everything else"
+                app.staticTexts["queue.subtitle"], equalTo: "9 episodes · 9 h 14 m"
             )
             let after = element("queue.plan.after")
             scrollQueue(to: after)
@@ -109,7 +106,7 @@ final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
         step("The plan survives a relaunch") {
             relaunchPreservingState()
             openUpNext()
-            waitForLabel(app.staticTexts["queue.subtitle"], equalTo: "Tech News, then Interviews, then stop")
+            waitForLabel(app.staticTexts["queue.subtitle"], equalTo: "3 episodes · 3 h 1 m")
             waitForSelection(chip("Tech News"), true)
             waitForSelection(chip("Interviews"), true)
             XCTAssertTrue(clearPlanButton.exists)
@@ -124,7 +121,7 @@ final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
             XCTAssertTrue(clearPlanButton.waitForNonExistence(timeout: 5), "✕ leaves with the plan")
             XCTAssertFalse(chip("Tech News").isSelected)
             element("queue.plan.undoToast.undo").tap()
-            waitForLabel(app.staticTexts["queue.subtitle"], equalTo: "Tech News, then Interviews, then stop")
+            waitForLabel(app.staticTexts["queue.subtitle"], equalTo: "3 episodes · 3 h 1 m")
             waitForSelection(chip("Tech News"), true)
             waitForSelection(chip("Interviews"), true)
             XCTAssertTrue(clearPlanButton.waitForExistence(timeout: 5))
@@ -139,9 +136,7 @@ final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
             clear.tap()
             XCTAssertTrue(clearPlanButton.waitForNonExistence(timeout: 5), "✕ leaves with the plan")
             XCTAssertFalse(chip("Tech News").isSelected)
-            waitUntil("The flat subtitle should return") {
-                self.app.staticTexts["queue.subtitle"].label.contains("Tap groups to hear them first")
-            }
+            waitForLabel(app.staticTexts["queue.subtitle"], equalTo: "9 episodes · 9 h 14 m")
             let sequence = queueSequence()
             XCTAssertTrue(sequence.filter { $0.hasPrefix("section:") }.isEmpty, "\(sequence)")
             XCTAssertEqual(Set(sequence.filter { $0.hasPrefix("row:") }), before)
@@ -250,7 +245,7 @@ final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
         }
     }
 
-    /// The player's Up Next panel shows the plan sentence and group sections; the mini player says "from <Group>"
+    /// The player's Up Next panel shows the group sections without a plan sentence; the mini player says "from <Group>"
     /// only while the playing episode belongs to a plan group.
     @MainActor
     func testWhatHappensInThePlayerQueueAndMiniPlayerWithAPlan() {
@@ -270,10 +265,6 @@ final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
             let expanded = element("player.queue.expanded")
             XCTAssertTrue(expanded.waitForExistence(timeout: 5))
 
-            XCTAssertTrue(
-                app.staticTexts["Tech News, then Interviews, then everything else"].waitForExistence(timeout: 5),
-                "Missing the plan sentence"
-            )
             let header = element("player.queue.header")
             XCTAssertTrue(header.waitForExistence(timeout: 5))
             XCTAssertTrue(header.label.hasPrefix("Up Next, "), header.label)

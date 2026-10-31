@@ -24,13 +24,6 @@ enum GroupFormat {
         return "\(counted) · \(Self.duration(duration))"
     }
 
-    /// "Tech News, then Interviews, then everything else"; with `.stop` it ends "…, then stop".
-    static func planSentence(groupNames: [String], afterPlan: AfterPlan) -> String {
-        guard !groupNames.isEmpty else { return "" }
-        let parts = groupNames + [afterPlan == .stop ? "stop" : "everything else"]
-        return parts.joined(separator: ", then ")
-    }
-
     /// "Tech News is caught up", "A and B are caught up", "A, B and C are caught up".
     static func caughtUpSentence(groupNames: [String]) -> String {
         guard let last = groupNames.last else { return "" }

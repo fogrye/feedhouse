@@ -26,7 +26,7 @@ struct QueueView: View {
     var body: some View {
         // The plan divides the queue once per evaluation; the bar, subtitle and list all read this value.
         let layout = viewModel.planLayout(queue: player.queue, groups: groups, planner: planner)
-        let subtitle = viewModel.subtitle(layout: layout, hasGroups: !groups.groups.isEmpty)
+        let subtitle = viewModel.subtitle(layout: layout)
         let bar = groups.groups.isEmpty || viewModel.editMode.isEditing
             ? nil
             : viewModel.groupsBar(groups: groups, planner: planner, layout: layout)
@@ -146,6 +146,8 @@ struct QueueView: View {
         List {
             Section {
                 subtitleText(subtitle)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 10, trailing: 16))
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
             }
@@ -166,6 +168,10 @@ struct QueueView: View {
             }
         }
         .environment(\.editMode, $viewModel.editMode)
+        // The subtitle row is one line of text, shorter than the 44 pt default row.
+        .environment(\.defaultMinListRowHeight, 0)
+        // The groups bar sits right under the subtitle, as in the design.
+        .listSectionSpacing(0)
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(Color(uiColor: .systemGroupedBackground))

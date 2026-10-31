@@ -97,7 +97,7 @@ final class GroupLibraryUITests: GroupsUITestCase, @unchecked Sendable {
         step("A row opens its group") {
             element("groups.row.Interviews").tap()
             XCTAssertTrue(app.navigationBars["Interviews"].waitForExistence(timeout: 5))
-            waitForLabel(detailSubtitle(), equalTo: "2 podcasts · Oldest first · One per podcast")
+            waitForLabel(detailSubtitle(), equalTo: "2 podcasts")
         }
     }
 
@@ -144,7 +144,7 @@ final class GroupLibraryUITests: GroupsUITestCase, @unchecked Sendable {
         step("Create lands on the new group's detail") {
             element("newGroup.create").tap()
             XCTAssertTrue(app.navigationBars["Weekend Mix"].waitForExistence(timeout: 5))
-            waitForLabel(detailSubtitle(), equalTo: "2 podcasts · Newest first · One per podcast")
+            waitForLabel(detailSubtitle(), equalTo: "2 podcasts")
             XCTAssertTrue(element("group.detail.podcast.Hard Fork").waitForExistence(timeout: 5))
             XCTAssertFalse(element("group.detail.podcast.The Vergecast").exists)
         }
@@ -204,7 +204,7 @@ final class GroupLibraryUITests: GroupsUITestCase, @unchecked Sendable {
             XCTAssertTrue(create.isEnabled, "A prefilled name can be created")
             create.tap()
             XCTAssertTrue(app.navigationBars["Arts"].waitForExistence(timeout: 5))
-            waitForLabel(detailSubtitle(), equalTo: "2 podcasts · Newest first · One per podcast")
+            waitForLabel(detailSubtitle(), equalTo: "2 podcasts")
             goBack()
             XCTAssertTrue(element("library.group.Arts").waitForExistence(timeout: 5))
             XCTAssertTrue(element("library.groups.seeAll").exists)
