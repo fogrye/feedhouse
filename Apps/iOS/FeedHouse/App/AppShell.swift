@@ -23,8 +23,6 @@ struct AppShell: View {
 
         ZStack {
             selectedTabContent
-                .id(viewModel.selection)
-                .transition(.opacity.combined(with: .blurReplace))
                 .contentMargins(.bottom, reservedDockHeight, for: .scrollContent)
                 .contentMargins(.bottom, reservedDockHeight, for: .scrollIndicators)
                 .environment(\.playbackDockCollapseReduction, collapseReduction)
@@ -33,7 +31,6 @@ struct AppShell: View {
                 .environment(\.selectPlaybackDockTab, SelectPlaybackDockTabAction(viewModel: viewModel))
                 .environment(\.pushNavigationRoute, PushNavigationRouteAction(viewModel: viewModel))
         }
-        .animation(.smooth(duration: 0.28), value: viewModel.selection)
         .overlay(alignment: .bottom) {
             PlaybackDock(
                 player: player,
