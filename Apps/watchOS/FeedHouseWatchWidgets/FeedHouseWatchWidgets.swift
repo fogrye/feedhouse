@@ -13,6 +13,7 @@ struct FeedHouseLauncherWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "xyz.kuvshynov.FeedHouse.launcher", provider: LauncherProvider()) { _ in
             LauncherView()
+                .unredacted()
                 .containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("FeedHouse")
@@ -40,67 +41,47 @@ struct LauncherProvider: TimelineProvider {
 
 struct LauncherView: View {
     @Environment(\.widgetFamily) private var family
+    @Environment(\.widgetRenderingMode) private var renderingMode
 
     var body: some View {
         switch family {
         case .accessoryInline:
             Label("FeedHouse", systemImage: "house")
         case .accessoryCorner:
-            FeedHouseMark()
+            FeedHouseMark(isFullColor: renderingMode == .fullColor)
                 .padding(4)
                 .widgetLabel("FeedHouse")
         default:
             ZStack {
-                AccessoryWidgetBackground()
-                FeedHouseMark()
-                    .padding(9)
+                if renderingMode == .fullColor {
+                    FeedHouseMark(isFullColor: true)
+                } else {
+                    AccessoryWidgetBackground()
+                    FeedHouseMark(isFullColor: false)
+                        .padding(5)
+                }
             }
-            .widgetAccentable()
         }
     }
 }
 
-/// The app icon's mark: the roof, the signal under it and its dot, in the icon's 1024-point space.
+/// The app icon's mark, drawn from vector images in the asset catalog: the system renders previews of
+/// a widget without running its drawing code, and images are what it shows reliably.
+/// Full colour is the icon itself; tinted faces get a template roof and an accented signal.
 struct FeedHouseMark: View {
+    let isFullColor: Bool
+
     var body: some View {
-        GeometryReader { proxy in
-            let side = min(proxy.size.width, proxy.size.height)
-            let scale = side / 1024
-            let stroke = StrokeStyle(lineWidth: 82 * scale, lineCap: .round, lineJoin: .round)
-            ZStack {
-                MarkChevron(left: CGPoint(x: 204.8, y: 542.7), apex: CGPoint(x: 512, y: 256),
-                            right: CGPoint(x: 819.2, y: 542.7))
-                    .stroke(style: stroke)
-                MarkChevron(left: CGPoint(x: 348.2, y: 645.1), apex: CGPoint(x: 512, y: 491.5),
-                            right: CGPoint(x: 675.8, y: 645.1))
-                    .stroke(style: stroke)
-                    .widgetAccentable()
-                Circle()
-                    .frame(width: 122.8 * scale, height: 122.8 * scale)
-                    .position(x: 512 * scale, y: 757.8 * scale)
-                    .widgetAccentable()
+        Group {
+            if isFullColor {
+                Image("WidgetMarkColor").resizable().scaledToFit()
+            } else {
+                ZStack {
+                    Image("WidgetRoof").resizable().scaledToFit()
+                    Image("WidgetSignal").resizable().scaledToFit().widgetAccentable()
+                }
             }
-            .frame(width: side, height: side)
-            .frame(width: proxy.size.width, height: proxy.size.height)
-            // The mark sits low in the icon; lift it so it centres in a circle.
-            .offset(y: -0.08 * side)
         }
         .accessibilityLabel("FeedHouse")
-    }
-}
-
-/// One chevron of the mark, in the icon's 1024-point space scaled to the view.
-private struct MarkChevron: Shape {
-    let left: CGPoint
-    let apex: CGPoint
-    let right: CGPoint
-
-    func path(in rect: CGRect) -> Path {
-        let scale = min(rect.width, rect.height) / 1024
-        var path = Path()
-        path.move(to: CGPoint(x: left.x * scale, y: left.y * scale))
-        path.addLine(to: CGPoint(x: apex.x * scale, y: apex.y * scale))
-        path.addLine(to: CGPoint(x: right.x * scale, y: right.y * scale))
-        return path
     }
 }
