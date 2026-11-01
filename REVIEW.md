@@ -57,13 +57,13 @@ Refactors that "only move code" get the full G2 for every feature they touch —
 
 ### G3 · Action-sequence test (persistence, playback, queue, listening rules)
 
-`LibraryActionSequenceTests` drives the real on-disk `LibraryStore`, `PlaybackController` and `PlayerProxy` (with `ManualPlaybackEngine` and a manual clock) through seeded random sequences of the app's own entry points: play from a row, transcript or Up Next, pause, seek, skip, speed, reach the end, sleep at end of episode, mark played/unplayed, add / play next / remove / move / clear Up Next, Queue to Catch Up, follow/unfollow, feed refreshes that add, drop, redate or re-GUID episodes, remote gPodder plays, Watch updates, downloads, the Queue Interrupted Episode setting, groups and the Up Next plan (create a group, toggle a group in the plan, play a group now, stop or play everything else after the plan, clear the plan), and relaunch after a background save or a kill. After every step it checks:
+`LibraryActionSequenceTests` drives the real on-disk `LibraryStore`, `PlaybackController` and `PlayerProxy` (with `ManualPlaybackEngine` and a manual clock) through seeded random sequences of the app's own entry points: play from a row, transcript or Up Next, pause, seek, skip, headphones' next episode, speed, reach the end, sleep at end of episode, mark played/unplayed, add / play next / remove / move / clear Up Next, Queue to Catch Up, follow/unfollow, feed refreshes that add, drop, redate or re-GUID episodes, remote gPodder plays, Watch updates, downloads, the Queue Interrupted Episode setting, groups and the Up Next plan (create a group, toggle a group in the plan, play a group now, stop or play everything else after the plan, clear the plan), and relaunch after a background save or a kill. After every step it checks:
 
 - `[rebuild]` the patched snapshot, list projection and every episode equal a second store reopened from disk
 - `[queue]` Up Next has no duplicates, never holds the current episode, and player and store agree
 - `[home]` Continue Listening, New Releases, new counts and catch-up agree with the rules computed from the whole library
 - `[progress]` positions stay within 0…duration
-- `[interrupted]` / `[resume]` an unfinished interrupted episode goes to the top of Up Next and resumes where it stopped
+- `[interrupted]` / `[resume]` an unfinished interrupted episode goes to the top of Up Next (with a plan: back into its plan group while that has other episodes queued, else first among the rest, or out of Up Next when the plan stops) and resumes where it stopped
 - `[relaunch]` current episode, queue order and position survive (exact after a background save, ±120 s after a kill)
 - `[plan]` with a plan, the stored Up Next is exactly its plan order: the episodes placed next, then each plan group's section, then the rest
 

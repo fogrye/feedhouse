@@ -286,19 +286,35 @@ final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
             minimizePlayer()
         }
 
-        step("Playing an episode outside the plan drops “from …”") {
+        step("Playing an episode outside the plan drops “from …”; Hard Fork goes back into Tech News") {
             openUpNext()
             let play = app.buttons["Play Sidewalk bumps now"]
             scrollQueue(to: play)
             play.tap()
             waitForLabel(mini, equalTo: "Sidewalk bumps, 99% Invisible")
+
+            let interrupted = app.buttons["Play The week the feeds broke now"]
+            scrollQueue(to: interrupted)
+            let techNews = element("queue.plan.section.Tech News")
+            XCTAssertTrue(techNews.waitForExistence(timeout: 5))
+            XCTAssertLessThan(techNews.frame.minY, interrupted.frame.minY)
+            XCTAssertFalse(element("queue.plan.section.playingNext").exists, "No Playing Next head for it")
+            attachScreenshot(named: "Interrupted Hard Fork back in Tech News")
         }
 
-        step("Playing Tech News' Decoder episode says “from Tech News”") {
+        step("Playing Tech News' Decoder episode says “from Tech News”; Sidewalk bumps leads everything else") {
             let play = app.buttons["Play The platform and its people now"]
             scrollQueue(to: play)
             play.tap()
             waitForLabel(mini, equalTo: "The platform and its people, Decoder · from Tech News")
+
+            let interrupted = app.buttons["Play Sidewalk bumps now"]
+            scrollQueue(to: interrupted)
+            let everythingElse = element("queue.plan.section.everythingElse")
+            XCTAssertTrue(everythingElse.waitForExistence(timeout: 5))
+            XCTAssertLessThan(everythingElse.frame.minY, interrupted.frame.minY)
+            XCTAssertLessThan(interrupted.frame.minY - everythingElse.frame.maxY, 60, "First among everything else")
+            attachScreenshot(named: "Interrupted Sidewalk bumps first in Everything else")
         }
 
         step("Clearing the plan drops “from …” again") {

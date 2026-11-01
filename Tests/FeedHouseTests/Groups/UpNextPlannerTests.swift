@@ -632,20 +632,81 @@ final class UpNextPlannerTests: XCTestCase {
     }
 
     @MainActor
-    func testAnInterruptedEpisodeOutsideThePlanResumesNextWhateverStopAfterSays() async throws {
+    func testAnInterruptedEpisodeRejoinsItsGroupWhileTheGroupHasEpisodesQueued() async throws {
+        let app = try await Harness.make(self)
+        try await app.playTechPlan(afterPlan: .stop)
+        app.player.playNext(app.extra[1])
+        XCTAssertEqual(app.queue, [app.extra[1], app.tech[2], app.news[1]])
+
+        // Tech still has t2 queued, so t1 goes back into Tech rather than ahead of the episode placed next.
+        app.player.playQueued(app.news[1])
+
+        XCTAssertEqual(app.queue, [app.extra[1], app.tech[1], app.tech[2]])
+        XCTAssertEqual(app.groups.plan.headEpisodeIDs, [app.extra[1]])
+        XCTAssertEqual(app.groups.plan.ungroupedEpisodeIDs, [])
+    }
+
+    @MainActor
+    func testAnInterruptedEpisodeGoesFirstAmongTheRestWhenThePlanPlaysEverythingElse() async throws {
+        let app = try await Harness.make(self)
+        try await app.playTechPlan(afterPlan: .playEverythingElse)
+        app.player.addToQueue(app.extra[1])
+        app.player.playQueued(app.news[1])
+        XCTAssertEqual(app.queue, [app.tech[1], app.tech[2], app.extra[1]])
+
+        // News's n1 is in no plan group: it goes first among the rest, after Tech.
+        app.player.playQueued(app.tech[2])
+
+        XCTAssertEqual(app.queue, [app.tech[1], app.news[1], app.extra[1]])
+        XCTAssertEqual(app.groups.plan.headEpisodeIDs, [])
+        let layout = app.planner.layout(upcoming: app.queue)
+        XCTAssertEqual(layout.sections.first?.items, [app.tech[1]])
+        XCTAssertEqual(layout.rest, [app.news[1], app.extra[1]])
+    }
+
+    @MainActor
+    func testAnInterruptedEpisodeWhoseGroupHasNothingElseQueuedJoinsTheRest() async throws {
+        let app = try await Harness.make(self)
+        try await app.playTechPlan(afterPlan: .playEverythingElse)
+        app.endCurrentEpisode()
+        XCTAssertEqual(app.player.playback.identity?.episodeID, app.tech[2])
+        app.player.addToQueue(app.extra[1])
+        XCTAssertEqual(app.queue, [app.news[1], app.extra[1]])
+
+        // t2 is the last of Tech: it doesn't bring the group back, it leads what remains.
+        app.player.playQueued(app.extra[1])
+
+        XCTAssertEqual(app.queue, [app.tech[2], app.news[1]])
+        XCTAssertEqual(app.groups.plan.ungroupedEpisodeIDs, [app.tech[2]])
+        let layout = app.planner.layout(upcoming: app.queue)
+        XCTAssertEqual(layout.sections.first?.items, [])
+        XCTAssertEqual(layout.rest, [app.tech[2], app.news[1]])
+        XCTAssertFalse(app.planner.lineup(for: app.groups.plan.groupIDs[0]).contains(app.tech[2]),
+                       "Tech's count leaves out the episode kept with the rest")
+
+        // Played again, it stays with the rest until it leaves Up Next.
+        app.player.playQueued(app.tech[2])
+        XCTAssertEqual(app.groups.plan.ungroupedEpisodeIDs, [app.tech[2]])
+        app.endCurrentEpisode()
+        XCTAssertEqual(app.groups.plan.ungroupedEpisodeIDs, [])
+    }
+
+    @MainActor
+    func testAnInterruptedEpisodeOutsideAnyQueuedGroupLeavesUpNextWhenThePlanStops() async throws {
         let app = try await Harness.make(self)
         try await app.playTechPlan(afterPlan: .stop)
         app.player.playQueued(app.news[1])
         XCTAssertEqual(app.queue, [app.tech[1], app.tech[2]])
 
-        // News's n1 is outside the plan; interrupting it for t2 keeps it at the front of Up Next.
+        // News's n1 is outside the plan, and nothing plays after it.
         app.player.playQueued(app.tech[2])
-
-        XCTAssertEqual(app.queue, [app.news[1], app.tech[1]])
-        XCTAssertEqual(app.groups.plan.headEpisodeIDs, [app.news[1], app.tech[1]])
-        app.endCurrentEpisode()
-        XCTAssertEqual(app.player.playback.identity?.episodeID, app.news[1])
         XCTAssertEqual(app.queue, [app.tech[1]])
+
+        // t2's group has nothing else queued once t1 plays, so t2 leaves too.
+        app.player.playQueued(app.tech[1])
+        XCTAssertEqual(app.queue, [])
+        XCTAssertEqual(app.groups.plan.headEpisodeIDs, [])
+        XCTAssertEqual(app.groups.plan.ungroupedEpisodeIDs, [])
     }
 
     @MainActor

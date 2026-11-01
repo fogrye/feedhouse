@@ -235,18 +235,20 @@ public struct PlanLayout<GroupID: Hashable & Sendable, Item: Hashable & Sendable
 }
 
 public enum PlanRules {
-    /// `leading` is the playing item, if it is one of `upcoming`; see `GroupRules.ordered`.
+    /// `leading` is the playing item, if it is one of `upcoming`; see `GroupRules.ordered`. `ungrouped` items stay
+    /// with the rest whatever group would claim them.
     public static func layout<GroupID: Hashable & Sendable, Item: Hashable & Sendable>(
         upcoming: [GroupCandidate<Item>],
         plan: [PlanGroup<GroupID>],
         now: Date,
-        leading: Item? = nil
+        leading: Item? = nil,
+        ungrouped: Set<Item> = []
     ) -> PlanLayout<GroupID, Item> {
         let memberKeys = plan.map { Set($0.podcastOrder) }
         var claimed = [[GroupCandidate<Item>]](repeating: [], count: plan.count)
         var rest = [Item]()
         for candidate in upcoming {
-            let index = plan.indices.first { index in
+            let index = ungrouped.contains(candidate.item) ? nil : plan.indices.first { index in
                 memberKeys[index].contains(candidate.podcastKey)
                     && GroupRules.admits(candidate, rules: plan[index].rules, now: now)
             }

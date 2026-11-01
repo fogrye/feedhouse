@@ -187,7 +187,7 @@ final class PlaybackController {
         let replay = source.isPlayed || (didReachEnd && current?.episodeID == episodeID)
         let startingPosition = startingAt.map { ProgressRules.clampedPosition($0, duration: source.duration) }
             ?? (replay ? 0 : source.restoredPosition)
-        // Playing a queued episode always keeps the interrupted one first in the queue; any other episode
+        // Playing a queued episode always puts the interrupted one back in the queue (see `start`); any other episode
         // does too when the interrupted episode's podcast, or else the listener, chose to, and otherwise replaces it.
         let interruptedPodcastGUID = current.flatMap { library.podcast(feedID: $0.episodeID.feedID)?.podcastGUID }
         if queue.upcoming.contains(episodeID) || keepsInterruptedEpisode(interruptedPodcastGUID) {
@@ -229,6 +229,24 @@ final class PlaybackController {
     func skipForward() {
         if advanceFromPausedEnd() { return }
         skip(by: 30)
+    }
+
+    /// Moves on to the first episode in Up Next, as the end of the current one would, but leaves the current one
+    /// unplayed at its progress and out of Up Next. A paused player stays paused; with Up Next empty nothing happens.
+    func playNextEpisode() {
+        if advanceFromPausedEnd() { return }
+        guard let current else {
+            reject(.noCurrentEpisode)
+            return
+        }
+        acceptAction()
+        reorderQueue()
+        let advanced = QueueRules.complete(current.episodeID, in: queue)
+        guard let nextID = advanced.current, nextID != current.episodeID, let next = source(for: nextID) else { return }
+        let wasPlaying = state == .playing || state == .buffering || state == .loading || shouldAutoplay
+        clearEndOfEpisodeSleepIfNeeded(for: nextID)
+        queue = advanced
+        start(next, position: next.isPlayed ? 0 : next.restoredPosition, shouldPlay: wasPlaying)
     }
 
     func seek(to target: TimeInterval) {
@@ -508,15 +526,18 @@ final class PlaybackController {
         let interruptedCompleted = previous != nil
             && ProgressRules.isComplete(position: self.position, duration: observedDuration ?? duration)
         if selectingQueuedEpisode {
-            // The interrupted episode goes to the front of Up Next: while a plan is active, ahead of its sections.
-            let keptInterrupted = !didReachEnd && !interruptedCompleted && queue.current != source.episodeID
+            // The interrupted episode goes back into Up Next: first without a plan; with one, where the plan says, or
+            // nowhere.
+            let interrupted = !didReachEnd && !interruptedCompleted && queue.current != source.episodeID
                 ? queue.current : nil
-            queue = didReachEnd || interruptedCompleted
-                ? QueueRules.selectCurrent(source.episodeID, in: queue)
-                : QueueRules.selectQueued(source.episodeID, in: queue)
-            if let keptInterrupted, queue.upcoming.contains(keptInterrupted) {
-                queueOrdering?.placedNext(keptInterrupted)
-            }
+            let keepsInterrupted = interrupted.map { interrupted in
+                queueOrdering?.keepsInterrupted(
+                    interrupted, upcoming: queue.upcoming.filter { $0 != source.episodeID }, playing: source.episodeID
+                ) ?? true
+            } ?? false
+            queue = keepsInterrupted
+                ? QueueRules.selectQueued(source.episodeID, in: queue)
+                : QueueRules.selectCurrent(source.episodeID, in: queue)
         }
         if let previous, previous.episodeID != source.episodeID {
             if queue.upcoming.contains(previous.episodeID), !interruptedCompleted, !didReachEnd {

@@ -24,6 +24,15 @@ final class SystemAudioBridge {
         register(commandCenter.togglePlayPauseCommand) { $0.togglePlayPause() }
         register(commandCenter.skipBackwardCommand) { $0.skipBackward() }
         register(commandCenter.skipForwardCommand) { $0.skipForward() }
+        // Headsets and AirPods send next/previous track (a double or triple press), not skip; the lock screen keeps
+        // showing the skip buttons.
+        register(commandCenter.nextTrackCommand) { controller in
+            switch PlaybackPreferences.headphoneControls() {
+            case .skip: controller.skipForward()
+            case .nextEpisode: controller.playNextEpisode()
+            }
+        }
+        register(commandCenter.previousTrackCommand) { $0.skipBackward() }
         registerPositionChange()
         controller.bind(self)
     }

@@ -568,6 +568,35 @@ final class PlaybackControllerTests: XCTestCase {
     }
 
     @MainActor
+    func testNextEpisodeMovesOnWithoutFinishingTheCurrentOneAndKeepsPause() async throws {
+        let fixture = try await makeFixture()
+        let engine = ManualPlaybackEngine()
+        let controller = PlaybackController(library: fixture.store, engine: engine)
+        let proxy = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
+        controller.playNextEpisode()
+        XCTAssertEqual(proxy.actionError, .noCurrentEpisode)
+        proxy.playEpisode(fixture.firstEpisode)
+        proxy.addToQueue(fixture.secondEpisode)
+        engine.emitPrepared(duration: 100)
+        engine.emitTime(40)
+        proxy.togglePlayPause()
+
+        controller.playNextEpisode()
+
+        XCTAssertEqual(proxy.playback.identity?.episodeID, fixture.secondEpisode)
+        XCTAssertEqual(proxy.playback.state, .paused)
+        XCTAssertTrue(proxy.queue.isEmpty)
+        try await controller.flushPersistence()
+        let skipped = try XCTUnwrap(fixture.store.episode(id: fixture.firstEpisode))
+        XCTAssertEqual(skipped.progress, 40)
+        XCTAssertFalse(skipped.isPlayed)
+
+        // With Up Next empty there is nothing to move on to.
+        controller.playNextEpisode()
+        XCTAssertEqual(proxy.playback.identity?.episodeID, fixture.secondEpisode)
+    }
+
+    @MainActor
     func testEndOfMediaWithOverstatedDurationDoesNotLeaveRemainingTime() async throws {
         let fixture = try await makeFixture()
         let engine = ManualPlaybackEngine()

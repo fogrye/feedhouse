@@ -12,11 +12,17 @@ protocol QueueOrdering: AnyObject {
     /// stops there and the rest of Up Next stays queued. `upcoming` is Up Next with `next` still in it.
     func stopsBefore(_ next: EpisodeID, upcoming: [EpisodeID], playing: EpisodeID?) -> Bool
 
-    /// The listener placed `episodeID` at the front of Up Next (Play Next, or an interrupted episode kept there).
-    /// While a plan is active it stays ahead of the plan's sections.
+    /// The listener placed `episodeID` at the front of Up Next (Play Next). While a plan is active it stays ahead of
+    /// the plan's sections.
     func placedNext(_ episodeID: EpisodeID)
 
-    /// Up Next or the playing episode changed: episodes of the "playing next" head that are neither queued nor
-    /// playing are forgotten, writing the plan only when the head actually changes.
+    /// Playing `playing` interrupted the unfinished `episodeID`; `upcoming` is Up Next without either. Returns
+    /// whether it goes back into Up Next, recording where. Without a plan it goes first. With one it rejoins its
+    /// plan group when that group has other episodes queued; otherwise it goes first among the rest while the plan
+    /// plays everything else after it, and leaves Up Next when the plan stops.
+    func keepsInterrupted(_ episodeID: EpisodeID, upcoming: [EpisodeID], playing: EpisodeID) -> Bool
+
+    /// Up Next or the playing episode changed: episodes of the "playing next" head, or kept with the rest, that are
+    /// neither queued nor playing are forgotten, writing the plan only when it actually changes.
     func queueChanged(current: EpisodeID?, upcoming: [EpisodeID])
 }

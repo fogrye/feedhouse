@@ -14,6 +14,7 @@ struct SettingsView: View {
     private var durationDisplayStyleRawValue = DurationDisplayStyle.hoursMinutesSeconds.rawValue
     @AppStorage(PlaybackPreferences.defaultRateKey) private var defaultRate = 1.0
     @AppStorage(PlaybackPreferences.keepInterruptedEpisodeKey) private var keepsInterruptedEpisode = false
+    @AppStorage(PlaybackPreferences.headphoneControlsKey) private var headphoneControls = HeadphoneControls.skip
     @State private var viewModel = SettingsViewModel()
 
     var body: some View {
@@ -29,13 +30,23 @@ struct SettingsView: View {
 
                 Toggle("Queue Interrupted Episode", isOn: $keepsInterruptedEpisode)
                     .accessibilityIdentifier("settings.keepInterruptedEpisode")
+                Picker("Headphone Controls", selection: $headphoneControls) {
+                    ForEach(HeadphoneControls.allCases) { controls in
+                        Text(controls.label).tag(controls)
+                    }
+                }
+                .tint(AppTheme.labelAccent)
+                .accessibilityIdentifier("settings.headphoneControls")
             } header: {
                 Text("Playback")
             } footer: {
                 Text((keepsInterruptedEpisode
-                    ? "Playing an episode from outside Up Next moves the current one to the top of the queue. "
+                    ? "Playing an episode from outside Up Next puts the current one back in Up Next. "
                     : "Playing an episode from outside Up Next replaces the current one. ")
-                    + "Each podcast can override this from its Following menu.")
+                    + "Each podcast can override this from its Following menu.\n\n"
+                    + (headphoneControls == .skip
+                        ? "A headset's or AirPods' next and previous skip forward 30 seconds and back 15."
+                        : "A headset's or AirPods' next plays the next episode in Up Next; previous skips back 15 seconds."))
             }
 
             Section {

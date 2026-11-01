@@ -226,17 +226,40 @@ final class UpNextPlanner: QueueOrdering {
         guard !plan.groupIDs.isEmpty else { return }
         let queued = Set(queuedEpisodes())
         plan.headEpisodeIDs = [episodeID] + plan.headEpisodeIDs.filter { $0 != episodeID && queued.contains($0) }
+        plan.ungroupedEpisodeIDs.removeAll { $0 == episodeID }
         groups.setPlan(plan)
+    }
+
+    func keepsInterrupted(_ episodeID: EpisodeID, upcoming: [EpisodeID], playing: EpisodeID) -> Bool {
+        var plan = groups.plan
+        let planned = plan.groupIDs.compactMap { groups.group(id: $0) }
+        guard !planned.isEmpty else { return true }
+        let owner = Self.owner(
+            of: candidate(episodeID, followed: Followed(library.podcasts)), in: planned, date: now()
+        )
+        let others = layout(upcoming: upcoming.filter { $0 != episodeID }, playing: playing)
+        let rejoinsGroup = owner.map { owner in
+            others.sections.contains { $0.groupID == owner.id && !$0.items.isEmpty }
+        } ?? false
+        let keeps = rejoinsGroup || plan.afterPlan == .playEverythingElse
+        // It leaves the head either way: the head is only for Play Next.
+        plan.headEpisodeIDs.removeAll { $0 == episodeID }
+        plan.ungroupedEpisodeIDs.removeAll { $0 == episodeID }
+        // The controller puts it first in Up Next, so it is first among the rest; an episode its group would claim
+        // is kept there explicitly.
+        if keeps, !rejoinsGroup, owner != nil { plan.ungroupedEpisodeIDs.insert(episodeID, at: 0) }
+        if plan != groups.plan { groups.setPlan(plan) }
+        return keeps
     }
 
     func queueChanged(current: EpisodeID?, upcoming: [EpisodeID]) {
         let plan = groups.plan
-        guard !plan.headEpisodeIDs.isEmpty else { return }
+        guard !plan.headEpisodeIDs.isEmpty || !plan.ungroupedEpisodeIDs.isEmpty else { return }
         let queued = Set(upcoming)
-        let kept = plan.headEpisodeIDs.filter { $0 == current || queued.contains($0) }
-        guard kept != plan.headEpisodeIDs else { return }
         var pruned = plan
-        pruned.headEpisodeIDs = kept
+        pruned.headEpisodeIDs = plan.headEpisodeIDs.filter { $0 == current || queued.contains($0) }
+        pruned.ungroupedEpisodeIDs = plan.ungroupedEpisodeIDs.filter { $0 == current || queued.contains($0) }
+        guard pruned != plan else { return }
         groups.setPlan(pruned)
     }
 
@@ -318,8 +341,11 @@ final class UpNextPlanner: QueueOrdering {
     ) -> [EpisodeID] {
         var seen = Set<EpisodeID>()
         var candidates: [GroupCandidate<EpisodeID>] = []
+        // Episodes kept with the rest of Up Next don't count toward a plan group.
+        let ungrouped = groups.plan.groupIDs.contains(group.id) ? Set(groups.plan.ungroupedEpisodeIDs) : []
         func consider(_ id: EpisodeID, podcastKey: String) {
-            guard id != playing, seen.insert(id).inserted, let episode = library.episode(id: id) else { return }
+            guard id != playing, !ungrouped.contains(id), seen.insert(id).inserted,
+                  let episode = library.episode(id: id) else { return }
             let candidate = Self.candidate(episode, podcastKey: podcastKey)
             if GroupRules.admits(candidate, rules: group.rules, now: date) { candidates.append(candidate) }
         }
@@ -354,7 +380,7 @@ final class UpNextPlanner: QueueOrdering {
             )
         }
         var playingFrom: PodcastGroup?
-        if let playing, !groups.plan.groupIDs.isEmpty {
+        if let playing, !groups.plan.groupIDs.isEmpty, !groups.plan.ungroupedEpisodeIDs.contains(playing) {
             let planned = groups.plan.groupIDs.compactMap { groups.group(id: $0) }
             let playingCandidate = candidate(playing, followed: followed, unplayed: true)
             playingFrom = Self.owner(of: playingCandidate, in: planned, date: date)
@@ -386,6 +412,7 @@ final class UpNextPlanner: QueueOrdering {
         let followed = Followed(library.podcasts)
         let date = now()
 
+        let ungrouped = Set(plan.ungroupedEpisodeIDs)
         var orders = planned.map { group in Self.members(of: group, followed: followed).map(\.guid) }
         var candidates: [GroupCandidate<EpisodeID>] = []
         candidates.reserveCapacity(sequence.count + 1)
@@ -393,7 +420,7 @@ final class UpNextPlanner: QueueOrdering {
         if let playing, playingWasPrepended {
             let playingCandidate = candidate(playing, followed: followed, unplayed: true)
             let key = playingCandidate.podcastKey
-            let owner = planned.indices.first { index in
+            let owner = ungrouped.contains(playing) ? nil : planned.indices.first { index in
                 orders[index].contains(key)
                     && GroupRules.admits(playingCandidate, rules: planned[index].rules, now: date)
             }
@@ -408,7 +435,8 @@ final class UpNextPlanner: QueueOrdering {
             PlanGroup(id: planned[index].id, podcastOrder: orders[index], rules: planned[index].rules)
         }
         let laidOut = PlanRules.layout(
-            upcoming: candidates, plan: planGroups, now: date, leading: playingWasPrepended ? playing : nil
+            upcoming: candidates, plan: planGroups, now: date, leading: playingWasPrepended ? playing : nil,
+            ungrouped: ungrouped
         )
         guard let playing else { return UpNextLayout(head: head, sections: laidOut.sections, rest: laidOut.rest) }
         return UpNextLayout(

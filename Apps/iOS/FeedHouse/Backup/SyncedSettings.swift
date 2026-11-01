@@ -13,10 +13,16 @@ enum PlaybackPreferences {
     /// replaced.
     static let keepInterruptedPodcastsKey = "playback.keepInterruptedPodcasts"
     static let replaceInterruptedPodcastsKey = "playback.replaceInterruptedPodcasts"
+    /// What the headphones' next and previous controls do; a `HeadphoneControls` raw value.
+    static let headphoneControlsKey = "playback.headphoneControls"
 
     static func defaultRate(in defaults: UserDefaults = .standard) -> Double {
         let rate = defaults.double(forKey: defaultRateKey)
         return rate.isFinite && rate > 0 ? rate : 1
+    }
+
+    static func headphoneControls(in defaults: UserDefaults = .standard) -> HeadphoneControls {
+        defaults.string(forKey: headphoneControlsKey).flatMap(HeadphoneControls.init(rawValue:)) ?? .skip
     }
 
     /// Whether playing an episode from outside Up Next queues the interrupted one: its podcast's own choice,
@@ -49,6 +55,23 @@ enum PlaybackPreferences {
     }
 }
 
+/// What a headset's or AirPods' next and previous controls (a double or triple press) do.
+enum HeadphoneControls: String, CaseIterable, Identifiable {
+    /// Next skips forward 30 seconds, previous skips back 15.
+    case skip
+    /// Next plays the next episode in Up Next; previous still skips back 15 seconds.
+    case nextEpisode
+
+    var id: Self { self }
+
+    var label: String {
+        switch self {
+        case .skip: "Skip 15s / 30s"
+        case .nextEpisode: "Next Episode"
+        }
+    }
+}
+
 /// The one list of user defaults that follow the listener, and only while iCloud Backup is on.
 /// Anything not listed stays on this device: which episodes were auto-downloaded here and since when, recent
 /// searches, gPodder and diagnostics state, and the iCloud Backup switch itself.
@@ -63,6 +86,7 @@ enum SyncedSettings {
         PlaybackPreferences.keepInterruptedEpisodeKey,
         PlaybackPreferences.keepInterruptedPodcastsKey,
         PlaybackPreferences.replaceInterruptedPodcastsKey,
+        PlaybackPreferences.headphoneControlsKey,
         NotificationPreferences.enabledPodcastsKey,
     ]).union(DownloadPreferences.syncedKeys).union(GroupPreferences.syncedKeys)
 

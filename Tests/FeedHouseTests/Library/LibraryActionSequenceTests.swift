@@ -165,6 +165,8 @@ private enum Action: CustomStringConvertible {
     case finish
     case seek(percent: Int)
     case skip(forward: Bool)
+    /// Headphones' next with Headphone Controls on Next Episode.
+    case nextEpisode
     case rate(Double)
     case sleepAtEndOfEpisode
     case setPlayed(Ref, Bool)
@@ -210,6 +212,7 @@ private enum Action: CustomStringConvertible {
         case .finish: "reach the end"
         case .seek(let percent): "seek to \(percent)%"
         case .skip(let forward): forward ? "skip forward" : "skip back"
+        case .nextEpisode: "next episode"
         case .rate(let rate): "rate \(rate)"
         case .sleepAtEndOfEpisode: "sleep at end of episode"
         case let .setPlayed(ref, played): played ? "mark played \(ref)" : "mark unplayed \(ref)"
@@ -495,7 +498,8 @@ private final class SequenceApp {
                                    ? Int.random(in: 1_800...3_600, using: &rng) : Int.random(in: 1...120, using: &rng))
         case 38..<43: return .finish
         case 43..<47: return .seek(percent: Int.random(in: 0...100, using: &rng))
-        case 47..<50: return .skip(forward: Bool.random(using: &rng))
+        case 47..<49: return .skip(forward: Bool.random(using: &rng))
+        case 49..<50: return .nextEpisode
         case 50..<52: return .rate([0.75, 1, 1.25, 1.5, 2].randomElement(using: &rng)!)
         case 52..<54: return .sleepAtEndOfEpisode
         case 54..<62: return .setPlayed(episode, Bool.random(using: &rng))
@@ -589,6 +593,8 @@ private final class SequenceApp {
             player.seek(to: (player.playback.duration ?? 600) * TimeInterval(percent) / 100)
         case .skip(let forward):
             if forward { player.skipForward() } else { player.skipBackward() }
+        case .nextEpisode:
+            controller.playNextEpisode()
         case .rate(let rate):
             player.setRate(rate)
         case .sleepAtEndOfEpisode:
@@ -963,20 +969,20 @@ private final class SequenceApp {
         return nil
     }
 
-    /// Playing another episode keeps the unfinished one: first in Up Next when the new one came from Up Next or the
-    /// listener chose to, and always with its progress saved (unless a new listening pass replaced it).
+    /// Playing another episode keeps the unfinished one when the new one came from Up Next or the listener chose to:
+    /// first in Up Next without a plan; with one, in its plan group while that group has other episodes queued, else
+    /// first among the rest while the plan plays everything else, else out of Up Next. Its progress is always saved
+    /// (unless a new listening pass replaced it).
     private func interruptionViolation(_ interruption: Interruption) -> String? {
         guard current == interruption.target, !interruption.didReachEnd,
               !ProgressRules.isComplete(position: interruption.position, duration: interruption.duration) else { return nil }
         let previous = interruption.previous
         if interruption.targetWasQueued || interruption.keepsInterrupted {
-            // With a plan the interrupted episode leads Up Next as the listener's "playing next" head.
-            if queue.first == previous {
-                interruptedAt[previous] = interruption.position
-            } else {
-                return "[interrupted] \(name(previous)) at \(interruption.position)s isn't first in Up Next "
+            if let misplaced = interruptedPlacementViolation(previous) {
+                return "[interrupted] \(name(previous)) at \(interruption.position)s \(misplaced) in Up Next "
                     + "\(queue.map(name)) after playing \(name(interruption.target))"
             }
+            if queue.contains(previous) { interruptedAt[previous] = interruption.position }
         }
         let saved = store.episode(id: previous)
         if saved?.listening.passID == interruption.passID, (saved?.progress ?? 0) < interruption.position - 0.001 {
@@ -984,6 +990,35 @@ private final class SequenceApp {
                 + "\(String(describing: saved?.progress))s"
         }
         return nil
+    }
+
+    /// What is wrong with where a kept interrupted episode ended up; nil when it is where the rule puts it.
+    private func interruptedPlacementViolation(_ previous: EpisodeID) -> String? {
+        let plan = groups.plan
+        guard !plan.groupIDs.isEmpty else { return queue.first == previous ? nil : "isn't first" }
+        let laidOut = planner.layout(upcoming: queue)
+        if laidOut.head.contains(previous) { return "is in the Playing Next head" }
+        let owner = planOwner(of: previous)
+        let groupHasOthers = owner.map { owner in
+            laidOut.sections.contains { $0.groupID == owner && $0.items.contains { $0 != previous } }
+        } ?? false
+        if groupHasOthers { return laidOut.groupID(for: previous) == owner ? nil : "isn't in its plan group" }
+        if plan.afterPlan == .stop { return queue.contains(previous) ? "stayed although the plan stops" : nil }
+        return laidOut.rest.first == previous ? nil : "isn't first among the rest"
+    }
+
+    /// The first plan group that holds the episode's followed podcast and admits it.
+    private func planOwner(of episodeID: EpisodeID) -> UUID? {
+        guard let episode = store.episode(id: episodeID),
+              let guid = store.podcasts.first(where: { $0.feedID == episodeID.feedID })?.podcastGUID else { return nil }
+        let candidate = GroupCandidate(
+            item: episodeID, podcastKey: guid, publicationDate: episode.publicationDate, duration: episode.duration,
+            isPlayed: episode.isPlayed, episodeType: episode.episodeType
+        )
+        return groups.plan.groupIDs.first { id in
+            guard let group = groups.group(id: id) else { return false }
+            return group.podcastGUIDs.contains(guid) && GroupRules.admits(candidate, rules: group.rules, now: clock.now)
+        }
     }
 
     /// An episode an interruption put back in Up Next resumes where it left off.

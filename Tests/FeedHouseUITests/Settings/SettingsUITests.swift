@@ -17,7 +17,7 @@ final class SettingsUITests: FeedHouseUITestCase, @unchecked Sendable {
     }
 
     @MainActor
-    func testSettingsPickersChoosePlaybackRateAndDurationFormat() {
+    func testSettingsPickersChoosePlaybackRateHeadphoneControlsAndDurationFormat() {
         launch(scenario: "populated")
         openSettings()
 
@@ -32,6 +32,19 @@ final class SettingsUITests: FeedHouseUITestCase, @unchecked Sendable {
         let oneAndHalf = app.buttons["1.5×"]
         XCTAssertTrue(oneAndHalf.waitForExistence(timeout: 5))
         oneAndHalf.tap()
+
+        let headphones = app.descendants(matching: .any)["settings.headphoneControls"]
+        XCTAssertTrue(headphones.waitForExistence(timeout: 5))
+        XCTAssertTrue(headphones.label.contains("Skip 15s / 30s"))
+        headphones.tap()
+        let nextEpisode = app.buttons["Next Episode"]
+        XCTAssertTrue(nextEpisode.waitForExistence(timeout: 5))
+        nextEpisode.tap()
+        let explained = app.staticTexts.containing(
+            NSPredicate(format: "label CONTAINS %@", "next plays the next episode in Up Next")
+        ).firstMatch
+        XCTAssertTrue(explained.waitForExistence(timeout: 5))
+        XCTAssertTrue(headphones.label.contains("Next Episode"))
 
         let format = app.descendants(matching: .any)["settings.durationFormat"]
         XCTAssertTrue(format.waitForExistence(timeout: 5))
