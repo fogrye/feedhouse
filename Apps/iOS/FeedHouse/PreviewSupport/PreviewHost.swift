@@ -17,6 +17,7 @@ final class PreviewContext {
     let player: PlayerProxy
     let groups: GroupLibrary
     let planner: UpNextPlanner
+    let statistics: ListeningStatistics
     let downloads: DownloadService
     let mediaCache: MediaCache
     let artwork: ArtworkStore
@@ -127,8 +128,9 @@ final class PreviewContext {
             prepared = active
         }
         defaults = resources.defaults
+        statistics = controller.listeningStatistics
         backup = ICloudBackupService(
-            library: library, statistics: ListeningStatistics(), staging: nil,
+            library: library, statistics: controller.listeningStatistics, staging: nil,
             defaults: resources.defaults, containerURL: { nil }
         )
         self.resources = resources
@@ -142,6 +144,7 @@ extension View {
             .environment(context.player)
             .environment(context.groups)
             .environment(context.planner)
+            .environment(context.statistics)
             .environment(context.downloads)
             .environment(context.mediaCache)
             .environment(context.artwork)

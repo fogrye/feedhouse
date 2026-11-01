@@ -51,6 +51,8 @@ final class UpNextPlanner: QueueOrdering {
     private(set) var summaries: [UUID: GroupPlaySummary] = [:]
     /// The plan group the playing episode comes from, for the mini player's "from <Group>".
     private(set) var playingFromGroupName: String?
+    /// The same group's ID, for attributing listening time to it.
+    private(set) var playingFromGroupID: UUID?
 
     private let groups: GroupLibrary
     private let library: LibraryStore
@@ -97,6 +99,7 @@ final class UpNextPlanner: QueueOrdering {
         }
         if derived.summaries != summaries { summaries = derived.summaries }
         if derived.playingFromGroupName != playingFromGroupName { playingFromGroupName = derived.playingFromGroupName }
+        if derived.playingFromGroupID != playingFromGroupID { playingFromGroupID = derived.playingFromGroupID }
     }
 
     /// A podcast followed or unfollowed changes which groups its queued episodes belong to, so Up Next is put back
@@ -332,8 +335,11 @@ final class UpNextPlanner: QueueOrdering {
         return GroupRules.ordered(candidates, podcastOrder: members.map(\.guid), rules: group.rules)
     }
 
-    /// The inputs of `summaries` and `playingFromGroupName`, read under observation tracking in `refresh`.
-    private func derive() -> (summaries: [UUID: GroupPlaySummary], playingFromGroupName: String?) {
+    /// The inputs of `summaries`, `playingFromGroupName` and `playingFromGroupID`, read under observation tracking
+    /// in `refresh`. The name and the ID come from the same owner lookup.
+    private func derive() -> (
+        summaries: [UUID: GroupPlaySummary], playingFromGroupName: String?, playingFromGroupID: UUID?
+    ) {
         let followed = Followed(library.podcasts)
         let queued = Self.byFeed(queuedEpisodes())
         let playing = player?.playback.identity?.episodeID
@@ -347,13 +353,13 @@ final class UpNextPlanner: QueueOrdering {
                 nextPodcastTitle: episodes.first.flatMap { followed.titlesByFeed[$0.feedID] }
             )
         }
-        var playingFrom: String?
+        var playingFrom: PodcastGroup?
         if let playing, !groups.plan.groupIDs.isEmpty {
             let planned = groups.plan.groupIDs.compactMap { groups.group(id: $0) }
             let playingCandidate = candidate(playing, followed: followed, unplayed: true)
-            playingFrom = Self.owner(of: playingCandidate, in: planned, date: date)?.name
+            playingFrom = Self.owner(of: playingCandidate, in: planned, date: date)
         }
-        return (summaries, playingFrom)
+        return (summaries, playingFrom?.name, playingFrom?.id)
     }
 
     /// The first plan group that holds the candidate's podcast and admits the episode.

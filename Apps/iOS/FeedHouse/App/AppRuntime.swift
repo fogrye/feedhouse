@@ -132,9 +132,19 @@ final class AppRuntime {
             }
         }
         migrateLegacyDefaultRate(from: libraryStore)
-        let statistics = ListeningStatistics(
-            fileURL: libraryStore.storeURL == nil ? nil : try? ListeningStatistics.defaultFileURL
-        )
+        let statisticsURL: URL?
+#if DEBUG
+        if let scenario {
+            // Fixture runs keep their own listening, which the reset deletes with the rest of the scenario.
+            statisticsURL = try UITestFixtureCatalog.fixtureDirectory(for: scenario)
+                .appendingPathComponent(ListeningStatistics.fileName)
+        } else {
+            statisticsURL = libraryStore.storeURL == nil ? nil : try? ListeningStatistics.defaultFileURL
+        }
+#else
+        statisticsURL = libraryStore.storeURL == nil ? nil : try? ListeningStatistics.defaultFileURL
+#endif
+        let statistics = ListeningStatistics(fileURL: statisticsURL)
         let playbackController = PlaybackController(
             library: libraryStore, downloads: downloadService, mediaCache: playbackCache, engine: engine,
             statistics: statistics,
@@ -147,6 +157,16 @@ final class AppRuntime {
         let upNextPlanner = UpNextPlanner(groups: groupLibrary, library: libraryStore)
         playbackController.queueOrdering = upNextPlanner
         upNextPlanner.attach(player: playerProxy, controller: playbackController)
+        statistics.playingGroupID = { [weak upNextPlanner] in upNextPlanner?.playingFromGroupID }
+#if DEBUG
+        if scenario != nil, ProcessInfo.processInfo.arguments.contains("--feedhouse-listening-statistics") {
+            statistics.replaceForFixtures(UITestFixtureCatalog.listeningStatisticsCounters(
+                feedIDs: libraryStore.podcasts.map(\.feedID),
+                groupIDs: groupLibrary.groups.map(\.id),
+                now: Date(), calendar: .current
+            ))
+        }
+#endif
         let systemAudioBridge = SystemAudioBridge(controller: playbackController, artworkStore: artworkStore)
 #if DEBUG
         if let scenario, let fixtureEngine {

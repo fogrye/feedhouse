@@ -38,6 +38,13 @@ struct SettingsView: View {
                     + "Each podcast can override this from its Following menu.")
             }
 
+            Section {
+                NavigationLink(value: SettingsRoute.statistics) {
+                    Text("Listening Statistics")
+                }
+                .accessibilityIdentifier("settings.statistics")
+            }
+
             Section("Appearance") {
                 Picker("Time Format", selection: $durationDisplayStyleRawValue) {
                     ForEach(DurationDisplayStyle.allCases) { style in
@@ -101,6 +108,7 @@ struct SettingsView: View {
             case .gPodder: GPodderSettingsView()
             case .downloadSettings: DownloadSettingsView(onPlaybackDockScroll: onPlaybackDockScroll)
             case .diagnostics: DiagnosticsView()
+            case .statistics: ListeningStatisticsView(onPlaybackDockScroll: onPlaybackDockScroll)
             case .cloudModel: CloudModelSettingsView()
             }
         }
@@ -127,6 +135,7 @@ enum SettingsRoute: Hashable {
     case downloadSettings
     case diagnostics
     case cloudModel
+    case statistics
 }
 
 #if DEBUG

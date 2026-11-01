@@ -1296,4 +1296,70 @@ extension UITestFixtureCatalog {
         return groups
     }
 }
+
+/// Listening history for the Listening Statistics screens (`--feedhouse-listening-statistics`), relative to `now`:
+/// every day of this week up to today plus the week before, and a few days ~40 and ~400 days back.
+extension UITestFixtureCatalog {
+    static func listeningStatisticsCounters(
+        feedIDs: [FeedID], groupIDs: [UUID], now: Date, calendar: Calendar
+    ) -> ListeningStatistics.Counters {
+        var counters = ListeningStatistics.Counters()
+        let today = calendar.startOfDay(for: now)
+        func day(_ offset: Int) -> Date { calendar.date(byAdding: .day, value: -offset, to: today) ?? today }
+        let weekStart = calendar.dateInterval(of: .weekOfYear, for: now)?.start ?? today
+        let daysIntoWeek = max(0, calendar.dateComponents([.day], from: weekStart, to: today).day ?? 0)
+        let recent = Array(0 ... daysIntoWeek + 7)
+        let earlier = [40, 41, 400, 401]
+
+        // The first feed always has the most time, then the second, then the rest.
+        let feedBase: [Double] = [2400, 1500, 800, 400]
+        for offset in recent + earlier {
+            let weight = 0.5 + 0.25 * Double((offset * 3) % 5)
+            let key = ListeningStatistics.dayKey(day(offset), calendar: calendar)
+            for (index, feedID) in feedIDs.enumerated() {
+                let base = feedBase[min(index, feedBase.count - 1)]
+                counters.secondsByDay[key, default: [:]][feedID.rawValue] = (base * weight).rounded()
+            }
+            for (index, groupID) in groupIDs.prefix(2).enumerated() where recent.contains(offset) {
+                let base = index == 0 ? 2100.0 : 1200.0
+                counters.groupSecondsByDay[key, default: [:]][groupID.uuidString] = (base * weight).rounded()
+            }
+        }
+
+        var sessions: [ListeningStatistics.Session] = []
+        for offset in recent.dropFirst() + earlier {
+            let seconds = 1200.0 + Double(offset % 4) * 300
+            let start = calendar.date(byAdding: .hour, value: 9, to: day(offset)) ?? day(offset)
+            sessions.append(.init(
+                start: start, end: start.addingTimeInterval(seconds),
+                feedID: feedIDs.isEmpty ? "" : feedIDs[offset % feedIDs.count].rawValue,
+                groupID: groupIDs.isEmpty ? nil : groupIDs[offset % min(groupIDs.count, 2)].uuidString,
+                seconds: seconds
+            ))
+        }
+        let sinceMidnight = now.timeIntervalSince(today)
+        let todaySeconds = min(1680, max(60, sinceMidnight))
+        sessions.append(.init(
+            start: now.addingTimeInterval(-todaySeconds), end: now,
+            feedID: feedIDs.first?.rawValue ?? "", groupID: groupIDs.first?.uuidString, seconds: todaySeconds
+        ))
+        counters.sessions = sessions.filter { !$0.feedID.isEmpty }.sorted { $0.start < $1.start }
+
+        // Three completions this week, more in earlier weeks.
+        var completions: [ListeningStatistics.Completion] = []
+        let completionOffsets = [0, min(1, daysIntoWeek), daysIntoWeek] + [daysIntoWeek + 1, daysIntoWeek + 2,
+                                                                          daysIntoWeek + 4, 40, 400]
+        for (position, offset) in completionOffsets.enumerated() where !feedIDs.isEmpty {
+            let date = offset == 0
+                ? today.addingTimeInterval(sinceMidnight / 2)
+                : calendar.date(byAdding: .hour, value: 12, to: day(offset)) ?? day(offset)
+            completions.append(.init(
+                date: date, feedID: feedIDs[position % feedIDs.count].rawValue,
+                groupID: groupIDs.isEmpty ? nil : groupIDs[position % min(groupIDs.count, 2)].uuidString
+            ))
+        }
+        counters.completions = completions.sorted { $0.date < $1.date }
+        return counters
+    }
+}
 #endif

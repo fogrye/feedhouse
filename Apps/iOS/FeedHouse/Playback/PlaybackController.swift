@@ -587,6 +587,7 @@ final class PlaybackController {
             return
         }
         statisticsCheckpoint()
+        listeningStatistics.flush()
         if state != .paused { pausedAt = now() }
         shouldAutoplay = false
         engine.pause()
@@ -712,6 +713,7 @@ final class PlaybackController {
             wasPlayingBeforeInterruption = state == .playing || state == .buffering
             if wasPlayingBeforeInterruption { pausedAt = now() }
             statisticsCheckpoint()
+            listeningStatistics.flush()
             shouldAutoplay = false
             engine.pause()
             state = .paused
@@ -765,6 +767,7 @@ final class PlaybackController {
             shouldAutoplay = false
         }
         statisticsCheckpoint()
+        if !isPlaying { listeningStatistics.flush() }
         publish()
     }
 
@@ -882,6 +885,7 @@ final class PlaybackController {
               !seekState.suppressTime, !seekState.isResetPending,
               let current else { return }
         statisticsCheckpoint(position: eventPosition)
+        listeningStatistics.flush()
         if let actualEnd = eventPosition.flatMap(Self.validDuration) {
             observedDuration = actualEnd
             duration = actualEnd
@@ -988,6 +992,7 @@ final class PlaybackController {
         sleepTask = nil
         shouldAutoplay = false
         statisticsCheckpoint()
+        listeningStatistics.flush()
         if let enginePosition = engine.currentPosition(), updatePosition(enginePosition) {
             hasUnpersistedListeningSample = true
         }
@@ -1050,7 +1055,12 @@ final class PlaybackController {
         // again. Progress checkpoints never do.
         defer { if change.origin != .checkpoint { reorderQueue() } }
         switch change.origin {
-        case .checkpoint: break
+        case .checkpoint:
+            // Only this iPhone's own playback writes checkpoints, so the persisted unplayed → played edge counts
+            // each finished pass once; marking played, sync and the Watch arrive with other origins.
+            if !change.oldState.isPlayed, change.newState.isPlayed {
+                listeningStatistics.recordCompletion(feedID: change.episodeID.feedID)
+            }
         case .localExplicit, .remote, .companion: sampledPositions.removeValue(forKey: change.episodeID)
         }
         // Up Next drops an episode that just finished, here or on another device. One that was already played

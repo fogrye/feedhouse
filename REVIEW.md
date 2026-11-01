@@ -160,6 +160,7 @@ Grep-derived; update it when a screen gains an interaction.
 | Discovery | `Features/AddPodcast/*` | search, RSS URL, preview → follow → back keeps query | offline, already following |
 | Downloads | `Features/Downloads/*`, `Downloads/*` | start, cancel, retry, delete, swipe | storage full, failure, offline |
 | Settings / sync / backup | `Features/Settings/*`, `Sync/*`, `Backup/*` | gPodder sign-in, Sync Now, Full Repair, iCloud toggle, export sheet | server down, wrong password |
+| Listening statistics | `Features/Statistics/*`, `Playback/ListeningStatistics` | Settings › Listening Statistics, Week/Month/All Time, group and podcast rows → detail and back, chart and rows with VoiceOver | never listened, nothing this period, no groups, playing (updates about every 10 s), across midnight, AX sizes (`--feedhouse-listening-statistics`) |
 | Watch | `Apps/watchOS`, `Apps/Shared/Companion` | journeys in `WatchJourneysUITests` plus the paired list in G5 | phone reachable / not |
 
 ## Platform checklist

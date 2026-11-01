@@ -69,6 +69,7 @@ struct FeedHouseApp: App {
         .environment(runtime.playerProxy)
         .environment(runtime.groupLibrary)
         .environment(runtime.upNextPlanner)
+        .environment(runtime.playbackController.listeningStatistics)
         .environment(runtime.downloadService)
         .environment(runtime.mediaCache)
         .environment(runtime.gPodderSyncService)

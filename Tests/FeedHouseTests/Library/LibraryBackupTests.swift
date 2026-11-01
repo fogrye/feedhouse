@@ -54,6 +54,44 @@ final class LibraryBackupTests: XCTestCase {
         XCTAssertEqual(ListeningStatistics(fileURL: staging.statisticsURL).secondsListened(to: episode.feedID), 42)
     }
 
+    func testRestoredBackupSessionsReplaceThisDevicesSessionsFile() async throws {
+        let (library, _) = try await makeLibrary(in: "source")
+        let start = Date(timeIntervalSince1970: 1_000)
+        func session(_ feed: String) -> ListeningStatistics.Session {
+            ListeningStatistics.Session(
+                start: start, end: start.addingTimeInterval(120), feedID: feed, groupID: nil, seconds: 120
+            )
+        }
+        let backedUp = ListeningStatistics.Counters(sessions: [session("backup")])
+        let backup = root.appendingPathComponent("backup")
+        try LibraryBackup.write(
+            storeURL: try XCTUnwrap(library.storeURL), statistics: try JSONEncoder().encode(backedUp),
+            appVersion: "1", createdAt: Date(), to: backup
+        )
+
+        let target = root.appendingPathComponent("target")
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+        let staging = LibraryRestoreStaging.standard(
+            storeURL: target.appendingPathComponent("Library.store"),
+            statisticsURL: target.appendingPathComponent(ListeningStatistics.fileName)
+        )
+        try Data("original".utf8).write(to: staging.storeURL)
+        let deviceSessions = ListeningStatistics.sessionsURL(besides: staging.statisticsURL)
+        try JSONEncoder().encode(ListeningStatistics.Counters(sessions: [session("device")]))
+            .write(to: staging.statisticsURL)
+        try Data(#"{"sessions":[],"completions":[]}"#.utf8).write(to: deviceSessions)
+        try staging.stage(from: backup)
+
+        XCTAssertTrue(try staging.apply())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: deviceSessions.path))
+        staging.commit()
+
+        let restored = ListeningStatistics(fileURL: staging.statisticsURL)
+        XCTAssertEqual(restored.counters.sessions.map(\.feedID), ["backup"])
+        // The restored sessions are written to the sessions file, so the next bucket-only flush keeps them.
+        XCTAssertTrue(FileManager.default.fileExists(atPath: deviceSessions.path))
+    }
+
     func testRejectsDamagedAndNewerBackups() async throws {
         let (library, _) = try await makeLibrary(in: "source")
         let storeURL = try XCTUnwrap(library.storeURL)

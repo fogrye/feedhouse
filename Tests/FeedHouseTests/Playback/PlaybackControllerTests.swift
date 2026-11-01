@@ -1186,6 +1186,59 @@ final class PlaybackControllerTests: XCTestCase {
         XCTAssertEqual(statistics.secondsListened(to: fixture.firstEpisode.feedID), 12)
     }
 
+    @MainActor
+    func testPausingWritesTheGrownSessionToDisk() async throws {
+        let fixture = try await makeFixture()
+        let statisticsURL = try makeTemporaryDirectory().appendingPathComponent("statistics.json")
+        var uptime: TimeInterval = 1_000
+        let statistics = ListeningStatistics(fileURL: statisticsURL, clock: { uptime })
+        let engine = ManualPlaybackEngine()
+        let controller = PlaybackController(library: fixture.store, engine: engine, statistics: statistics)
+        controller.playEpisode(fixture.firstEpisode)
+        let identity = try XCTUnwrap(controller.projection.playback.identity)
+        engine.emitPrepared(duration: 100, identity: identity)
+        uptime += 5
+        engine.emitTime(5)
+        uptime += 4
+        engine.emitTime(9)
+
+        controller.pausePlayback()
+
+        let onDisk = ListeningStatistics(fileURL: statisticsURL)
+        XCTAssertEqual(onDisk.counters.sessions.map(\.seconds), [9])
+    }
+
+    @MainActor
+    func testPlayingToTheEndRecordsOneCompletion() async throws {
+        let fixture = try await makeFixture()
+        let statistics = ListeningStatistics()
+        let engine = ManualPlaybackEngine()
+        let controller = PlaybackController(library: fixture.store, engine: engine, statistics: statistics)
+        controller.playEpisode(fixture.firstEpisode)
+        let identity = try XCTUnwrap(controller.projection.playback.identity)
+        engine.emitPrepared(duration: 100, identity: identity)
+        engine.emitEnded(position: 100, identity: identity)
+        try await controller.flushPersistence()
+
+        XCTAssertEqual(statistics.counters.completions.map(\.feedID), [fixture.firstEpisode.feedID.rawValue])
+    }
+
+    @MainActor
+    func testMarkingPlayedManuallyRecordsNoCompletion() async throws {
+        let fixture = try await makeFixture()
+        let statistics = ListeningStatistics()
+        let engine = ManualPlaybackEngine()
+        let controller = PlaybackController(library: fixture.store, engine: engine, statistics: statistics)
+        controller.playEpisode(fixture.firstEpisode)
+        let identity = try XCTUnwrap(controller.projection.playback.identity)
+        engine.emitPrepared(duration: 100, identity: identity)
+
+        try await fixture.store.setPlayed(fixture.firstEpisode, isPlayed: true)
+        try await controller.flushPersistence()
+
+        XCTAssertTrue(statistics.counters.completions.isEmpty)
+    }
+
 
     // MARK: Helpers
 

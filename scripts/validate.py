@@ -53,7 +53,8 @@ CHANGE_SCOPES = [
     ("Apps/iOS/FeedHouse/Backup/", "Library"), ("Apps/iOS/FeedHouse/Transcripts/", "Library"),
     ("Apps/iOS/FeedHouse/Features/AddPodcast/", "Discovery"),
     ("Apps/iOS/FeedHouse/Features/Downloads/", "Downloads"), ("Apps/iOS/FeedHouse/Downloads/", "Downloads"),
-    ("Apps/iOS/FeedHouse/Features/Settings/", "Settings"),
+    ("Apps/iOS/FeedHouse/Features/Settings/", "Settings"), ("Apps/iOS/FeedHouse/Features/Settings/", "Statistics"),
+    ("Apps/iOS/FeedHouse/Features/Statistics/", "Statistics"), ("Apps/iOS/FeedHouse/Features/Statistics/", "Settings"),
     ("Apps/iOS/FeedHouse/Sync/", "Sync"), ("Apps/Shared/", "Sync"),
     ("Apps/iOS/FeedHouse/Services/", "Services"),
     ("Apps/iOS/FeedHouse/App/", "App"), ("Apps/iOS/FeedHouse/Features/Diagnostics/", "App"),
@@ -87,10 +88,10 @@ def changed_checks(base):
         checks.update({"unit", "ui"})
         test_scope = next((path.split("/")[2] for target in SCOPED_TARGETS
                            if path.startswith(f"Tests/{target}/") and path.count("/") >= 3), None)
-        source_scope = next((scope for prefix, scope in CHANGE_SCOPES if path.startswith(prefix)), None)
-        scope = test_scope if test_scope in scopes() else source_scope
+        source_scopes = {scope for prefix, scope in CHANGE_SCOPES if path.startswith(prefix)}
+        scope = {test_scope} if test_scope in scopes() else source_scopes
         if scope:
-            selected.add(scope)
+            selected.update(scope)
         else:
             every_scope = True
     return checks, None if every_scope else sorted(selected)

@@ -9,12 +9,7 @@ final class SettingsUITests: FeedHouseUITestCase, @unchecked Sendable {
         let export = app.buttons["settings.subscriptions.export"]
         XCTAssertTrue(export.waitForExistence(timeout: 5))
         // The row starts under the floating dock; scroll it clear so the tap reaches it.
-        let dock = app.descendants(matching: .any).matching(
-            NSPredicate(format: "identifier BEGINSWITH %@", "playback.dock.")
-        ).firstMatch
-        for _ in 0 ..< 2 where dock.exists && export.frame.maxY > dock.frame.minY {
-            app.descendants(matching: .any)["settings.root"].swipeUp()
-        }
+        scrollClearOfDock(export)
         export.tap()
         // The share sheet's Save to Files action is a cell or button depending on the iOS version.
         // The share sheet runs in its own process and appears slowly on a loaded machine.
@@ -95,9 +90,11 @@ final class SettingsUITests: FeedHouseUITestCase, @unchecked Sendable {
         app.launchArguments.append("--feedhouse-gpodder-connected")
         launch(scenario: "populated")
         openSettings()
+        let gPodder = app.buttons["settings.sync.gpodder"]
+        scrollClearOfDock(gPodder)
         XCTAssertTrue(app.staticTexts["podcasts.example.net"].exists)
 
-        app.buttons["settings.sync.gpodder"].tap()
+        gPodder.tap()
         XCTAssertTrue(app.descendants(matching: .any)["sync.configured"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.descendants(matching: .any)["sync.connecting"].exists)
         XCTAssertFalse(app.descendants(matching: .any)["sync.syncing"].exists)
@@ -149,6 +146,24 @@ final class SettingsUITests: FeedHouseUITestCase, @unchecked Sendable {
 
         app.buttons["cloudModel.disconnect"].tap()
         XCTAssertTrue(app.buttons["cloudModel.signInChatGPT"].waitForExistence(timeout: 5))
+    }
+
+    /// Settings is a lazy list under a floating dock: rows start below the screen or under the dock. Scrolls in
+    /// quarter-screen drags (a swipe flings past short sections) until the element exists, is hittable and clears the dock.
+    @MainActor
+    private func scrollClearOfDock(_ target: XCUIElement) {
+        let dock = app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "playback.dock.")
+        ).firstMatch
+        let root = app.descendants(matching: .any)["settings.root"]
+        for _ in 0 ..< 12 {
+            let clear = target.exists && target.isHittable && !(dock.exists && target.frame.maxY > dock.frame.minY)
+            if clear { return }
+            let start = root.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
+            let end = root.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+            // The hold at the end stops any momentum, so each step moves a fixed distance.
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .default, thenHoldForDuration: 0.15)
+        }
     }
 
     @MainActor

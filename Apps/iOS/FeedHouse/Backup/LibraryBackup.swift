@@ -287,8 +287,13 @@ struct LibraryRestoreStaging: Sendable {
         if remaining.isEmpty { try? fileManager.removeItem(at: rollbackDirectory) }
     }
 
+    /// The sessions file goes with the statistics file: a restored backup carries its sessions inside the
+    /// statistics file, and a leftover device file would otherwise win over them.
     private var liveFiles: [URL] {
         let path = storeURL.path
-        return [storeURL, URL(fileURLWithPath: path + "-wal"), URL(fileURLWithPath: path + "-shm"), statisticsURL]
+        return [
+            storeURL, URL(fileURLWithPath: path + "-wal"), URL(fileURLWithPath: path + "-shm"), statisticsURL,
+            ListeningStatistics.sessionsURL(besides: statisticsURL),
+        ]
     }
 }
