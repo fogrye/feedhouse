@@ -54,6 +54,24 @@ final class LibraryBackupTests: XCTestCase {
         XCTAssertEqual(ListeningStatistics(fileURL: staging.statisticsURL).secondsListened(to: episode.feedID), 42)
     }
 
+    func testEnablingBackupWithAnEmptyLibraryKeepsTheExistingBackup() async throws {
+        let (source, _) = try await makeLibrary(in: "source")
+        let container = root.appendingPathComponent("iCloud")
+        let original = try makeService(library: source, statistics: ListeningStatistics(), container: container, staging: nil)
+        await original.setEnabled(true)
+        let firstBackup = try XCTUnwrap(original.lastBackupAt)
+
+        let directory = root.appendingPathComponent("fresh")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let fresh = try await LibraryStore.open(storeURL: directory.appendingPathComponent("Library.store"))
+        let reinstalled = try makeService(library: fresh, statistics: ListeningStatistics(), container: container, staging: nil)
+        await reinstalled.setEnabled(true)
+        XCTAssertNotNil(reinstalled.errorMessage)
+
+        let manifest = try LibraryBackup.manifest(in: container.appendingPathComponent(ICloudBackupService.backupFolderName))
+        XCTAssertEqual(manifest.createdAt.timeIntervalSince1970, firstBackup.timeIntervalSince1970, accuracy: 1)
+    }
+
     func testRestoredBackupSessionsReplaceThisDevicesSessionsFile() async throws {
         let (library, _) = try await makeLibrary(in: "source")
         let start = Date(timeIntervalSince1970: 1_000)

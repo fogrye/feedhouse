@@ -116,6 +116,12 @@ final class ICloudBackupService {
             return
         }
         availability = .available
+        // A fresh install has an empty library; turning Backup on must not replace the backup it should restore.
+        if library.podcasts.isEmpty,
+           (try? await Task.detached { try Self.coordinatedManifest(in: backupURL) }.value) != nil {
+            errorMessage = "An iCloud backup already exists. Restore it, or subscribe to a podcast before backing up."
+            return
+        }
         await library.flushPersistence()
         statistics.flush()
         let statisticsData = try? JSONEncoder().encode(statistics.counters)
