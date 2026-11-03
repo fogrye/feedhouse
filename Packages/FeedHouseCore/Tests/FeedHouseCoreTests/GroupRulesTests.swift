@@ -234,8 +234,28 @@ final class GroupRulesTests: XCTestCase {
         )
         let plan = [PlanGroup(id: 1, podcastOrder: podcasts, rules: rules)]
         XCTAssertEqual(
-            PlanRules.layout(upcoming: candidates, plan: plan, now: now, leading: "b1").ordered,
+            PlanRules.layout(upcoming: candidates, plan: plan, now: now, leading: ["b1"]).ordered,
             ["b1", "c1", "a2", "b2"]
         )
+    }
+
+    func testLeadingItemGoesFirstByReleaseDateAndEachGroupTakesOnlyItsOwnLeader() {
+        let candidates = [
+            candidate("b1", podcast: "b", daysAgo: 2),
+            candidate("b2", podcast: "b", daysAgo: 1),
+            candidate("c1", podcast: "c", daysAgo: 3)
+        ]
+        let byDate = GroupPlaybackRules(rotation: .byReleaseDate)
+        XCTAssertEqual(GroupRules.ordered(candidates, podcastOrder: ["b", "c"], rules: byDate), ["b2", "b1", "c1"])
+        XCTAssertEqual(
+            GroupRules.ordered(candidates, podcastOrder: ["b", "c"], rules: byDate, leading: "c1"), ["c1", "b2", "b1"]
+        )
+        // Two groups, a leader for each: neither reorders the other.
+        let plan = [
+            PlanGroup(id: 1, podcastOrder: ["b"], rules: byDate),
+            PlanGroup(id: 2, podcastOrder: ["c"], rules: byDate)
+        ]
+        let layout = PlanRules.layout(upcoming: candidates, plan: plan, now: now, leading: ["c1", "b1"])
+        XCTAssertEqual(layout.sections.map(\.items), [["b1", "b2"], ["c1"]])
     }
 }

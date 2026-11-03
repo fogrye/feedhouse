@@ -110,8 +110,9 @@ public enum GroupRules {
     }
 
     /// Orders without filtering. Dates sort per `episodeOrder` with undated candidates last and ties in input order.
-    /// `leading` is the playing item: it goes first in its own podcast's queue whatever its date, so it takes that
-    /// podcast's turn in the rotation and a newer episode of the same podcast doesn't get a second one.
+    /// `leading` (the playing item, or an interrupted one its group resumes with) goes first in its own podcast's
+    /// queue whatever its date, so it takes that podcast's turn in the rotation and a newer episode of the same
+    /// podcast doesn't get a second one; by release date it simply goes first.
     public static func ordered<Item: Hashable & Sendable>(
         _ candidates: [GroupCandidate<Item>],
         podcastOrder: [String],
@@ -120,7 +121,11 @@ public enum GroupRules {
     ) -> [Item] {
         switch rules.rotation {
         case .byReleaseDate:
-            return sortedByDate(candidates, order: rules.episodeOrder).map(\.item)
+            var items = sortedByDate(candidates, order: rules.episodeOrder).map(\.item)
+            if let leading, let index = items.firstIndex(of: leading), index > 0 {
+                items.insert(items.remove(at: index), at: 0)
+            }
+            return items
         case .podcastByPodcast:
             return podcastQueues(candidates, podcastOrder: podcastOrder, order: rules.episodeOrder, leading: leading)
                 .flatMap { $0.map(\.item) }
@@ -235,20 +240,20 @@ public struct PlanLayout<GroupID: Hashable & Sendable, Item: Hashable & Sendable
 }
 
 public enum PlanRules {
-    /// `leading` is the playing item, if it is one of `upcoming`; see `GroupRules.ordered`. `ungrouped` items stay
-    /// with the rest whatever group would claim them.
+    /// `leading` holds at most one item per group: the playing item if it is one of `upcoming`, and episodes their
+    /// groups resume with; see `GroupRules.ordered`. The caller rotates each such group's podcast order to start at
+    /// its leader's podcast.
     public static func layout<GroupID: Hashable & Sendable, Item: Hashable & Sendable>(
         upcoming: [GroupCandidate<Item>],
         plan: [PlanGroup<GroupID>],
         now: Date,
-        leading: Item? = nil,
-        ungrouped: Set<Item> = []
+        leading: [Item] = []
     ) -> PlanLayout<GroupID, Item> {
         let memberKeys = plan.map { Set($0.podcastOrder) }
         var claimed = [[GroupCandidate<Item>]](repeating: [], count: plan.count)
         var rest = [Item]()
         for candidate in upcoming {
-            let index = ungrouped.contains(candidate.item) ? nil : plan.indices.first { index in
+            let index = plan.indices.first { index in
                 memberKeys[index].contains(candidate.podcastKey)
                     && GroupRules.admits(candidate, rules: plan[index].rules, now: now)
             }
@@ -265,7 +270,7 @@ public enum PlanRules {
                     claimed[index],
                     podcastOrder: plan[index].podcastOrder,
                     rules: plan[index].rules,
-                    leading: leading
+                    leading: leading.first { item in claimed[index].contains { $0.item == item } }
                 )
             )
         }

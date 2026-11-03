@@ -329,10 +329,27 @@ final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
             attachScreenshot(named: "Interrupted Sidewalk bumps first in Everything else")
         }
 
+        step("Playing Hard Fork, Tech News' last queued episode, keeps the interrupted Decoder in Tech News") {
+            let play = app.buttons["Play The week the feeds broke now"]
+            scrollQueue(to: play)
+            play.tap()
+            waitForLabel(mini, equalTo: "The week the feeds broke, Hard Fork · from Tech News")
+
+            let interrupted = app.buttons["Play The platform and its people now"]
+            scrollQueue(to: interrupted)
+            let techNews = element("queue.plan.section.Tech News")
+            XCTAssertTrue(techNews.waitForExistence(timeout: 5), "Tech News should still have Decoder")
+            XCTAssertLessThan(techNews.frame.minY, interrupted.frame.minY)
+            XCTAssertLessThan(interrupted.frame.minY - techNews.frame.maxY, 60, "First in Tech News")
+            scrollQueueToTop()
+            XCTAssertTrue(chip("Tech News").label.hasPrefix("Tech News, number 1 in plan, 1"), chip("Tech News").label)
+            attachScreenshot(named: "Interrupted Decoder stays in Tech News")
+        }
+
         step("Clearing the plan drops “from …” again") {
             revealHorizontally(clearPlanButton, atY: groupsBarMidY)
             clearPlanButton.tap()
-            waitForLabel(mini, equalTo: "The platform and its people, Decoder")
+            waitForLabel(mini, equalTo: "The week the feeds broke, Hard Fork")
         }
     }
 }

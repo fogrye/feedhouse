@@ -120,18 +120,19 @@ struct UpNextPlan: Codable, Equatable, Sendable {
     /// Episodes the listener placed next while the plan is active (Play Next), most recent first. They play ahead
     /// of the plan's sections; entries no longer queued are ignored and pruned on the next write.
     var headEpisodeIDs: [EpisodeID] = []
-    /// Interrupted episodes whose plan group had nothing else queued: they stay with the rest ("Everything else")
-    /// instead of bringing back a finished group. Pruned like the head.
-    var ungroupedEpisodeIDs: [EpisodeID] = []
+    /// Plan-group episodes the listener left to play another, most recent first. Each goes back into its group and
+    /// leads it while another group's episode or one outside the plan plays, so the group resumes where it was.
+    /// Pruned like the head.
+    var interruptedEpisodeIDs: [EpisodeID] = []
 
     init(
         groupIDs: [UUID] = [], afterPlan: AfterPlan = .playEverythingElse, headEpisodeIDs: [EpisodeID] = [],
-        ungroupedEpisodeIDs: [EpisodeID] = []
+        interruptedEpisodeIDs: [EpisodeID] = []
     ) {
         self.groupIDs = groupIDs
         self.afterPlan = afterPlan
         self.headEpisodeIDs = headEpisodeIDs
-        self.ungroupedEpisodeIDs = ungroupedEpisodeIDs
+        self.interruptedEpisodeIDs = interruptedEpisodeIDs
     }
 
     /// Every field falls back to its default, so a plan written by a newer build never fails to load.
@@ -142,7 +143,7 @@ struct UpNextPlan: Codable, Equatable, Sendable {
             ?? .playEverythingElse
         headEpisodeIDs = (try? container.decodeIfPresent([EpisodeID].self, forKey: .headEpisodeIDs))
             .flatMap { $0 } ?? []
-        ungroupedEpisodeIDs = (try? container.decodeIfPresent([EpisodeID].self, forKey: .ungroupedEpisodeIDs))
+        interruptedEpisodeIDs = (try? container.decodeIfPresent([EpisodeID].self, forKey: .interruptedEpisodeIDs))
             .flatMap { $0 } ?? []
     }
 }

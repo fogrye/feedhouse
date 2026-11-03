@@ -226,39 +226,34 @@ final class UpNextPlanner: QueueOrdering {
         guard !plan.groupIDs.isEmpty else { return }
         let queued = Set(queuedEpisodes())
         plan.headEpisodeIDs = [episodeID] + plan.headEpisodeIDs.filter { $0 != episodeID && queued.contains($0) }
-        plan.ungroupedEpisodeIDs.removeAll { $0 == episodeID }
+        plan.interruptedEpisodeIDs.removeAll { $0 == episodeID }
         groups.setPlan(plan)
     }
 
-    func keepsInterrupted(_ episodeID: EpisodeID, upcoming: [EpisodeID], playing: EpisodeID) -> Bool {
+    func keepsInterrupted(_ episodeID: EpisodeID) -> Bool {
         var plan = groups.plan
         let planned = plan.groupIDs.compactMap { groups.group(id: $0) }
         guard !planned.isEmpty else { return true }
         let owner = Self.owner(
             of: candidate(episodeID, followed: Followed(library.podcasts)), in: planned, date: now()
         )
-        let others = layout(upcoming: upcoming.filter { $0 != episodeID }, playing: playing)
-        let rejoinsGroup = owner.map { owner in
-            others.sections.contains { $0.groupID == owner.id && !$0.items.isEmpty }
-        } ?? false
-        let keeps = rejoinsGroup || plan.afterPlan == .playEverythingElse
         // It leaves the head either way: the head is only for Play Next.
         plan.headEpisodeIDs.removeAll { $0 == episodeID }
-        plan.ungroupedEpisodeIDs.removeAll { $0 == episodeID }
-        // The controller puts it first in Up Next, so it is first among the rest; an episode its group would claim
-        // is kept there explicitly.
-        if keeps, !rejoinsGroup, owner != nil { plan.ungroupedEpisodeIDs.insert(episodeID, at: 0) }
+        plan.interruptedEpisodeIDs.removeAll { $0 == episodeID }
+        // A plan group's episode is unfinished business of that group, even its last one: it goes back and leads it.
+        // Any other leads the rest, which plays only when the plan plays everything else.
+        if owner != nil { plan.interruptedEpisodeIDs.insert(episodeID, at: 0) }
         if plan != groups.plan { groups.setPlan(plan) }
-        return keeps
+        return owner != nil || plan.afterPlan == .playEverythingElse
     }
 
     func queueChanged(current: EpisodeID?, upcoming: [EpisodeID]) {
         let plan = groups.plan
-        guard !plan.headEpisodeIDs.isEmpty || !plan.ungroupedEpisodeIDs.isEmpty else { return }
+        guard !plan.headEpisodeIDs.isEmpty || !plan.interruptedEpisodeIDs.isEmpty else { return }
         let queued = Set(upcoming)
         var pruned = plan
         pruned.headEpisodeIDs = plan.headEpisodeIDs.filter { $0 == current || queued.contains($0) }
-        pruned.ungroupedEpisodeIDs = plan.ungroupedEpisodeIDs.filter { $0 == current || queued.contains($0) }
+        pruned.interruptedEpisodeIDs = plan.interruptedEpisodeIDs.filter { $0 == current || queued.contains($0) }
         guard pruned != plan else { return }
         groups.setPlan(pruned)
     }
@@ -341,10 +336,8 @@ final class UpNextPlanner: QueueOrdering {
     ) -> [EpisodeID] {
         var seen = Set<EpisodeID>()
         var candidates: [GroupCandidate<EpisodeID>] = []
-        // Episodes kept with the rest of Up Next don't count toward a plan group.
-        let ungrouped = groups.plan.groupIDs.contains(group.id) ? Set(groups.plan.ungroupedEpisodeIDs) : []
         func consider(_ id: EpisodeID, podcastKey: String) {
-            guard id != playing, !ungrouped.contains(id), seen.insert(id).inserted,
+            guard id != playing, seen.insert(id).inserted,
                   let episode = library.episode(id: id) else { return }
             let candidate = Self.candidate(episode, podcastKey: podcastKey)
             if GroupRules.admits(candidate, rules: group.rules, now: date) { candidates.append(candidate) }
@@ -380,7 +373,7 @@ final class UpNextPlanner: QueueOrdering {
             )
         }
         var playingFrom: PodcastGroup?
-        if let playing, !groups.plan.groupIDs.isEmpty, !groups.plan.ungroupedEpisodeIDs.contains(playing) {
+        if let playing, !groups.plan.groupIDs.isEmpty {
             let planned = groups.plan.groupIDs.compactMap { groups.group(id: $0) }
             let playingCandidate = candidate(playing, followed: followed, unplayed: true)
             playingFrom = Self.owner(of: playingCandidate, in: planned, date: date)
@@ -400,7 +393,8 @@ final class UpNextPlanner: QueueOrdering {
 
     /// `upcoming` laid out over the plan: the head first, then the groups, then the rest. `playing` takes part in
     /// the ordering without being part of the result: its group's podcast order is rotated to start at its podcast,
-    /// so a group that takes turns carries on after it instead of starting over with the episodes that remain.
+    /// so a group that takes turns carries on after it instead of starting over with the episodes that remain. A
+    /// group whose episode was interrupted (and that isn't the playing one's) leads with that episode the same way.
     private func layout(upcoming: [EpisodeID], playing: EpisodeID?) -> UpNextLayout {
         let plan = groups.plan
         let planned = plan.groupIDs.compactMap { groups.group(id: $0) }
@@ -412,32 +406,41 @@ final class UpNextPlanner: QueueOrdering {
         let followed = Followed(library.podcasts)
         let date = now()
 
-        let ungrouped = Set(plan.ungroupedEpisodeIDs)
         var orders = planned.map { group in Self.members(of: group, followed: followed).map(\.guid) }
         var candidates: [GroupCandidate<EpisodeID>] = []
         candidates.reserveCapacity(sequence.count + 1)
+        // The group a leader belongs to starts its rotation at the leader's podcast: the playing episode's group
+        // carries on after it, and a group whose episode was interrupted resumes with it.
+        var leaders: [EpisodeID] = []
+        var ledGroups = Set<Int>()
+        func lead(_ id: EpisodeID, _ candidate: GroupCandidate<EpisodeID>) {
+            let key = candidate.podcastKey
+            guard let owner = planned.indices.first(where: { index in
+                orders[index].contains(key) && GroupRules.admits(candidate, rules: planned[index].rules, now: date)
+            }), ledGroups.insert(owner).inserted else { return }
+            if let start = orders[owner].firstIndex(of: key) {
+                orders[owner] = Array(orders[owner][start...] + orders[owner][..<start])
+            }
+            leaders.append(id)
+        }
         let playingWasPrepended = playing.map { !upcomingSet.contains($0) } ?? false
         if let playing, playingWasPrepended {
             let playingCandidate = candidate(playing, followed: followed, unplayed: true)
-            let key = playingCandidate.podcastKey
-            let owner = ungrouped.contains(playing) ? nil : planned.indices.first { index in
-                orders[index].contains(key)
-                    && GroupRules.admits(playingCandidate, rules: planned[index].rules, now: date)
-            }
-            if let owner, let start = orders[owner].firstIndex(of: key) {
-                orders[owner] = Array(orders[owner][start...] + orders[owner][..<start])
-            }
+            lead(playing, playingCandidate)
             candidates.append(playingCandidate)
         }
         for id in sequence { candidates.append(candidate(id, followed: followed)) }
+        if !plan.interruptedEpisodeIDs.isEmpty {
+            let queued = Set(sequence)
+            for id in plan.interruptedEpisodeIDs where id != playing && queued.contains(id) {
+                lead(id, candidate(id, followed: followed))
+            }
+        }
 
         let planGroups = planned.indices.map { index in
             PlanGroup(id: planned[index].id, podcastOrder: orders[index], rules: planned[index].rules)
         }
-        let laidOut = PlanRules.layout(
-            upcoming: candidates, plan: planGroups, now: date, leading: playingWasPrepended ? playing : nil,
-            ungrouped: ungrouped
-        )
+        let laidOut = PlanRules.layout(upcoming: candidates, plan: planGroups, now: date, leading: leaders)
         guard let playing else { return UpNextLayout(head: head, sections: laidOut.sections, rest: laidOut.rest) }
         return UpNextLayout(
             head: head,

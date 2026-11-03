@@ -632,18 +632,18 @@ final class UpNextPlannerTests: XCTestCase {
     }
 
     @MainActor
-    func testAnInterruptedEpisodeRejoinsItsGroupWhileTheGroupHasEpisodesQueued() async throws {
+    func testAnInterruptedEpisodeRejoinsItsGroupBehindTheEpisodePlacedNext() async throws {
         let app = try await Harness.make(self)
         try await app.playTechPlan(afterPlan: .stop)
         app.player.playNext(app.extra[1])
         XCTAssertEqual(app.queue, [app.extra[1], app.tech[2], app.news[1]])
 
-        // Tech still has t2 queued, so t1 goes back into Tech rather than ahead of the episode placed next.
+        // t1 goes back into Tech, which it leads, rather than ahead of the episode placed next.
         app.player.playQueued(app.news[1])
 
         XCTAssertEqual(app.queue, [app.extra[1], app.tech[1], app.tech[2]])
         XCTAssertEqual(app.groups.plan.headEpisodeIDs, [app.extra[1]])
-        XCTAssertEqual(app.groups.plan.ungroupedEpisodeIDs, [])
+        XCTAssertEqual(app.groups.plan.interruptedEpisodeIDs, [app.tech[1]])
     }
 
     @MainActor
@@ -664,8 +664,10 @@ final class UpNextPlannerTests: XCTestCase {
         XCTAssertEqual(layout.rest, [app.news[1], app.extra[1]])
     }
 
+    /// The bug on the device: interrupting the last queued episode of a chosen group left the group's chip on with
+    /// nothing in it while the episode waited among the rest.
     @MainActor
-    func testAnInterruptedEpisodeWhoseGroupHasNothingElseQueuedJoinsTheRest() async throws {
+    func testAnInterruptedEpisodeStaysInItsGroupEvenAsItsLastEpisode() async throws {
         let app = try await Harness.make(self)
         try await app.playTechPlan(afterPlan: .playEverythingElse)
         app.endCurrentEpisode()
@@ -673,26 +675,24 @@ final class UpNextPlannerTests: XCTestCase {
         app.player.addToQueue(app.extra[1])
         XCTAssertEqual(app.queue, [app.news[1], app.extra[1]])
 
-        // t2 is the last of Tech: it doesn't bring the group back, it leads what remains.
+        // t2 is the last of Tech: it goes back into Tech, which still has it to play, ahead of the rest.
         app.player.playQueued(app.extra[1])
 
         XCTAssertEqual(app.queue, [app.tech[2], app.news[1]])
-        XCTAssertEqual(app.groups.plan.ungroupedEpisodeIDs, [app.tech[2]])
         let layout = app.planner.layout(upcoming: app.queue)
-        XCTAssertEqual(layout.sections.first?.items, [])
-        XCTAssertEqual(layout.rest, [app.tech[2], app.news[1]])
-        XCTAssertFalse(app.planner.lineup(for: app.groups.plan.groupIDs[0]).contains(app.tech[2]),
-                       "Tech's count leaves out the episode kept with the rest")
+        XCTAssertEqual(layout.sections.first?.items, [app.tech[2]])
+        XCTAssertEqual(layout.rest, [app.news[1]])
+        XCTAssertTrue(app.planner.lineup(for: app.groups.plan.groupIDs[0]).contains(app.tech[2]),
+                      "Tech's count includes it")
 
-        // Played again, it stays with the rest until it leaves Up Next.
+        // Played again to the end, it is forgotten.
         app.player.playQueued(app.tech[2])
-        XCTAssertEqual(app.groups.plan.ungroupedEpisodeIDs, [app.tech[2]])
         app.endCurrentEpisode()
-        XCTAssertEqual(app.groups.plan.ungroupedEpisodeIDs, [])
+        XCTAssertEqual(app.groups.plan.interruptedEpisodeIDs, [])
     }
 
     @MainActor
-    func testAnInterruptedEpisodeOutsideAnyQueuedGroupLeavesUpNextWhenThePlanStops() async throws {
+    func testWhenThePlanStopsAnInterruptedEpisodeOutsideItLeavesAndOneOfAPlanGroupStays() async throws {
         let app = try await Harness.make(self)
         try await app.playTechPlan(afterPlan: .stop)
         app.player.playQueued(app.news[1])
@@ -702,11 +702,29 @@ final class UpNextPlannerTests: XCTestCase {
         app.player.playQueued(app.tech[2])
         XCTAssertEqual(app.queue, [app.tech[1]])
 
-        // t2's group has nothing else queued once t1 plays, so t2 leaves too.
+        // t2 is Tech's: it stays in Tech, though nothing else of Tech is queued once t1 plays.
         app.player.playQueued(app.tech[1])
-        XCTAssertEqual(app.queue, [])
+        XCTAssertEqual(app.queue, [app.tech[2]])
         XCTAssertEqual(app.groups.plan.headEpisodeIDs, [])
-        XCTAssertEqual(app.groups.plan.ungroupedEpisodeIDs, [])
+        XCTAssertEqual(app.groups.plan.interruptedEpisodeIDs.first, app.tech[2])
+    }
+
+    /// One per podcast would start the group over at its first podcast; the interrupted episode leads it instead,
+    /// so the group resumes where the listener left it.
+    @MainActor
+    func testAGroupResumesWithItsInterruptedEpisode() async throws {
+        let app = try await Harness.make(self)
+        let group = app.groups.createGroup(name: "Morning", podcastGUIDs: [app.tech.guid, app.news.guid])!
+        app.planner.addToPlan(group.id)
+        XCTAssertEqual(app.queue, [app.tech[1], app.news[1], app.tech[2]])
+        app.player.addToQueue(app.extra[1])
+        app.player.playQueued(app.news[1])
+        XCTAssertEqual(app.queue, [app.tech[1], app.tech[2], app.extra[1]])
+
+        app.player.playQueued(app.extra[1])
+
+        XCTAssertEqual(app.queue, [app.news[1], app.tech[1], app.tech[2]])
+        XCTAssertEqual(app.groups.plan.interruptedEpisodeIDs, [app.news[1]])
     }
 
     @MainActor

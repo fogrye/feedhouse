@@ -167,9 +167,9 @@ final class GroupLibrary {
         var seenHead = Set<EpisodeID>()
         result.headEpisodeIDs = result.groupIDs.isEmpty
             ? [] : plan.headEpisodeIDs.filter { seenHead.insert($0).inserted }
-        var seenUngrouped = Set<EpisodeID>()
-        result.ungroupedEpisodeIDs = result.groupIDs.isEmpty
-            ? [] : plan.ungroupedEpisodeIDs.filter { seenUngrouped.insert($0).inserted }
+        var seenInterrupted = Set<EpisodeID>()
+        result.interruptedEpisodeIDs = result.groupIDs.isEmpty
+            ? [] : plan.interruptedEpisodeIDs.filter { seenInterrupted.insert($0).inserted }
         return result
     }
 

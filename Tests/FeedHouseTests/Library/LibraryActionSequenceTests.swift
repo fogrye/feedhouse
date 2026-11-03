@@ -200,6 +200,8 @@ private enum Action: CustomStringConvertible {
     case playGroup(group: Int)
     case setAfterPlan(stop: Bool)
     case clearPlan
+    /// Group Settings: episode order, rotation, played episodes, filters and live updates.
+    case groupSettings(group: Int, rules: GroupPlaybackRules, liveUpdates: Bool)
 
     var description: String {
         switch self {
@@ -238,6 +240,10 @@ private enum Action: CustomStringConvertible {
         case .playGroup(let group): "play group \(group) now"
         case .setAfterPlan(let stop): stop ? "stop after the plan" : "play everything else after the plan"
         case .clearPlan: "clear the plan"
+        case let .groupSettings(group, rules, live):
+            "set group \(group) to \(rules.episodeOrder), \(rules.rotation), played \(rules.playedEpisodes), "
+                + "max \(rules.filters.maximumLength.map { "\(Int($0))s" } ?? "none"), \(rules.filters.publishedWithin), "
+                + (rules.filters.skipsTrailersAndBonus ? "no trailers, " : "") + (live ? "live" : "not live")
         }
     }
 }
@@ -381,8 +387,10 @@ private final class SequenceApp {
     private var externalTime = 0
     private var addedEpisodes = 0
     /// Episodes an interruption put back at the front of Up Next, with the position they left at. Playing one
-    /// again resumes there. Forgotten once the app forgets it: relaunch, a listening change, or leaving Up Next.
-    private var interruptedAt: [EpisodeID: TimeInterval] = [:]
+    /// again resumes there. Forgotten once the app forgets it: relaunch, a listening change, or leaving Up Next. The
+    /// listening pass it was left in goes with it: a remote restart held back while it played, and applied when it
+    /// was interrupted, starts it over.
+    private var interruptedAt: [EpisodeID: (position: TimeInterval, passID: UUID?)] = [:]
 
     private init(storeURL: URL, shows: [Show], keepsInterrupted: Bool, effects: Effects) {
         self.storeURL = storeURL
@@ -489,7 +497,7 @@ private final class SequenceApp {
         let queued = queue.randomElement(using: &rng).map(ref) ?? episode
         let show = Int.random(in: 0..<shows.count, using: &rng)
         let duration = store.episode(id: id(episode))?.duration.map(Int.init) ?? 600
-        switch Int.random(in: 0..<122, using: &rng) {
+        switch Int.random(in: 0..<125, using: &rng) {
         case 0..<12: return .play(episode)
         case 12..<14: return .playAt(episode, Int.random(in: 0...duration, using: &rng))
         case 14..<19: return .playQueued(queued)
@@ -531,6 +539,18 @@ private final class SequenceApp {
         case 113..<118: return .togglePlan(group: Int.random(in: 0..<4, using: &rng))
         case 118..<121: return .playGroup(group: Int.random(in: 0..<4, using: &rng))
         case 121..<122: return .setAfterPlan(stop: Bool.random(using: &rng))
+        case 122..<124:
+            let rules = GroupPlaybackRules(
+                episodeOrder: Bool.random(using: &rng) ? .newestFirst : .oldestFirst,
+                rotation: [.onePerPodcast, .podcastByPodcast, .byReleaseDate].randomElement(using: &rng)!,
+                playedEpisodes: Bool.random(using: &rng) ? .skip : .include,
+                filters: GroupEpisodeFilters(
+                    maximumLength: [nil, nil, 300, 900, 1_800].randomElement(using: &rng)!,
+                    publishedWithin: GroupPublishedWithin.allCases.randomElement(using: &rng)!,
+                    skipsTrailersAndBonus: Bool.random(using: &rng)
+                )
+            )
+            return .groupSettings(group: Int.random(in: 0..<4, using: &rng), rules: rules, liveUpdates: Bool.random(using: &rng))
         default: return .clearPlan
         }
     }
@@ -664,6 +684,12 @@ private final class SequenceApp {
             planner.setAfterPlan(stop ? .stop : .playEverythingElse)
         case .clearPlan:
             planner.clearPlan()
+        case let .groupSettings(number, rules, live):
+            guard let id = group(number) else { break }
+            groups.update(id) {
+                $0.rules = rules
+                $0.liveUpdates = live
+            }
         }
         // Followed-podcast changes reorder Up Next after the change has landed.
         for _ in 0 ..< 3 { await Task.yield() }
@@ -970,9 +996,9 @@ private final class SequenceApp {
     }
 
     /// Playing another episode keeps the unfinished one when the new one came from Up Next or the listener chose to:
-    /// first in Up Next without a plan; with one, in its plan group while that group has other episodes queued, else
-    /// first among the rest while the plan plays everything else, else out of Up Next. Its progress is always saved
-    /// (unless a new listening pass replaced it).
+    /// first in Up Next without a plan; with one, in the plan group that claims it, leading it; one no plan group
+    /// claims first among the rest while the plan plays everything else, else out of Up Next. Its progress is always
+    /// saved (unless a new listening pass replaced it).
     private func interruptionViolation(_ interruption: Interruption) -> String? {
         guard current == interruption.target, !interruption.didReachEnd,
               !ProgressRules.isComplete(position: interruption.position, duration: interruption.duration) else { return nil }
@@ -982,7 +1008,10 @@ private final class SequenceApp {
                 return "[interrupted] \(name(previous)) at \(interruption.position)s \(misplaced) in Up Next "
                     + "\(queue.map(name)) after playing \(name(interruption.target))"
             }
-            if queue.contains(previous) { interruptedAt[previous] = interruption.position }
+            // The pass after the switch settled: a remote restart held back while it played applies at the switch.
+            if queue.contains(previous) {
+                interruptedAt[previous] = (interruption.position, store.episode(id: previous)?.listening.passID)
+            }
         }
         let saved = store.episode(id: previous)
         if saved?.listening.passID == interruption.passID, (saved?.progress ?? 0) < interruption.position - 0.001 {
@@ -998,22 +1027,25 @@ private final class SequenceApp {
         guard !plan.groupIDs.isEmpty else { return queue.first == previous ? nil : "isn't first" }
         let laidOut = planner.layout(upcoming: queue)
         if laidOut.head.contains(previous) { return "is in the Playing Next head" }
-        let owner = planOwner(of: previous)
-        let groupHasOthers = owner.map { owner in
-            laidOut.sections.contains { $0.groupID == owner && $0.items.contains { $0 != previous } }
-        } ?? false
-        if groupHasOthers { return laidOut.groupID(for: previous) == owner ? nil : "isn't in its plan group" }
+        if let owner = planOwner(of: previous) {
+            guard laidOut.groupID(for: previous) == owner else { return "isn't in its plan group" }
+            // It leads its group, unless the playing episode's group is the same one and carries on after it.
+            let playingOwner = player.playback.identity.flatMap { planOwner(of: $0.episodeID, asUnplayed: true) }
+            let first = laidOut.sections.first { $0.groupID == owner }?.items.first
+            return playingOwner == owner || first == previous ? nil : "doesn't lead its plan group"
+        }
         if plan.afterPlan == .stop { return queue.contains(previous) ? "stayed although the plan stops" : nil }
         return laidOut.rest.first == previous ? nil : "isn't first among the rest"
     }
 
-    /// The first plan group that holds the episode's followed podcast and admits it.
-    private func planOwner(of episodeID: EpisodeID) -> UUID? {
+    /// The first plan group that holds the episode's followed podcast and admits it; `asUnplayed` judges it as the
+    /// planner judges the playing episode.
+    private func planOwner(of episodeID: EpisodeID, asUnplayed: Bool = false) -> UUID? {
         guard let episode = store.episode(id: episodeID),
               let guid = store.podcasts.first(where: { $0.feedID == episodeID.feedID })?.podcastGUID else { return nil }
         let candidate = GroupCandidate(
             item: episodeID, podcastKey: guid, publicationDate: episode.publicationDate, duration: episode.duration,
-            isPlayed: episode.isPlayed, episodeType: episode.episodeType
+            isPlayed: asUnplayed ? false : episode.isPlayed, episodeType: episode.episodeType
         )
         return groups.plan.groupIDs.first { id in
             guard let group = groups.group(id: id) else { return false }
@@ -1026,9 +1058,10 @@ private final class SequenceApp {
         guard let identity = player.playback.identity, identity != previous else { return nil }
         let expected = interruptedAt.removeValue(forKey: identity.episodeID)
         guard let expected, !explicitStart, identity.episodeID != previous?.episodeID,
-              store.episode(id: identity.episodeID)?.isPlayed == false else { return nil }
-        guard abs(position - expected) < 0.001 else {
-            return "[resume] \(name(identity.episodeID)) interrupted at \(expected)s resumed at \(position)s"
+              let episode = store.episode(id: identity.episodeID), !episode.isPlayed,
+              episode.listening.passID == expected.passID else { return nil }
+        guard abs(position - expected.position) < 0.001 else {
+            return "[resume] \(name(identity.episodeID)) interrupted at \(expected.position)s resumed at \(position)s"
         }
         return nil
     }

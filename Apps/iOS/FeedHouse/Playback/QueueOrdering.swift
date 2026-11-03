@@ -16,13 +16,13 @@ protocol QueueOrdering: AnyObject {
     /// the plan's sections.
     func placedNext(_ episodeID: EpisodeID)
 
-    /// Playing `playing` interrupted the unfinished `episodeID`; `upcoming` is Up Next without either. Returns
-    /// whether it goes back into Up Next, recording where. Without a plan it goes first. With one it rejoins its
-    /// plan group when that group has other episodes queued; otherwise it goes first among the rest while the plan
-    /// plays everything else after it, and leaves Up Next when the plan stops.
-    func keepsInterrupted(_ episodeID: EpisodeID, upcoming: [EpisodeID], playing: EpisodeID) -> Bool
+    /// Playing another episode interrupted the unfinished `episodeID`. Returns whether it goes back into Up Next,
+    /// recording where. Without a plan it goes first. With one, an episode a plan group claims goes back into that
+    /// group, even as its only episode, and leads it; any other goes first among the rest while the plan plays
+    /// everything else after it, and leaves Up Next when the plan stops.
+    func keepsInterrupted(_ episodeID: EpisodeID) -> Bool
 
-    /// Up Next or the playing episode changed: episodes of the "playing next" head, or kept with the rest, that are
+    /// Up Next or the playing episode changed: episodes of the "playing next" head, or interrupted ones, that are
     /// neither queued nor playing are forgotten, writing the plan only when it actually changes.
     func queueChanged(current: EpisodeID?, upcoming: [EpisodeID])
 }

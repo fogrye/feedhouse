@@ -530,11 +530,7 @@ final class PlaybackController {
             // nowhere.
             let interrupted = !didReachEnd && !interruptedCompleted && queue.current != source.episodeID
                 ? queue.current : nil
-            let keepsInterrupted = interrupted.map { interrupted in
-                queueOrdering?.keepsInterrupted(
-                    interrupted, upcoming: queue.upcoming.filter { $0 != source.episodeID }, playing: source.episodeID
-                ) ?? true
-            } ?? false
+            let keepsInterrupted = interrupted.map { queueOrdering?.keepsInterrupted($0) ?? true } ?? false
             queue = keepsInterrupted
                 ? QueueRules.selectQueued(source.episodeID, in: queue)
                 : QueueRules.selectCurrent(source.episodeID, in: queue)
