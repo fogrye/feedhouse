@@ -2,15 +2,20 @@ import SwiftUI
 
 struct PlaybackControls: View {
     let player: PlayerProxy
+    /// Bumped on each skip, so the symbol's arrow spins like Apple's players while the number stays put.
+    @State private var backwardSkips = 0
+    @State private var forwardSkips = 0
 
     var body: some View {
         HStack(spacing: 17) {
             Button {
+                backwardSkips += 1
                 player.skipBackward()
             } label: {
                 Image(systemName: "gobackward.15")
                     .font(.title3.weight(.light))
                     .foregroundStyle(AppTheme.glyphAccent)
+                    .symbolEffect(.rotate.counterClockwise.byLayer, options: .speed(2), value: backwardSkips)
                 .frame(width: 52, height: 52)
                 .background(.primary.opacity(0.08), in: Circle())
             }
@@ -30,11 +35,13 @@ struct PlaybackControls: View {
             .accessibilityLabel(primaryLabel)
 
             Button {
+                forwardSkips += 1
                 player.skipForward()
             } label: {
                 Image(systemName: "goforward.30")
                     .font(.title3.weight(.light))
                     .foregroundStyle(AppTheme.glyphAccent)
+                    .symbolEffect(.rotate.clockwise.byLayer, options: .speed(2), value: forwardSkips)
                 .frame(width: 52, height: 52)
                 .background(.primary.opacity(0.08), in: Circle())
             }
