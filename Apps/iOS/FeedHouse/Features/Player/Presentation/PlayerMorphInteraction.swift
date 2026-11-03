@@ -60,7 +60,7 @@ final class PlayerInteractionController: NSObject, UIGestureRecognizerDelegate {
         case .began:
             morph.beginArtworkDrag()
         case .changed:
-            let translation = max(0, pan.translation(in: view.window ?? view).y)
+            let translation = min(max(0, pan.translation(in: view.window ?? view).y), maximumDragOffset())
             dragOffset = translation
             presentationController?.setDragOffset(translation)
         case .ended:
@@ -87,6 +87,18 @@ final class PlayerInteractionController: NSObject, UIGestureRecognizerDelegate {
         default:
             break
         }
+    }
+
+    /// The dragged card stops with its top on the dock's top edge, so it never slides past the dock it collapses into.
+    private func maximumDragOffset() -> CGFloat {
+        guard let container = presentationController?.containerView,
+              let dockTop = morph.activeMiniEndpoint(in: container)?.dockFrame.minY
+                ?? morph.activeMiniEndpoint().map({ container.convert($0.dockFrame, from: nil).minY }),
+              dockTop > 0
+        else {
+            return .greatestFiniteMagnitude
+        }
+        return dockTop - container.bounds.minY
     }
 
     static func shouldCollapse(cardTop: CGFloat, screenMidpoint: CGFloat, velocityY: CGFloat) -> Bool {
