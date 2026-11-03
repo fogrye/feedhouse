@@ -6,7 +6,10 @@ struct CompanionListeningUpdate: Codable, Equatable, Sendable {
     let state: ListeningState
 }
 
-/// A checkpoint is a replacement of the resume cursor, not a high-water mark.
+/// A checkpoint is a replacement of the resume cursor, not a high-water mark, but only from a device that knew
+/// where this one was: a lower position counts when the sender had reached this cursor (its furthest is at or past
+/// it) or sought after this state was saved. A device holding an older copy (a Watch that missed the iPhone's
+/// updates and played on from there) would otherwise move the cursor back to where its copy stopped.
 /// Furthest progress is retained independently for the current listening pass.
 enum CompanionListeningRules {
     static func merge(local: ListeningState, incoming: ListeningState) -> ListeningState? {
@@ -28,12 +31,22 @@ enum CompanionListeningRules {
         }
         return ListeningState(
             passID: local.passID, passStartedAt: local.passStartedAt ?? incoming.passStartedAt,
-            position: incoming.position, furthestPosition: max(local.furthestPosition, incoming.furthestPosition),
+            position: resumePosition(local: local, incoming: incoming),
+            furthestPosition: max(local.furthestPosition, incoming.furthestPosition),
             isPlayed: incoming.isPlayed, completedAt: incoming.completedAt,
             updatedAt: receivedAt,
             lastLocalSeekAt: [local.lastLocalSeekAt, incoming.lastLocalSeekAt].compactMap { $0 }.max(),
             lastLocalExplicitAt: [local.lastLocalExplicitAt, incoming.lastLocalExplicitAt].compactMap { $0 }.max()
         )
+    }
+
+    /// Where the sender of `incoming` should resume, given this device's `local` state of the same pass:
+    /// `incoming`'s position, unless it is behind `local` only because the sender never saw `local`'s progress.
+    static func resumePosition(local: ListeningState, incoming: ListeningState) -> TimeInterval {
+        guard incoming.position < local.position,
+              incoming.furthestPosition < local.position else { return incoming.position }
+        let soughtSince = incoming.lastLocalSeekAt.map { $0 > (local.updatedAt ?? .distantPast) } ?? false
+        return soughtSince ? incoming.position : local.position
     }
 }
 

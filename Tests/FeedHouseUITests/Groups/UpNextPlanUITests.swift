@@ -141,6 +141,18 @@ final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
             XCTAssertTrue(sequence.filter { $0.hasPrefix("section:") }.isEmpty, "\(sequence)")
             XCTAssertEqual(Set(sequence.filter { $0.hasPrefix("row:") }), before)
         }
+
+        step("Clearing Up Next leaves an empty Up Next without the groups bar") {
+            XCTAssertTrue(chip("Tech News").exists)
+            app.buttons["queue.more"].tap()
+            let clear = app.buttons["queue.clear"]
+            XCTAssertTrue(clear.waitForExistence(timeout: 5), "Missing Clear")
+            clear.tap()
+            app.buttons["queue.clear.confirm"].firstMatch.tap()
+            XCTAssertTrue(element("queue.empty").waitForExistence(timeout: 5))
+            XCTAssertTrue(chip("Tech News").waitForNonExistence(timeout: 5), "No chips with nothing queued")
+            XCTAssertFalse(chip("allGroups").exists)
+        }
     }
 
     /// The Groups sheet: tapping a group plans it (number on its row, chip on the bar), pins add and remove chips,

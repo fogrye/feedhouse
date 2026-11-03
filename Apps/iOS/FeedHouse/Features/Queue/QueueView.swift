@@ -27,7 +27,9 @@ struct QueueView: View {
         // The plan divides the queue once per evaluation; the bar, subtitle and list all read this value.
         let layout = viewModel.planLayout(queue: player.queue, groups: groups, planner: planner)
         let subtitle = viewModel.subtitle(layout: layout)
-        let bar = groups.groups.isEmpty || viewModel.editMode.isEditing
+        // An empty Up Next has nothing for the chips to arrange; their counts (what each group would play) read as
+        // hidden queued episodes there. Groups still start from Library, Home and the Groups sheet.
+        let bar = groups.groups.isEmpty || viewModel.editMode.isEditing || player.queue.isEmpty
             ? nil
             : viewModel.groupsBar(groups: groups, planner: planner, layout: layout)
 

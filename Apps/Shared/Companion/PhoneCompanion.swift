@@ -18,6 +18,9 @@ final class PhoneCompanion {
     private var wasPlaying = false
     /// The latest session adoption; adoptions run one after another.
     private var adoptTask: Task<Void, Never>?
+    /// The Watch's listening state of its episode, from the last session it sent: what its copy knew when it asks
+    /// the iPhone to take over.
+    private var watchListening: (episodeID: EpisodeID, state: ListeningState)?
     /// `contentDigest` of the iPhone's current catalog, in every snapshot, so a reachable watch learns of a change
     /// at once. Starts as the digest of the last catalog file the watch received, and follows every catalog cut
     /// since (a file export or a pull's page 0).
@@ -219,10 +222,12 @@ final class PhoneCompanion {
     }
 
     private func adopt(_ incoming: CompanionPlaybackSession) async {
-        if let id = incoming.episodeID, let listening = incoming.listening,
-           (listening.updatedAt ?? .distantPast) > (library.episode(id: id)?.listening.updatedAt ?? .distantPast) {
-            inbox.enqueue([CompanionListeningUpdate(episodeID: id, state: listening)])
-            await inbox.apply()
+        if let id = incoming.episodeID, let listening = incoming.listening {
+            watchListening = (id, listening)
+            if (listening.updatedAt ?? .distantPast) > (library.episode(id: id)?.listening.updatedAt ?? .distantPast) {
+                inbox.enqueue([CompanionListeningUpdate(episodeID: id, state: listening)])
+                await inbox.apply()
+            }
         }
         // A change made here that the observer hasn't recorded yet is newer; record it before comparing.
         recordSession()
@@ -231,6 +236,22 @@ final class PhoneCompanion {
         replica.adopted(incoming, local: localSession())
         Diagnostics.log(.companion, "Took the Watch's session: \(incoming.queue.count) up next, \(CompanionSession.appState)")
         publishObserved(force: true)
+    }
+
+    /// Where a takeover from the Watch starts: the Watch's position, unless the Watch's copy of the episode never
+    /// reached where this iPhone already is (it missed the iPhone's progress) and it didn't seek since. The Watch's
+    /// last session says what its copy knew; without one for this episode, the Watch's position stands.
+    private func takeoverStart(_ id: EpisodeID, requested: TimeInterval) -> TimeInterval {
+        guard let local = library.episode(id: id)?.listening,
+              let known = watchListening, known.episodeID == id,
+              known.state.passID == local.passID || known.state.passStartedAt == nil && local.passStartedAt == nil
+        else { return requested }
+        let incoming = ListeningState(
+            passID: known.state.passID, passStartedAt: known.state.passStartedAt,
+            position: requested, furthestPosition: max(known.state.furthestPosition, requested),
+            updatedAt: known.state.updatedAt, lastLocalSeekAt: known.state.lastLocalSeekAt
+        )
+        return CompanionListeningRules.resumePosition(local: local, incoming: incoming)
     }
 
     private func observePlayer() {
@@ -352,8 +373,13 @@ final class PhoneCompanion {
             guard library.episode(id: id) != nil else {
                 return CompanionReply(snapshot: snapshot(), error: "Episode is not in the iPhone library.")
             }
-            player.playEpisode(id, startingAt: position)
-            if let failure = await confirmPlaying(id, from: position) { return failure }
+            let start = takeoverStart(id, requested: position)
+            if start != position {
+                Diagnostics.log(.companion, "Take over kept the iPhone's place: Watch asked for \(Int(position)) s, "
+                    + "its copy stopped before the iPhone's \(Int(start)) s")
+            }
+            player.playEpisode(id, startingAt: start)
+            if let failure = await confirmPlaying(id, from: start) { return failure }
         case .select(let id):
             guard library.episode(id: id) != nil else {
                 return CompanionReply(snapshot: snapshot(), error: "Episode is not in the iPhone library.")

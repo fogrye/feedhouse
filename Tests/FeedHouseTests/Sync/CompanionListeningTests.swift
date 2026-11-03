@@ -77,6 +77,88 @@ final class CompanionListeningTests: XCTestCase {
         XCTAssertNil(CompanionListeningRules.merge(local: merged!, incoming: delayed))
     }
 
+    /// A Watch that missed the iPhone's progress (its copy stopped at 580 s while the iPhone listened on to 1000 s)
+    /// sends a newer checkpoint from its old place: the iPhone keeps its place, and its furthest.
+    func testStaleCopyCheckpointDoesNotRewindProgressItNeverSaw() {
+        let time = Date(timeIntervalSince1970: 10_000)
+        let phone = ListeningState(passID: firstPass, position: 1_000, furthestPosition: 1_000,
+                                   updatedAt: time)
+        let staleWatch = ListeningState(passID: secondPass, position: 600, furthestPosition: 600,
+                                        updatedAt: time.addingTimeInterval(300),
+                                        lastLocalSeekAt: time.addingTimeInterval(-200))
+        let merged = CompanionListeningRules.merge(local: phone, incoming: staleWatch)
+        XCTAssertEqual(merged?.position, 1_000)
+        XCTAssertEqual(merged?.furthestPosition, 1_000)
+        XCTAssertEqual(merged?.updatedAt, time.addingTimeInterval(300))
+    }
+
+    /// The same stale copy moved on deliberately: a seek made after the iPhone's state counts, and a Watch that
+    /// played on past the iPhone's place counts too.
+    func testStaleCopyStillMovesTheCursorAfterASeekOrPastThePhone() {
+        let time = Date(timeIntervalSince1970: 10_000)
+        let phone = ListeningState(passID: firstPass, position: 1_000, furthestPosition: 1_000,
+                                   updatedAt: time)
+        let sought = ListeningState(passID: secondPass, position: 120, furthestPosition: 600,
+                                    updatedAt: time.addingTimeInterval(300),
+                                    lastLocalSeekAt: time.addingTimeInterval(290))
+        XCTAssertEqual(CompanionListeningRules.merge(local: phone, incoming: sought)?.position, 120)
+        let playedOn = ListeningState(passID: secondPass, position: 1_400, furthestPosition: 1_400,
+                                      updatedAt: time.addingTimeInterval(300))
+        XCTAssertEqual(CompanionListeningRules.merge(local: phone, incoming: playedOn)?.position, 1_400)
+    }
+
+    /// The incident on a real pair: the Watch held the episode at 580 s, the iPhone had listened on to 1000 s and
+    /// paused, then the Watch handed off from its own place. The iPhone starts at 1000 s, not 600 s.
+    @MainActor
+    func testTakeoverFromAStaleWatchCopyKeepsTheIPhonesPlace() async throws {
+        let library = try await LibraryStore.open(inMemory: true)
+        let url = URL(string: "https://example.com/stale.xml")!
+        let outcome = try await library.follow(Podcast(
+            requestedURL: url, effectiveURL: url, title: "Stale",
+            episodes: [Episode(guid: "episode", title: "Episode",
+                               enclosureURL: URL(string: "https://example.com/episode.mp3")!, duration: 7_456)]
+        ))
+        let episode = EpisodeID(feedID: outcome.feedID, guid: "episode")
+        let phoneTime = Date().addingTimeInterval(-60)
+        let phonePass = try XCTUnwrap(library.episode(id: episode)).listening.passID
+        _ = try await library.applyCompanionListening(.init(episodeID: episode, state: ListeningState(
+            passID: phonePass, position: 1_000, furthestPosition: 1_000, updatedAt: phoneTime
+        ))) { nil }
+        XCTAssertEqual(library.episode(id: episode)?.listening.position, 1_000)
+
+        let engine = ManualPlaybackEngine()
+        let controller = PlaybackController(library: library, engine: engine)
+        let proxy = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
+        let phone = PhoneCompanion(library: library, player: proxy, controller: controller)
+        let watchCopy = ListeningState(
+            passID: UUID(), position: 580, furthestPosition: 580,
+            updatedAt: phoneTime.addingTimeInterval(-600), lastLocalSeekAt: phoneTime.addingTimeInterval(-800)
+        )
+        await phone.receive(CompanionPlaybackSession(
+            episodeID: episode, queue: [], changedAt: phoneTime.addingTimeInterval(-600), listening: watchCopy
+        ))
+
+        let takeover = Task { await phone.execute(.takeOverIfIdle(episode, 600)) }
+        while engine.currentIdentity?.episodeID != episode { await Task.yield() }
+        let start = engine.commands.reversed().lazy.compactMap { command -> TimeInterval? in
+            guard case .replace(_, let position, _, _) = command else { return nil }
+            return position
+        }.first
+        XCTAssertEqual(start, 1_000)
+        let clock = Task {
+            var time = start ?? 0
+            while !Task.isCancelled {
+                time += 0.5
+                engine.emitTime(time)
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
+        let reply = await takeover.value
+        clock.cancel()
+        XCTAssertNil(reply.error)
+        XCTAssertEqual(reply.snapshot?.episodeID, episode)
+    }
+
     @MainActor
     func testDurableMergeDefersActivePlaybackAndSurvivesReopenWithoutAccount() async throws {
         let storeURL = try makeTemporaryDirectory().appendingPathComponent("library.store")
