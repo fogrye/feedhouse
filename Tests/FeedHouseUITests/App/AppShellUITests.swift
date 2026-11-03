@@ -210,9 +210,7 @@ final class AppShellUITests: FeedHouseUITestCase, @unchecked Sendable {
         XCTAssertTrue(settings.waitForExistence(timeout: 5))
 
         let compactDock = app.descendants(matching: .any)["playback.dock.compact"]
-        let aboutValue = app.staticTexts
-            .matching(NSPredicate(format: "label == %@", "FeedHouse, Podcast player"))
-            .firstMatch
+        let aboutValue = app.descendants(matching: .any)["settings.about.version"]
         // Scroll to the end: the row can be hittable while still under the dock, before the list bottoms out.
         for _ in 0 ..< 6
         where !aboutValue.exists || !aboutValue.isHittable

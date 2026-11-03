@@ -109,6 +109,8 @@ struct SettingsView: View {
 
             Section("About") {
                 LabeledContent("FeedHouse", value: "Podcast player")
+                LabeledContent("Version", value: Self.appVersion)
+                    .accessibilityIdentifier("settings.about.version")
             }
         }
         .playbackDockScrollBehavior(onDirection: onPlaybackDockScroll)
@@ -124,6 +126,14 @@ struct SettingsView: View {
             }
         }
         .navigationTitle("Settings")
+    }
+
+    /// Marketing version and build number, as TestFlight shows them: "1.0 (35)".
+    private static var appVersion: String {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = info?["CFBundleVersion"] as? String ?? "?"
+        return "\(version) (\(build))"
     }
 
     @Environment(GPodderSyncService.self) private var gPodderSync
