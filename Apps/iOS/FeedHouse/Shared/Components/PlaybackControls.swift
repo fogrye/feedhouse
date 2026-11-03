@@ -15,7 +15,7 @@ struct PlaybackControls: View {
                 Image(systemName: "gobackward.15")
                     .font(.title3.weight(.light))
                     .foregroundStyle(AppTheme.glyphAccent)
-                    .symbolEffect(.rotate.counterClockwise.byLayer, options: .speed(2), value: backwardSkips)
+                    .symbolEffect(.rotate.counterClockwise.byLayer, options: .speed(3.5), value: backwardSkips)
                 .frame(width: 52, height: 52)
                 .background(.primary.opacity(0.08), in: Circle())
             }
@@ -41,7 +41,7 @@ struct PlaybackControls: View {
                 Image(systemName: "goforward.30")
                     .font(.title3.weight(.light))
                     .foregroundStyle(AppTheme.glyphAccent)
-                    .symbolEffect(.rotate.clockwise.byLayer, options: .speed(2), value: forwardSkips)
+                    .symbolEffect(.rotate.clockwise.byLayer, options: .speed(3.5), value: forwardSkips)
                 .frame(width: 52, height: 52)
                 .background(.primary.opacity(0.08), in: Circle())
             }
