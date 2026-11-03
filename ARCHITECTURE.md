@@ -56,6 +56,8 @@ Settings › Listening Statistics follows the Sketch frames *Listening Statistic
 
 `LibraryDatabase.perform` owns commit and rollback for each submitted operation. Repository methods accumulate publication requests; snapshots, list projections, sync requests, and listening changes reach the main actor only after the transaction succeeds. Canonical URL rewrites publish immediately. Hydrating newly fetched feed metadata does not apply listening events deferred until an active playback boundary.
 
+Transactions run one at a time, in the order they were submitted, and so do reads that decide a write (notification eligibility, feed refresh candidates, the sync account before a baseline, the Watch catalog). Display-only queries — show notes and show-notes search — go to `LibraryReader` instead: a fresh `ModelContext` per query at the last commit, so a feed refresh or sync in progress never holds a screen back. Anything a screen can show was published after its commit, so the reader always finds it.
+
 Durable inbox hydration and direct reconciliation use the same remote-event ordering and wire normalization. Untrusted/future timestamps may add listening evidence, but do not advance the trusted remote head or prevent a later trusted reset.
 
 `DownloadService` checks the originating URLSession task and transfer generation before accepting callbacks. HTTP failures are rejected before staging media. `DownloadFilesystem` owns file operations, including off-main restoration/reconciliation and rollback cleanup; database metadata is not published for a failed file commit.
@@ -77,7 +79,7 @@ Libraries reach thousands of episodes, and the player ticks twice a second. Thes
 - Assign a record's field only when the value differs (`Self.assign`). SwiftData treats any assignment as a change, and the save writes the row.
 - Writes patch the snapshot from the records the transaction changed (`patchedSnapshot`). Only open builds it from every record.
 - The database publishes only the slices that differ (`LibrarySnapshotChanges`). The store notifies each slice, the recent pool and each episode separately; don't publish a combined value.
-- The snapshot keeps every episode in memory, so it leaves show notes out. Screens read them with `episodeNotes(id:)` and search a feed's with `episodeIDs(in:notesContaining:)`. Don't set `FetchDescriptor.propertiesToFetch`: iOS 27 ignores it and iOS 26 runs one full-row query per result.
+- The snapshot keeps every episode in memory, so it leaves show notes out. Screens read them with `episodeNotes(id:)` and search a feed's with `episodeIDs(in:notesContaining:)`, both through `LibraryReader`. Don't set `FetchDescriptor.propertiesToFetch`: iOS 27 ignores it and iOS 26 runs one full-row query per result.
 - `LibraryWorkTests` checks that each everyday write does the same fetches and saves in a small and a large library, with no rebuild. Add a case there for a new write path.
 
 **Screens**

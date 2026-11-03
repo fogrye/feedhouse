@@ -17,6 +17,7 @@ enum PerformanceSignposts {
 @Observable
 final class LibraryStore {
     @ObservationIgnored private let database: LibraryDatabase
+    @ObservationIgnored private let reader: LibraryReader
     /// The on-disk SwiftData store, or nil for an in-memory library.
     @ObservationIgnored let storeURL: URL?
     @ObservationIgnored private var submissionTail: Task<Void, Never>?
@@ -93,9 +94,11 @@ final class LibraryStore {
     @ObservationIgnored var onPodcastGUIDsChanged: (@MainActor ([String: String]) -> Void)?
 
     private init(
-        database: LibraryDatabase, storeURL: URL?, snapshot: LibrarySnapshot, libraryList: LibraryListProjection
+        database: LibraryDatabase, reader: LibraryReader, storeURL: URL?, snapshot: LibrarySnapshot,
+        libraryList: LibraryListProjection
     ) {
         self.database = database
+        self.reader = reader
         self.storeURL = storeURL
         podcastsStorage = snapshot.podcasts
         feedSchedulesStorage = snapshot.feedSchedules
@@ -117,6 +120,7 @@ final class LibraryStore {
         let initial = try await database.open(storeURL: resolvedURL, inMemory: inMemory, saveHook: saveHook)
         return LibraryStore(
             database: database,
+            reader: await database.makeReader(),
             storeURL: resolvedURL,
             snapshot: initial.value,
             libraryList: initial.libraryList!
@@ -254,14 +258,15 @@ final class LibraryStore {
         }
     }
 
-    /// An episode's show notes, read from the database: the library in memory leaves them out.
+    /// An episode's show notes, read from the database: the library in memory leaves them out. Read at the last
+    /// commit, beside the transaction queue, so a refresh in progress doesn't hold the player or a detail back.
     func episodeNotes(id: EpisodeID) async -> String? {
-        try? await submit { try $0.episodeNotes(id) }.value
+        try? await reader.episodeNotes(id)
     }
 
     /// The feed's episodes whose show notes contain `text`, ignoring case.
     func episodeIDs(in feedID: FeedID, notesContaining text: String) async -> Set<EpisodeID> {
-        (try? await submit { try $0.episodeIDs(in: feedID, notesContaining: text) }.value) ?? []
+        (try? await reader.episodeIDs(in: feedID, notesContaining: text)) ?? []
     }
 
     func syncAccount() async throws -> SyncAccountSnapshot? {

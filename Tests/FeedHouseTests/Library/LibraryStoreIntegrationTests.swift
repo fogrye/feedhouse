@@ -767,6 +767,40 @@ final class LibraryStoreIntegrationTests: XCTestCase {
         return changed.names
     }
 
+    /// Show notes are read at the last commit, beside the transaction queue: a write still saving (a feed
+    /// refresh on a cold start) doesn't hold the player or an episode's details back.
+    @MainActor
+    func testShowNotesDontWaitForAWriteInProgress() async throws {
+        let holding = Mutex(false)
+        let held = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let store = try await LibraryStore.open(storeURL: storeURL, saveHook: {
+            guard holding.withLock({ $0 }) else { return }
+            held.signal()
+            release.wait()
+        })
+        let feed = Podcast(
+            requestedURL: podcast.requestedURL, effectiveURL: podcast.effectiveURL, title: podcast.title,
+            episodes: [Episode(guid: "one", title: "One", description: "Notes for one",
+                               enclosureURL: URL(string: "https://example.com/one.mp3")!, duration: 80)]
+        )
+        let followed = try await store.follow(feed)
+        let feedID = try XCTUnwrap(followed.newFeedID)
+        let episodeID = EpisodeID(feedID: feedID, guid: "one")
+        holding.withLock { $0 = true }
+        let write = Task { try await store.setPlayed(episodeID, isPlayed: true) }
+        await Task.detached { Self.block(on: held) }.value
+        let notes = await store.episodeNotes(id: episodeID)
+        let matches = await store.episodeIDs(in: feedID, notesContaining: "notes for")
+        holding.withLock { $0 = false }
+        release.signal()
+        try await write.value
+        XCTAssertEqual(notes, "Notes for one")
+        XCTAssertEqual(matches, [episodeID])
+    }
+
+    private nonisolated static func block(on semaphore: DispatchSemaphore) { semaphore.wait() }
+
     private var podcast: Podcast {
         Podcast(
             requestedURL: URL(string: "https://example.com/feed.xml")!,

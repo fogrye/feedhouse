@@ -149,6 +149,61 @@ final class LibraryWorkTests: XCTestCase {
         XCTAssertEqual(backfill.newEpisodeIDs, [])
     }
 
+    /// A synced action waiting on a podcast the library doesn't have must not make each feed refresh index every
+    /// episode: on a cold start that held the one transaction queue for seconds, and show notes waited behind it.
+    @MainActor
+    func testRefreshWithAWaitingRemoteActionReadsOnlyItsOwnFeed() async throws {
+        let (store, feedID) = try await library(episodes: 300)
+        let feed = podcast("big", guids: (0..<300).map { "e\($0)" })
+        func refresh() async throws -> LibraryWork {
+            await store.resetWork()
+            _ = try await store.commitFeedRefresh(
+                feedID: feedID, outcome: .modified(feed, FeedResponseMetadata()), at: start, alertsAuthorized: false
+            )
+            return await store.work()
+        }
+        let unsynced = try await refresh()
+        let generation = UUID()
+        let waiting = GPodderEpisodeAction(
+            podcast: "https://example.net/elsewhere.xml", episode: "https://example.net/elsewhere/e.mp3",
+            guid: "elsewhere", action: "play", timestamp: Int(start.timeIntervalSince1970),
+            position: 30, started: 0, total: 600
+        )
+        _ = try await store.commitSyncBaseline(
+            configuration: GPodderConfiguration(
+                serverURL: URL(string: "https://sync.example.com")!, username: "listener", deviceID: "phone"
+            ),
+            generation: generation, credentialKey: "account.\(generation.uuidString).secret",
+            serverKindRaw: "standard", actionCursorSupported: true,
+            subscriptions: GPodderSubscriptionPullResult(add: [], remove: [], timestamp: 1),
+            actions: GPodderEpisodeActionPullResult(actions: [waiting], serverTimestamp: 1, responseServerTime: start),
+            activeEpisodeID: nil, at: start
+        )
+        let synced = try await refresh()
+        // At most this feed's 300 rows more; the other feed's 300 stay unread.
+        XCTAssertLessThanOrEqual(synced.episodeRowsFetched, unsynced.episodeRowsFetched + 300)
+    }
+
+    /// Played episodes don't each look up their pending sync completions: a refresh of a listened-through feed
+    /// does the same fetches as one nobody has played.
+    @MainActor
+    func testRefreshOfAPlayedFeedDoesNotFetchPerEpisode() async throws {
+        let (store, feedID) = try await library(episodes: 100)
+        let feed = podcast("big", guids: (0..<100).map { "e\($0)" })
+        func refresh() async throws -> LibraryWork {
+            await store.resetWork()
+            _ = try await store.commitFeedRefresh(
+                feedID: feedID, outcome: .modified(feed, FeedResponseMetadata()), at: start, alertsAuthorized: false
+            )
+            return await store.work()
+        }
+        let unplayed = try await refresh()
+        for index in 0..<100 { try await store.setPlayed(EpisodeID(feedID: feedID, guid: "e\(index)"), isPlayed: true) }
+        let played = try await refresh()
+        XCTAssertLessThanOrEqual(played.fetchCalls, unplayed.fetchCalls + 1)
+        XCTAssertEqual(played.episodeRowsFetched, unplayed.episodeRowsFetched)
+    }
+
     @MainActor
     func testUnlistenedRecentFollowsTheNewestListenedEpisode() async throws {
         let (store, feedID) = try await library(episodes: 6)
