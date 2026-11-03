@@ -205,7 +205,10 @@ final class PlayerMorphAnimator: NSObject, UIViewControllerAnimatedTransitioning
             invalidateGrabberProgressTracking()
             return
         }
-        let visibleFrame = wrapper.layer.presentation()?.frame ?? wrapper.frame
+        // While a list behind the player is still scrolling, this link can tick before the morph's first
+        // commit. The wrapper then has no presentation layer yet, and its model frame is already the dock,
+        // which would read as a finished collapse and end it instantly. Wait for the rendered frame.
+        guard let visibleFrame = wrapper.layer.presentation()?.frame else { return }
         let distance = grabberProgressEndHeight - grabberProgressStartHeight
         let expansionProgress = distance > 0
             ? (visibleFrame.height - grabberProgressStartHeight) / distance
