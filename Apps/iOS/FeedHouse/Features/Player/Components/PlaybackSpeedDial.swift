@@ -35,13 +35,25 @@ enum PlaybackSpeedRates {
     }
 
     static func adjusted(from start: Double, translation: CGFloat) -> Double {
-        let steps = (translation / stepHeight).rounded()
-        let rate = (start * 100 + Double(steps) * 10).rounded() / 100
-        return min(range.upperBound, max(range.lowerBound, rate))
+        rate(from: start, step: Int((translation / stepHeight).rounded()))
     }
+
+    /// The first step off an off-grid origin (1.25×) lands on the 0.1 grid (1.3× / 1.2×), not 1.35× / 1.15×.
+    static func rate(from origin: Double, step: Int) -> Double {
+        guard step != 0 else { return origin }
+        let base = step > 0 ? gridBelow(origin) : gridAbove(origin)
+        return min(range.upperBound, max(range.lowerBound, (base + Double(step)) / 10))
+    }
+
     static func steps(from origin: Double) -> ClosedRange<Int> {
-        Int(floor((range.lowerBound - origin) * 10)) ... Int(ceil((range.upperBound - origin) * 10))
+        let lower = Int((range.lowerBound * 10 - gridAbove(origin)).rounded())
+        let upper = Int((range.upperBound * 10 - gridBelow(origin)).rounded())
+        return min(0, lower) ... max(0, upper)
     }
+
+    /// Tenths at or below / above `rate`, tolerant of binary noise (1.0 stays 10).
+    private static func gridBelow(_ rate: Double) -> Double { (rate * 10 + 1e-6).rounded(.down) }
+    private static func gridAbove(_ rate: Double) -> Double { (rate * 10 - 1e-6).rounded(.up) }
 
     static func boundedTranslation(_ translation: CGFloat, from origin: Double) -> CGFloat {
         let allowed = steps(from: origin)
@@ -135,10 +147,7 @@ struct PlaybackSpeedDial: View {
                     max(allowed.lowerBound, selectedStep - 2) ... min(allowed.upperBound, selectedStep + 5),
                     id: \.self
                 ) { step in
-                    let value = min(PlaybackSpeedRates.range.upperBound, max(
-                        PlaybackSpeedRates.range.lowerBound,
-                        (origin * 100 + Double(step) * 10).rounded() / 100
-                    ))
+                    let value = PlaybackSpeedRates.rate(from: origin, step: step)
                     let position = offset - CGFloat(step) * PlaybackSpeedRates.stepHeight
                     let distance = abs(position) / PlaybackSpeedRates.stepHeight
                     Text(PlaybackSpeedRates.text(value))

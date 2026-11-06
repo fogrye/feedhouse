@@ -36,7 +36,7 @@ struct HomeView: View {
                 List {
                         if !listening.isEmpty {
                             Text("Continue Listening")
-                                .font(.body)
+                                .font(.headline)
                                 .foregroundStyle(Color(uiColor: .label))
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.horizontal, 20)
@@ -75,7 +75,7 @@ struct HomeView: View {
 
                         if !groupCards.isEmpty {
                             Text("Your Groups")
-                                .font(.body)
+                                .font(.headline)
                                 .foregroundStyle(Color(uiColor: .label))
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.horizontal, 20)
@@ -107,7 +107,7 @@ struct HomeView: View {
 
                         if !releases.isEmpty {
                             Text("New Releases · \(releases.count)")
-                                .font(.body)
+                                .font(.headline)
                                 .foregroundStyle(Color(uiColor: .label))
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.horizontal, 20)

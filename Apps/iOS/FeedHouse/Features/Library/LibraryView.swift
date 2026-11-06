@@ -211,7 +211,7 @@ struct LibraryView: View {
 
     private func sectionTitle(_ title: String) -> some View {
         Text(title)
-            .font(.body)
+            .font(.headline)
             .foregroundStyle(Color(uiColor: .label))
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 20)
@@ -233,7 +233,7 @@ struct LibraryView: View {
         let playable = viewModel.groupsWithLineup(shelf, planner: planner)
         HStack {
             Text("Groups")
-                .font(.body)
+                .font(.headline)
                 .foregroundStyle(Color(uiColor: .label))
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 8)

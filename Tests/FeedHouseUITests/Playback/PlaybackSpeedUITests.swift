@@ -33,7 +33,7 @@ final class PlaybackSpeedUITests: FeedHouseUITestCase, @unchecked Sendable {
         XCTAssertEqual(speed.value as? String, "1.25×")
 
         center.press(forDuration: 0.6, thenDragTo: center.withOffset(CGVector(dx: 0, dy: -88)))
-        XCTAssertEqual(speed.value as? String, "1.05×")
+        XCTAssertEqual(speed.value as? String, "1.1×")
         app.buttons["player.grabber"].tap()
         tab("Settings").tap()
         // The dialled speed lasts for this episode only; the default for new episodes is unchanged.
