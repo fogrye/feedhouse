@@ -13,7 +13,7 @@ struct PlaybackControls: View {
                 player.skipBackward()
             } label: {
                 Image(systemName: "gobackward.15")
-                    .font(.system(size: 26, weight: .light))
+                    .font(.system(size: 24, weight: .light))
                     .foregroundStyle(AppTheme.glyphAccent)
                     .symbolEffect(.rotate.counterClockwise.byLayer, options: .speed(3.5), value: backwardSkips)
                 .frame(width: 52, height: 52)
@@ -39,7 +39,7 @@ struct PlaybackControls: View {
                 player.skipForward()
             } label: {
                 Image(systemName: "goforward.30")
-                    .font(.system(size: 26, weight: .light))
+                    .font(.system(size: 24, weight: .light))
                     .foregroundStyle(AppTheme.glyphAccent)
                     .symbolEffect(.rotate.clockwise.byLayer, options: .speed(3.5), value: forwardSkips)
                 .frame(width: 52, height: 52)
