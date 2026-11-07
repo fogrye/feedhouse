@@ -322,7 +322,7 @@ struct PodcastDetailView: View {
 
     private func episodeSectionTitle(_ title: String) -> some View {
         Text(title)
-            .font(.body)
+            .font(.headline)
             .padding(.horizontal, 20)
             .padding(.top, 24)
             .padding(.bottom, 8)
