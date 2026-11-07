@@ -2,26 +2,15 @@ import SwiftUI
 
 struct PlaybackControls: View {
     let player: PlayerProxy
-    /// Bumped on each skip, so the symbol's arrow spins like Apple's players while the number stays put.
-    @State private var backwardSkips = 0
-    @State private var forwardSkips = 0
 
     var body: some View {
         HStack(spacing: 17) {
-            Button {
-                backwardSkips += 1
-                player.skipBackward()
-            } label: {
-                Image(systemName: "gobackward.15")
-                    .font(.system(size: 24, weight: .light))
-                    .foregroundStyle(AppTheme.glyphAccent)
-                    .symbolEffect(.rotate.counterClockwise.byLayer, options: .speed(3.5), value: backwardSkips)
-                .frame(width: 52, height: 52)
-                .background(.primary.opacity(0.08), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("player.skipBackward")
-            .accessibilityLabel("Skip backward 15 seconds")
+            SkipButton(
+                systemName: "gobackward.15", clockwise: false,
+                identifier: "player.skipBackward", label: "Skip backward 15 seconds",
+                action: player.skipBackward
+            )
+            .equatable()
 
             Button(action: primaryAction) {
                 PlaybackControlSymbol(systemName: primaryIcon)
@@ -34,20 +23,12 @@ struct PlaybackControls: View {
             .accessibilityIdentifier("player.playPause")
             .accessibilityLabel(primaryLabel)
 
-            Button {
-                forwardSkips += 1
-                player.skipForward()
-            } label: {
-                Image(systemName: "goforward.30")
-                    .font(.system(size: 24, weight: .light))
-                    .foregroundStyle(AppTheme.glyphAccent)
-                    .symbolEffect(.rotate.clockwise.byLayer, options: .speed(3.5), value: forwardSkips)
-                .frame(width: 52, height: 52)
-                .background(.primary.opacity(0.08), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("player.skipForward")
-            .accessibilityLabel("Skip forward 30 seconds")
+            SkipButton(
+                systemName: "goforward.30", clockwise: true,
+                identifier: "player.skipForward", label: "Skip forward 30 seconds",
+                action: player.skipForward
+            )
+            .equatable()
         }
         .foregroundStyle(.primary)
     }
@@ -81,6 +62,65 @@ struct PlaybackControls: View {
         default:
             player.togglePlayPause()
         }
+    }
+}
+
+/// A skip glyph whose arrow turns once per tap, like Apple's players, while the number stays put.
+/// A symbol effect restarts mid-turn when re-triggered and ignores a new speed, so the arrow is its own glyph on a
+/// spring instead: each tap adds a turn to the target, and the spring keeps its velocity, so a burst speeds up to
+/// catch up and the last turn settles like a single one.
+private struct SkipButton: View, Equatable {
+    /// The numbered glyph, e.g. "goforward.30"; its arrow-only base ("goforward") is the part that turns.
+    let systemName: String
+    let clockwise: Bool
+    let identifier: String
+    let label: String
+    let action: () -> Void
+
+    private var arrowName: String { String(systemName.prefix { $0 != "." }) }
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var turns = 0.0
+
+    nonisolated static func == (lhs: SkipButton, rhs: SkipButton) -> Bool {
+        lhs.systemName == rhs.systemName && lhs.clockwise == rhs.clockwise
+            && lhs.identifier == rhs.identifier && lhs.label == rhs.label
+    }
+
+    var body: some View {
+        Button {
+            action()
+            if !reduceMotion { turns += 1 }
+        } label: {
+            ZStack {
+                Image(systemName: arrowName)
+                    .rotationEffect(.degrees(turns * (clockwise ? 360 : -360)))
+                    // Set here, at the leaf: the player strips animations from its content's transactions.
+                    .animation(.smooth(duration: 0.6), value: turns)
+                // The numbered glyph's number only: a disc inside the ring (measured at 24 pt: digits reach 8 pt
+                // from the ring's centre, 1.5 pt below the glyph's, and the ring starts at 9.7 pt), minus the arrow
+                // (a heavier copy covers its antialiased edge).
+                Image(systemName: systemName)
+                    .mask {
+                        Circle()
+                            .frame(width: 18, height: 18)
+                            .offset(y: 1.5)
+                            .overlay {
+                                Image(systemName: arrowName)
+                                    .fontWeight(.black)
+                                    .blendMode(.destinationOut)
+                            }
+                            .compositingGroup()
+                    }
+            }
+            .font(.system(size: 24, weight: .light))
+            .foregroundStyle(AppTheme.glyphAccent)
+            .frame(width: 52, height: 52)
+            .background(.primary.opacity(0.08), in: Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(identifier)
+        .accessibilityLabel(label)
     }
 }
 
