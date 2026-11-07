@@ -428,6 +428,19 @@ final class WatchPhoneRouteUITests: WatchUITestCase, @unchecked Sendable {
         XCTAssertTrue(app.buttons["watch.options.speed"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["watch.options.speed"].label.contains(chosen), chosen)
     }
+
+    /// A command sent while the link is down (as on a wrist raise) shows why it failed, but only until the iPhone is
+    /// heard from again: the error used to stay over the player while the iPhone's progress kept arriving.
+    @MainActor
+    func testLinkErrorClearsWhenTheIPhoneIsHeardFromAgain() {
+        launch(flags: ["--watch-companion-fixture", "--watch-link-down-once"])
+        tap("watch.nowPlaying")
+        tap("watch.player.forward")
+        XCTAssertTrue(app.staticTexts["watch.phone.error"].waitForExistence(timeout: 5))
+        // Nothing is tapped: the iPhone's next snapshot alone clears it.
+        XCTAssertTrue(app.staticTexts["watch.phone.error"].waitForNonExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["watch.player.title"].waitForExistence(timeout: 5))
+    }
 }
 
 /// A fresh install with no subscriptions or session.

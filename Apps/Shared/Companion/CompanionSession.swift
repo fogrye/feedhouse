@@ -96,6 +96,9 @@ final class CompanionSession {
     /// beyond clock skew, and those without a send time are refused unrun.
     static let commandAcceptance: TimeInterval = 4
     private static let commandClockSkew: TimeInterval = 5
+    /// How long a command waits for the link to come up: WatchConnectivity reads it down for a moment whenever
+    /// the app activates (a wrist raise), and a tap then would otherwise fail although the iPhone answers.
+    private static let linkWait: Duration = .seconds(2)
     /// Sync and paging replies are bulky, so background requests wait longer than a command.
     private static let requestTimeout: TimeInterval = 20
 
@@ -107,6 +110,9 @@ final class CompanionSession {
     /// The last command went out but no answer came back: the iPhone may have acted on it. Unlike a refusal,
     /// nothing should then start on the Watch, or both devices could play.
     private(set) var commandOutcomeUnknown = false
+    /// `commandError` says the link failed, not that the iPhone refused: it clears once the iPhone is heard from,
+    /// instead of covering the player while its snapshots keep arriving.
+    @ObservationIgnored private var commandErrorIsLink = false
 
     /// WatchConnectivity's own view of the link, ignoring an earlier unanswered exchange (`isReachable` does
     /// not): a command the listener asks for explicitly is worth sending.
@@ -155,6 +161,8 @@ final class CompanionSession {
     @ObservationIgnored private var testFixtureEnabled = false
     /// `--watch-phone-starts-later`: the fixture iPhone's one later start, scheduled by the Watch's first session.
     @ObservationIgnored private var fixturePhoneStart: Task<Void, Never>?
+    /// `--watch-link-down-once`: the first command finds the link down; the fixture iPhone pushes its snapshot 3 s on.
+    @ObservationIgnored private var fixtureLinkDropped = false
     #endif
 
     init() {
@@ -334,6 +342,21 @@ final class CompanionSession {
         if testFixtureEnabled {
             guard let current = remote else {
                 commandError = "iPhone is not reachable. Open FeedHouse on iPhone to use the remote."
+                commandErrorIsLink = true
+                return false
+            }
+            if !fixtureLinkDropped, ProcessInfo.processInfo.arguments.contains("--watch-link-down-once") {
+                fixtureLinkDropped = true
+                failOnLink(command)
+                counterpartFailed = true
+                updateReachability()
+                Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(3))
+                    guard let self, let packet = try? JSONEncoder().encode(CompanionPacket.remote(current)) else {
+                        return
+                    }
+                    self.receiveMessage(packet)
+                }
                 return false
             }
             let reply = CompanionFixtureCommands.apply(command, to: current)
@@ -352,17 +375,20 @@ final class CompanionSession {
             return reply.error == nil
         }
         #endif
-        guard let connectivity, connectivity.activationState == .activated, connectivity.isReachable else {
-            Logger.companion.notice("\(command.logName, privacy: .public) not sent: iPhone link down")
-            commandError = "iPhone is not reachable. Open FeedHouse on iPhone to use the remote."
-            isReachable = false
+        guard let connectivity, connectivity.activationState == .activated else {
+            failOnLink(command)
             return false
         }
         guard !isCommandPending else { return false }
         isCommandPending = true
         commandError = nil
+        commandErrorIsLink = false
         commandOutcomeUnknown = false
         defer { isCommandPending = false }
+        guard await linkUp(connectivity) else {
+            failOnLink(command)
+            return false
+        }
         do {
             guard let data = try await transport(command, timeout: Self.commandTimeout) else {
                 commandError = "iPhone returned an invalid response."
@@ -379,11 +405,27 @@ final class CompanionSession {
             return true
         } catch {
             commandError = error.localizedDescription
+            commandErrorIsLink = error is WCError || error is CompanionTransportError
             // The message may have reached the iPhone and only its answer got lost.
             commandOutcomeUnknown = error is CompanionTransportError || error is DecodingError
                 || (error as? WCError)?.code == .messageReplyTimedOut
             return false
         }
+    }
+
+    private func linkUp(_ connectivity: WCSession) async -> Bool {
+        let deadline = ContinuousClock.now + Self.linkWait
+        while !connectivity.isReachable, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return connectivity.isReachable
+    }
+
+    private func failOnLink(_ command: CompanionCommand) {
+        Logger.companion.notice("\(command.logName, privacy: .public) not sent: iPhone link down")
+        commandError = "iPhone is not reachable. Open FeedHouse on iPhone to use the remote."
+        commandErrorIsLink = true
+        isReachable = false
     }
 
     /// Sync and paging traffic: it neither blocks nor is blocked by a Play/Pause command and never surfaces as
@@ -450,10 +492,18 @@ final class CompanionSession {
         return reply
     }
 
+    /// Also clears a link failure the listener is still looking at: the iPhone is evidently there.
     fileprivate func counterpartAnswered() {
+        clearLinkError()
         guard counterpartFailed else { return }
         counterpartFailed = false
         updateReachability()
+    }
+
+    private func clearLinkError() {
+        guard commandErrorIsLink, !isCommandPending else { return }
+        commandError = nil
+        commandErrorIsLink = false
     }
 
     /// A message the counterpart pushed: proof the link works, whatever an earlier exchange that timed out left
@@ -485,7 +535,10 @@ final class CompanionSession {
 
     /// The counterpart reporting itself reachable earns it another chance after an earlier failure.
     fileprivate func reachabilityChanged() {
-        if connectivity?.isReachable == true { counterpartFailed = false }
+        if connectivity?.isReachable == true {
+            counterpartFailed = false
+            clearLinkError()
+        }
         updateReachability()
     }
 
@@ -602,7 +655,10 @@ final class CompanionSession {
     func reportImportFailure(_ error: Error) { transportError = error.localizedDescription }
 
     /// The watch played locally instead, so the iPhone's refusal is no longer the listener's problem.
-    func clearCommandError() { commandError = nil }
+    func clearCommandError() {
+        commandError = nil
+        commandErrorIsLink = false
+    }
 
     fileprivate func receiveCatalog(_ data: Data) {
         do {
