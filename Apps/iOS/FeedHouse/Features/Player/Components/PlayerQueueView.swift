@@ -69,7 +69,7 @@ private extension PlayerQueueView {
     @ViewBuilder
     private var queueHeader: some View {
         if player.queue.isEmpty {
-            HStack {
+            HStack(spacing: 8) {
                 Text("Up Next")
                     .font(.title3.weight(.semibold))
                 Text("0")
@@ -78,16 +78,13 @@ private extension PlayerQueueView {
                 Spacer()
             }
             .textCase(nil)
-            .padding(.horizontal, 20)
-            .padding(.top, 12)
-            .padding(.bottom, 4)
+            .playerPanelTitleBar()
         } else {
             PlayerPlanHeader(
                 count: player.queue.count,
                 onClear: { [viewModel] in viewModel.confirmingClear = true }
             )
             .equatable()
-            .padding(.top, 8)
         }
     }
 
@@ -312,6 +309,19 @@ struct PlayerPanelHeader: View {
     }
 }
 
+extension View {
+    /// The title row under `PlayerPanelHeader` in the queue and chapter panels: one fixed height so both panels
+    /// leave their lists the same room. A taller trailing control (Clear's 44 pt target) overflows it rather
+    /// than growing the row.
+    func playerPanelTitleBar() -> some View {
+        frame(height: 30)
+            .padding(.horizontal, 20)
+            .padding(.top, 6)
+            .padding(.bottom, 4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 /// Resolves the active chapter on each clock tick and hands the list only the index, so the list rebuilds when
 /// the chapter changes rather than twice a second.
 struct PlayerChaptersView: View {
@@ -360,7 +370,7 @@ private struct PlayerChaptersList: View, Equatable {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
+            HStack(spacing: 8) {
                 Text("Chapters")
                     .font(.title3.weight(.semibold))
                 Text("\(activeIndex + 1) of \(chapters.count)")
@@ -369,9 +379,7 @@ private struct PlayerChaptersList: View, Equatable {
                     .accessibilityIdentifier("chapters.activeCount")
                 Spacer()
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 12)
-            .padding(.bottom, 4)
+            .playerPanelTitleBar()
             Divider()
                 .padding(.horizontal, 16)
                 .accessibilityHidden(true)

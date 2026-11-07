@@ -170,10 +170,7 @@ struct PlayerPlanHeader: View, Equatable {
             .accessibilityLabel("Clear Up Next")
             .accessibilityIdentifier(clearAccessibilityIdentifier)
         }
-        .padding(.horizontal, 20)
-        .padding(.top, 4)
-        .padding(.bottom, 8)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .playerPanelTitleBar()
     }
 }
 
