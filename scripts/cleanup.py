@@ -9,8 +9,9 @@ Always removed:
   /tmp/feedhouse              scratch screenshots, recordings and logs (put yours here)
   /tmp/fh<N>                  temporary TestFlight archives and export plists
 
-  --devices   also uninstall FeedHouse QA from the paired iPhone and Apple Watch
-  --derived   also delete .build/ValidationDerived and .build/DeviceDerived (next build is a cold one)
+  --devices          also uninstall FeedHouse QA from the paired iPhone and Apple Watch
+  --derived          also delete .build/ValidationDerived and .build/DeviceDerived (next build is a cold one)
+  --result NAME ...  only delete .build/Results/NAME.xcresult and exit, to rerun that scenario (nothing else)
 
 Never touched: artifacts/, .build/LocalFirstMigrationBaseline, other worktrees, simulators.
 """
@@ -62,6 +63,14 @@ def uninstall_qa():
 
 
 def main(args):
+    if args[:1] == ["--result"]:
+        names = args[1:]
+        if not names or any("/" in name or name.startswith(".") for name in names):
+            sys.exit(__doc__)
+        for name in names:
+            remove(ROOT / ".build/Results" / f"{name.removesuffix('.xcresult')}.xcresult")
+        return
+
     unknown = set(args) - {"--devices", "--derived"}
     if unknown:
         sys.exit(__doc__)
