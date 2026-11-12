@@ -5,6 +5,7 @@ import argparse
 from datetime import datetime, timezone
 import json
 import os
+import itertools
 from pathlib import Path
 import re
 import shutil
@@ -115,7 +116,9 @@ def destination(platform="iOS"):
         prefix = f".{platform}-"
         if prefix not in runtime:
             continue
-        version = tuple(int(part) for part in runtime.split(prefix, 1)[1].split("-"))
+        # Device-specific runtimes append the model ("iOS-27-2-iPhone19-4"); keep the leading version numbers.
+        parts = runtime.split(prefix, 1)[1].split("-")
+        version = tuple(int(part) for part in itertools.takewhile(str.isdigit, parts))
         if version < (26,):
             continue
         for device in devices:
