@@ -188,6 +188,9 @@ final class ContinuousMarqueeLabel: UIView {
         animation.duration = cycleDuration
         animation.repeatCount = .infinity
         animation.timingFunction = CAMediaTimingFunction(name: .linear)
+        // The app leaving the foreground removes animations that are removed on completion, and nothing
+        // reinstalls this one on return: the title would stay frozen until the label was rebuilt.
+        animation.isRemovedOnCompletion = false
         // Until the delay ends the model transform holds the shared position.
         animation.beginTime = localNow + progress.delay
         animation.timeOffset = progress.fraction * cycleDuration

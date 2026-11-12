@@ -32,6 +32,25 @@ final class PlayerUITests: FeedHouseUITestCase, @unchecked Sendable {
     }
 
     @MainActor
+    func testExpandedPlayerTitleKeepsScrollingAfterReturningFromHome() {
+        app.launchArguments.append("--feedhouse-player-long-title")
+        launch(scenario: "playerPaused")
+        openPlayer()
+        let title = app.buttons["player.episodeTitle"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertTrue(isScrolling(title), "The long title should scroll in the expanded player")
+
+        // Leaving the foreground is enough; the app needn't reach suspension for the title to stop.
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5))
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
+
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertTrue(isScrolling(title), "The title should resume scrolling in the player the app returned to")
+    }
+
+    @MainActor
     func testExpandedPlayerPlayPauseTransitions() {
         launch(scenario: "playerPaused")
 
@@ -470,6 +489,18 @@ final class PlayerUITests: FeedHouseUITestCase, @unchecked Sendable {
         let artwork = try XCTUnwrap(placeholders.allElementsBoundByIndex.max { $0.frame.width < $1.frame.width })
         XCTAssertGreaterThan(artwork.frame.width, 100)
         XCTAssertEqual(artwork.value as? String, "Unavailable")
+    }
+
+    /// The title's pixels change while it scrolls; a stopped marquee renders the same frame every time.
+    @MainActor
+    private func isScrolling(_ title: XCUIElement) -> Bool {
+        let first = title.screenshot().pngRepresentation
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.25)
+            if title.screenshot().pngRepresentation != first { return true }
+        }
+        return false
     }
 
     @MainActor
