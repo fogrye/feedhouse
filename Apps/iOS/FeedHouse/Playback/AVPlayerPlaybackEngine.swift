@@ -31,6 +31,10 @@ final class AVPlayerPlaybackEngine: PlaybackEngine {
 
     init(mediaCache: MediaCache? = nil) {
         self.mediaCache = mediaCache
+        // Streamed episodes play through the cache's custom-scheme resource loader, which AirPlay Video can't use:
+        // an Apple TV on its own would get the player's URL handoff and fail. Audio-only AirPlay streams from here,
+        // like a HomePod or a group of receivers already does.
+        player.allowsExternalPlayback = false
         configureAudioSession()
         installTimeObserver()
         timeControlObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
