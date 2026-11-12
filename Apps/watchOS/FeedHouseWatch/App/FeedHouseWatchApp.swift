@@ -46,6 +46,8 @@ private struct WatchRootView: View {
     @State private var navigation = WatchNavigation()
     @State private var handingOff = false
     @Environment(\.scenePhase) private var scenePhase
+    /// Bumped as the player closes so the browsing stack appears again and takes the Crown back (see below).
+    @State private var browsingGeneration = 0
 
     private var playback: WatchPlaybackProxy { companion.playback }
 
@@ -57,6 +59,7 @@ private struct WatchRootView: View {
                 WatchHomeView(runtime: runtime, playback: playback)
                     .navigationDestination(for: WatchRoute.self) { destination($0) }
             }
+            .id(browsingGeneration)
             .allowsHitTesting(!navigation.isPlayerPresented)
             .accessibilityHidden(navigation.isPlayerPresented)
             if navigation.isPlayerPresented {
@@ -70,6 +73,12 @@ private struct WatchRootView: View {
             }
         }
         .animation(.easeInOut(duration: 0.3), value: navigation.isPlayerPresented)
+        // The player's Watch volume control takes the Crown while the player is up, and letting it go hands it to
+        // nobody: a closed layer isn't a navigation pop, so the screen underneath never reclaims it and the Crown
+        // stays dead until a touch. A fresh browsing stack appears and does; its path survives, scroll positions don't.
+        .onChange(of: navigation.isPlayerPresented) { _, presented in
+            if !presented { browsingGeneration += 1 }
+        }
         .environment(navigation)
         #if DEBUG
         .task { WatchFixtures.applyInitialRoute(runtime, to: navigation) }

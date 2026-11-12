@@ -177,6 +177,26 @@ final class WatchLocalPlaybackUITests: WatchUITestCase, @unchecked Sendable {
         tap("watch.back")
         XCTAssertTrue(app.buttons["watch.library"].waitForExistence(timeout: 5))
     }
+
+    /// Closing the player hands the Crown back to Home: it scrolls Home again without touching the screen first.
+    @MainActor
+    func testCrownScrollsHomeAfterClosingPlayer() {
+        launch()
+        let library = app.buttons["watch.library"]
+        func crownScrollsHome(_ message: String) {
+            let top = library.frame.minY
+            XCUIDevice.shared.rotateDigitalCrown(delta: 1)
+            XCTAssertLessThan(library.frame.minY, top - 10, message)
+            XCUIDevice.shared.rotateDigitalCrown(delta: -1)
+            XCTAssertEqual(library.frame.minY, top, accuracy: 2, message)
+        }
+        crownScrollsHome("The Crown scrolls Home before the player opens")
+        tap("watch.nowPlaying")
+        XCTAssertTrue(app.buttons["watch.player.toggle"].waitForExistence(timeout: 10))
+        tap("watch.back")
+        XCTAssertTrue(app.buttons["watch.player.toggle"].waitForNonExistence(timeout: 5))
+        crownScrollsHome("The Crown scrolls Home after the player closes")
+    }
 }
 
 /// Download management: removal, failure and retry.
