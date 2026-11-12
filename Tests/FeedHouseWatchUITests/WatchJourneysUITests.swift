@@ -159,6 +159,24 @@ final class WatchLocalPlaybackUITests: WatchUITestCase, @unchecked Sendable {
         tap("watch.player.options")
         XCTAssertTrue(app.buttons["watch.options.speed"].label.contains(chosen), chosen)
     }
+
+    /// The player covers Home, and the options fade in over the player; Back peels one layer at a time.
+    @MainActor
+    func testOptionsLayerOverPlayerAndBackPeelsOneLayer() {
+        launch()
+        tap("watch.nowPlaying")
+        let toggle = app.buttons["watch.player.toggle"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 10))
+        tap("watch.player.options")
+        XCTAssertTrue(app.buttons["watch.options.speed"].waitForExistence(timeout: 5))
+        XCTAssertFalse(toggle.isHittable)
+        tap("watch.back")
+        XCTAssertTrue(app.buttons["watch.options.speed"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        XCTAssertTrue(toggle.isHittable)
+        tap("watch.back")
+        XCTAssertTrue(app.buttons["watch.library"].waitForExistence(timeout: 5))
+    }
 }
 
 /// Download management: removal, failure and retry.

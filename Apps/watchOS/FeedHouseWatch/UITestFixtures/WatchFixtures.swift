@@ -21,34 +21,45 @@ enum WatchFixtures {
     static var downloadFailure: Bool { ProcessInfo.processInfo.arguments.contains("--watch-download-failure") }
     static var noAudioRoute: Bool { ProcessInfo.processInfo.arguments.contains("--watch-no-audio-route") }
     /// `--watch-route <name>` opens a fixture directly on one screen, for design comparison captures.
+    /// Returns whether a route was applied.
     @MainActor
-    static func initialPath(_ runtime: WatchRuntime) -> [WatchRoute]? {
+    @discardableResult
+    static func applyInitialRoute(_ runtime: WatchRuntime, to navigation: WatchNavigation) -> Bool {
         let args = ProcessInfo.processInfo.arguments
         guard scenario != nil, let index = args.firstIndex(of: "--watch-route"), args.indices.contains(index + 1),
-              let feedID = runtime.library.snapshot.podcasts.first?.feedID else { return nil }
+              let feedID = runtime.library.snapshot.podcasts.first?.feedID else { return false }
         let episode = WatchRoute.episode(EpisodeID(feedID: feedID, guid: firstGUID))
         switch args[index + 1] {
-        case "library": return [.library]
-        case "podcast": return [.library, .podcast(feedID)]
-        case "downloads": return [.library, .downloads]
-        case "episode": return [episode]
-        case "player": return [episode, .player]
-        case "options": return [episode, .player, .options]
-        case "speed": return [episode, .player, .options, .speed]
-        case "upNext": return [episode, .player, .options, .upNext]
+        case "library": navigation.path = [.library]
+        case "podcast": navigation.path = [.library, .podcast(feedID)]
+        case "downloads": navigation.path = [.library, .downloads]
+        case "episode": navigation.path = [episode]
+        case "player":
+            navigation.path = [episode]
+            navigation.showPlayer()
+        case "options":
+            navigation.path = [episode]
+            navigation.showPlayer()
+            navigation.showsOptions = true
+        case "speed", "upNext":
+            navigation.path = [episode]
+            navigation.showPlayer()
+            navigation.showsOptions = true
+            navigation.playerPath = [args[index + 1] == "speed" ? .speed : .upNext]
         case "headphones":
             runtime.player.presentFixtureIssue(.needsOutput(EpisodeID(feedID: feedID, guid: firstGUID)))
-            return [episode, .playbackIssue]
+            navigation.path = [episode, .playbackIssue]
         case "notOnWatch":
             runtime.player.presentFixtureIssue(.notOnWatch(EpisodeID(feedID: feedID, guid: "river-trail")))
-            return [.playbackIssue]
+            navigation.path = [.playbackIssue]
         case "downloadFailed":
             if let river = runtime.library.episode(id: EpisodeID(feedID: feedID, guid: "river-trail")) {
                 runtime.downloads.start(river)
             }
-            return [.library, .downloads]
-        default: return nil
+            navigation.path = [.library, .downloads]
+        default: return false
         }
+        return true
     }
 
     static let feedURL = URL(string: "https://watch-fixtures.feedhouse.example/field-atlas.xml")!

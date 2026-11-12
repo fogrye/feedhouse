@@ -483,6 +483,8 @@ extension DownloadItemState {
 private struct WatchHeaderModifier: ViewModifier {
     let title: String?
     let showsBack: Bool
+    /// Replaces the default pop, for screens whose back closes something other than a pushed page.
+    let onBack: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
 
     func body(content: Content) -> some View {
@@ -493,7 +495,7 @@ private struct WatchHeaderModifier: ViewModifier {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     if showsBack {
-                        Button { dismiss() } label: { WatchGlassIcon.back }
+                        Button { if let onBack { onBack() } else { dismiss() } } label: { WatchGlassIcon.back }
                             .buttonStyle(.plain)
                             .accessibilityLabel("Back")
                             .accessibilityIdentifier("watch.back")
@@ -507,7 +509,7 @@ private struct WatchHeaderModifier: ViewModifier {
 }
 
 extension View {
-    func watchHeader(_ title: String? = nil, showsBack: Bool = true) -> some View {
-        modifier(WatchHeaderModifier(title: title, showsBack: showsBack))
+    func watchHeader(_ title: String? = nil, showsBack: Bool = true, onBack: (() -> Void)? = nil) -> some View {
+        modifier(WatchHeaderModifier(title: title, showsBack: showsBack, onBack: onBack))
     }
 }

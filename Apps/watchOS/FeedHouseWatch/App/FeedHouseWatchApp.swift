@@ -50,26 +50,29 @@ private struct WatchRootView: View {
     private var playback: WatchPlaybackProxy { companion.playback }
 
     var body: some View {
-        NavigationStack(path: $navigation.path) {
-            WatchHomeView(runtime: runtime, playback: playback)
-                .navigationDestination(for: WatchRoute.self) { route in
-                    switch route {
-                    case .library: WatchLibraryView(runtime: runtime, companion: companion)
-                    case .list(let list): WatchEpisodeListView(list: list, runtime: runtime)
-                    case .podcast(let feedID): WatchPodcastView(feedID: feedID, runtime: runtime, companion: companion)
-                    case .episode(let id): WatchEpisodeView(episodeID: id, runtime: runtime, playback: playback)
-                    case .downloads: WatchDownloadsView(runtime: runtime)
-                    case .player: WatchPlayerView(runtime: runtime, companion: companion)
-                    case .options: WatchPlaybackOptionsView(runtime: runtime, playback: playback)
-                    case .speed: WatchSpeedPickerView(playback: playback)
-                    case .upNext: WatchUpNextView(playback: playback)
-                    case .playbackIssue: WatchPlaybackIssueView(runtime: runtime)
-                    }
+        // watchOS covers blur in rather than slide, so the player is a layer that moves up from the bottom edge
+        // over Home, with its own stack for what opens from it.
+        ZStack {
+            NavigationStack(path: $navigation.path) {
+                WatchHomeView(runtime: runtime, playback: playback)
+                    .navigationDestination(for: WatchRoute.self) { destination($0) }
+            }
+            .allowsHitTesting(!navigation.isPlayerPresented)
+            .accessibilityHidden(navigation.isPlayerPresented)
+            if navigation.isPlayerPresented {
+                NavigationStack(path: $navigation.playerPath) {
+                    WatchPlayerView.Screen(runtime: runtime, companion: companion)
+                        .navigationDestination(for: WatchRoute.self) { destination($0) }
                 }
+                .background(Color.black.ignoresSafeArea())
+                .transition(.move(edge: .bottom))
+                .zIndex(1)
+            }
         }
+        .animation(.easeInOut(duration: 0.3), value: navigation.isPlayerPresented)
         .environment(navigation)
         #if DEBUG
-        .task { if let path = WatchFixtures.initialPath(runtime) { navigation.path = path } }
+        .task { WatchFixtures.applyInitialRoute(runtime, to: navigation) }
         #endif
         .alert("Unable to complete action", isPresented: Binding(
             get: { navigation.error != nil || runtime.player.error != nil },
@@ -80,7 +83,7 @@ private struct WatchRootView: View {
             Text(navigation.error ?? runtime.player.error ?? "Try again.")
         }
         .onChange(of: runtime.player.issue) { _, issue in
-            if issue != nil && navigation.path.last != .playbackIssue { navigation.path.append(.playbackIssue) }
+            if issue != nil && navigation.topRoute != .playbackIssue { navigation.push(.playbackIssue) }
         }
         .onChange(of: playback.isReachable, initial: true) { _, _ in handoffIfNeeded() }
         .onChange(of: playback.watchPlayingEpisode) { _, _ in handoffIfNeeded() }
@@ -95,17 +98,31 @@ private struct WatchRootView: View {
     /// arrives a moment after the app opens, so this watches for 2 s, and gives up once the listener navigates.
     private func showPlayerIfPlaying() async {
         let path = navigation.path
+        let wasPresented = navigation.isPlayerPresented
+        let playerPath = navigation.playerPath
         for _ in 0..<10 {
-            guard navigation.path == path, path.last != .player, path.last != .playbackIssue else { return }
+            guard navigation.path == path, navigation.isPlayerPresented == wasPresented,
+                  navigation.playerPath == playerPath,
+                  !navigation.isPlayerFrontmost, navigation.topRoute != .playbackIssue else { return }
             if playback.state.isPlayingOrStarting {
-                if let index = path.lastIndex(of: .player) {
-                    navigation.path.removeSubrange((index + 1)...)
-                } else {
-                    navigation.path.append(.player)
-                }
+                navigation.showPlayer()
                 return
             }
             try? await Task.sleep(for: .milliseconds(200))
+        }
+    }
+
+    @ViewBuilder
+    private func destination(_ route: WatchRoute) -> some View {
+        switch route {
+        case .library: WatchLibraryView(runtime: runtime, companion: companion)
+        case .list(let list): WatchEpisodeListView(list: list, runtime: runtime)
+        case .podcast(let feedID): WatchPodcastView(feedID: feedID, runtime: runtime, companion: companion)
+        case .episode(let id): WatchEpisodeView(episodeID: id, runtime: runtime, playback: playback)
+        case .downloads: WatchDownloadsView(runtime: runtime)
+        case .speed: WatchSpeedPickerView(playback: playback)
+        case .upNext: WatchUpNextView(playback: playback)
+        case .playbackIssue: WatchPlaybackIssueView(runtime: runtime)
         }
     }
 

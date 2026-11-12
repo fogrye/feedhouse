@@ -71,13 +71,16 @@ struct WatchEpisodeView: View {
             Task {
                 // Toward the iPhone the player opens at once on the chosen episode; on the Watch it opens once the
                 // episode starts. If the iPhone can't take it, the Watch plays instead.
+                // The episode may itself sit over the player; Play then returns to it, and a failed start must not
+                // close a player that was already open.
+                let wasPresented = navigation.isPlayerPresented
                 var presented = false
                 let started = await playback.play(episode.id) {
-                    guard navigation.path.last == .episode(episode.id) else { return }
+                    guard navigation.topRoute == .episode(episode.id) else { return }
                     presented = true
-                    navigation.path.append(.player)
+                    navigation.showPlayer()
                 }
-                if !started, presented, navigation.path.last == .player { navigation.path.removeLast() }
+                if !started, presented, !wasPresented, navigation.isPlayerFrontmost { navigation.dismissPlayer() }
             }
         } label: {
             Label("Play", systemImage: "play.fill")
@@ -85,6 +88,8 @@ struct WatchEpisodeView: View {
         .buttonStyle(.watchPrimary)
         // Without a download the Watch streams; offline it explains the block instead of disabling Play.
         .disabled(playback.isStartingOnWatch)
+        // Double Tap plays, unless the player layer or a screen pushed over this one is in front.
+        .handGestureShortcut(.primaryAction, isEnabled: navigation.topRoute == .episode(episodeID))
         .accessibilityIdentifier("watch.episode.play")
     }
 

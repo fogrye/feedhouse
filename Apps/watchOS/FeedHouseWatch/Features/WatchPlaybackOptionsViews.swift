@@ -58,7 +58,7 @@ struct WatchPlaybackOptionsView: View {
                     .padding(.top, 2)
             }
         }
-        .watchHeader("Playback")
+        // The header comes from the player screen that hosts these options.
         .onAppear { outputName = runtime.player.outputName }
     }
 
@@ -243,13 +243,8 @@ struct WatchUpNextView: View {
     }
 
     private func returnToPlayer() {
-        guard navigation.path.last == .upNext else { return }
-        if let index = navigation.path.lastIndex(of: .player) {
-            navigation.path.removeSubrange((index + 1)...)
-        } else {
-            navigation.path.removeLast()
-            navigation.path.append(.player)
-        }
+        guard navigation.topRoute == .upNext else { return }
+        navigation.showPlayer()
     }
 }
 
@@ -269,10 +264,11 @@ struct WatchPlaybackIssueView: View {
                     Button("Choose Device", systemImage: "airplay.audio") {
                         Task {
                             guard await runtime.player.chooseOutputAndPlay() else { return }
-                            replaceTop(with: .player)
+                            showPlayer()
                         }
                     }
                     .buttonStyle(.watchPrimary)
+                    .handGestureShortcut(.primaryAction, isEnabled: navigation.topRoute == .playbackIssue)
                     .accessibilityIdentifier("watch.issue.chooseDevice")
                 case .notOnWatch:
                     WatchStateMessage(title: "Not on this Watch",
@@ -280,9 +276,10 @@ struct WatchPlaybackIssueView: View {
                                       symbol: "arrow.down.circle.fill")
                     Button("Show Downloads", systemImage: "arrow.down.circle.fill") {
                         runtime.player.clearIssue()
-                        replaceTop(with: .downloads)
+                        showDownloads()
                     }
                     .buttonStyle(.watchPrimary)
+                    .handGestureShortcut(.primaryAction, isEnabled: navigation.topRoute == .playbackIssue)
                     .accessibilityIdentifier("watch.issue.showDownloads")
                 case nil:
                     EmptyView()
@@ -294,9 +291,25 @@ struct WatchPlaybackIssueView: View {
         .onDisappear { runtime.player.clearIssue() }
     }
 
-    private func replaceTop(with route: WatchRoute) {
-        guard navigation.path.last == .playbackIssue else { return }
-        navigation.path.removeLast()
-        if navigation.path.last != route { navigation.path.append(route) }
+    /// Closes the issue, wherever it was shown, and brings back the bare player.
+    private func showPlayer() {
+        guard navigation.topRoute == .playbackIssue else { return }
+        if navigation.isPlayerPresented {
+            navigation.showPlayer()
+        } else {
+            navigation.path.removeLast()
+            navigation.showPlayer()
+        }
+    }
+
+    /// Swaps the issue for Downloads; from over the player, the player goes away so Downloads shows on Home's stack.
+    private func showDownloads() {
+        guard navigation.topRoute == .playbackIssue else { return }
+        if navigation.isPlayerPresented {
+            navigation.dismissPlayer()
+        } else {
+            navigation.path.removeLast()
+        }
+        if navigation.path.last != .downloads { navigation.path.append(.downloads) }
     }
 }

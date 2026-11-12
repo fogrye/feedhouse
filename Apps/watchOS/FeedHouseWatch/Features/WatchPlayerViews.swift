@@ -8,6 +8,8 @@ struct WatchPlayerView: View {
     @Environment(WatchNavigation.self) private var navigation
     @Environment(\.isLuminanceReduced) private var isLuminanceReduced
 
+    /// Room under the system bar (back, clock, ⋯) that content starts below.
+    fileprivate static var barInset: CGFloat { WKInterfaceDevice.current().screenBounds.width < 180 ? 50 : 58 }
     private var playback: WatchPlaybackProxy { companion.playback }
     private var compact: Bool { WKInterfaceDevice.current().screenBounds.width < 180 }
     private var primarySize: CGFloat { compact ? 52 : 64 }
@@ -59,7 +61,7 @@ struct WatchPlayerView: View {
             // The Watch's own volume has no setter, so the native control takes the Crown while the Watch plays,
             // kept without its large circular visual; the bar shows the level.
             if !playback.isPhone {
-                WatchCrownVolumeControl(origin: .local, isFocused: navigation.path.last == .player)
+                WatchCrownVolumeControl(origin: .local, isFocused: navigation.isPlayerFrontmost)
                     .frame(width: 1, height: 1)
                     .clipped()
                     .opacity(0.01)
@@ -70,22 +72,60 @@ struct WatchPlayerView: View {
         .overlay(alignment: .topTrailing) {
             // On the Crown edge, below ⋯, where the scroll indicator would be.
             WatchVolumeIndicator(playback: playback, height: compact ? 44 : 56,
-                                 isActive: navigation.path.last == .player)
+                                 isActive: navigation.isPlayerFrontmost)
                 .padding(.top, compact ? 56 : 64)
                 .padding(.trailing, 4)
         }
         .ignoresSafeArea()
-        // The clock sits centred between back and ⋯ (Watch/Nav Bar/Player) because both bar items exist.
-        .watchHeader()
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                // Speed, Up Next and the current output live behind one options button, wherever audio plays.
-                NavigationLink(value: WatchRoute.options) {
-                    WatchGlassIcon(symbol: "ellipsis", size: 20, weight: .bold)
+    }
+
+    /// The player's own screen and the playback options that fade in over it. The container owns the one visible
+    /// header: the player's back closes the cover, the options' back fades them out.
+    struct Screen: View {
+        let runtime: WatchRuntime
+        let companion: WatchCompanion
+        @Environment(WatchNavigation.self) private var navigation
+
+        var body: some View {
+            ZStack {
+                WatchPlayerView(runtime: runtime, companion: companion)
+                    // The options float over the player blurred and dimmed behind them, not over a black plate.
+                    .blur(radius: navigation.showsOptions ? 10 : 0)
+                    .opacity(navigation.showsOptions ? 0.3 : 1)
+                    .allowsHitTesting(!navigation.showsOptions)
+                    .accessibilityHidden(navigation.showsOptions)
+                if navigation.showsOptions {
+                    WatchPlaybackOptionsView(runtime: runtime, playback: companion.playback)
+                        // The bar only insets a scroll view that is the root's first child, and the player is
+                        // first here, so the options reserve the bar's height themselves, as the player does.
+                        .safeAreaInset(edge: .top, spacing: 0) {
+                            Color.clear.frame(height: WatchPlayerView.barInset)
+                        }
+                        .transition(.opacity)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Playback Options")
-                .accessibilityIdentifier("watch.player.options")
+            }
+            // The clock sits centred between back and ⋯ (Watch/Nav Bar/Player) because both bar items exist.
+            .watchHeader(navigation.showsOptions ? "Playback" : nil) {
+                if navigation.showsOptions {
+                    withAnimation(.easeInOut(duration: 0.25)) { navigation.showsOptions = false }
+                } else {
+                    navigation.dismissPlayer()
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    if !navigation.showsOptions {
+                        // Speed, Up Next and the current output live behind one options button, wherever audio plays.
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.25)) { navigation.showsOptions = true }
+                        } label: {
+                            WatchGlassIcon(symbol: "ellipsis", size: 20, weight: .bold)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Playback Options")
+                        .accessibilityIdentifier("watch.player.options")
+                    }
+                }
             }
         }
     }
@@ -114,7 +154,7 @@ struct WatchPlayerView: View {
                 .accessibilityIdentifier("watch.phone.error")
         } else if let id = playback.episodeID {
             Button {
-                navigation.path.append(playback.isPhone ? .upNext : .episode(id))
+                navigation.push(playback.isPhone ? .upNext : .episode(id))
             } label: {
                 WatchMarqueeText(text: title, font: WatchFont.playerTitle(compact: compact))
                     .id(id)
@@ -123,7 +163,7 @@ struct WatchPlayerView: View {
             .buttonStyle(.plain)
             .accessibilityRepresentation {
                 Button(title) {
-                    navigation.path.append(playback.isPhone ? .upNext : .episode(id))
+                    navigation.push(playback.isPhone ? .upNext : .episode(id))
                 }
                 .accessibilityIdentifier("watch.player.title")
             }
@@ -179,6 +219,9 @@ struct WatchPlayerView: View {
                 .overlay(Circle().stroke(WatchStyle.primary, lineWidth: isLuminanceReduced ? 1.5 : 0))
                 .accessibilityLabel(toggleLabel)
                 .accessibilityIdentifier("watch.player.toggle")
+                // Double Tap toggles playback, but only while the bare player is in front: not under the options,
+                // over a pushed screen, or with the layer closed.
+                .handGestureShortcut(.primaryAction, isEnabled: navigation.isPlayerFrontmost)
                 .accessibilityValue(state.isPlayingOrStarting ? "Playing" : "Paused")
             }
             .frame(width: primarySize + 12, height: primarySize + 12)

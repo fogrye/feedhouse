@@ -4,6 +4,7 @@ import FeedHouseCore
 struct WatchHomeView: View {
     let runtime: WatchRuntime
     let playback: WatchPlaybackProxy
+    @Environment(WatchNavigation.self) private var navigation
 
     /// Now Playing appears only while a session is loaded on the device that would play.
     private var hasSession: Bool { playback.episodeID != nil }
@@ -36,7 +37,7 @@ struct WatchHomeView: View {
         .toolbar {
             if hasSession {
                 ToolbarItem(placement: .topBarTrailing) {
-                    NavigationLink(value: WatchRoute.player) {
+                    Button { navigation.showPlayer() } label: {
                         WatchGlassIcon(symbol: "waveform", tint: WatchStyle.accent)
                     }
                     .buttonStyle(.plain)
