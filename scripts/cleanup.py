@@ -4,6 +4,7 @@
 Always removed:
   .build/Results/*            result bundles not written in the last 15 minutes (another session may be testing)
   .build/Device               QA's copied library and entitlements (device.py recreates them)
+  .build/Validation           validate.py's per-run logs and artifacts
   Tests/**/ZZ*.swift          throwaway probe tests; the project is regenerated when one goes
   scripts/__pycache__, .mobilebuildmcp
   /tmp/feedhouse              scratch screenshots, recordings and logs (put yours here)
@@ -11,6 +12,8 @@ Always removed:
 
   --devices          also uninstall FeedHouse QA from the paired iPhone and Apple Watch
   --derived          also delete .build/ValidationDerived and .build/DeviceDerived (next build is a cold one)
+  --archives         also delete "FeedHouse build <N>.xcarchive" from Xcode's Archives, where a failed export
+                     leaves them for an Organizer upload; only once that build is on TestFlight
   --result NAME ...  only delete .build/Results/NAME.xcresult and exit, to rerun that scenario (nothing else)
 
 Never touched: artifacts/, .build/LocalFirstMigrationBaseline, other worktrees, simulators.
@@ -71,7 +74,7 @@ def main(args):
             remove(ROOT / ".build/Results" / f"{name.removesuffix('.xcresult')}.xcresult")
         return
 
-    unknown = set(args) - {"--devices", "--derived"}
+    unknown = set(args) - {"--devices", "--derived", "--archives"}
     if unknown:
         sys.exit(__doc__)
 
@@ -82,6 +85,7 @@ def main(args):
         else:
             print("kept (written in the last 15 minutes)", bundle)
     remove(ROOT / ".build/Device")
+    remove(ROOT / ".build/Validation")
     remove(ROOT / "scripts/__pycache__")
     remove(ROOT / ".mobilebuildmcp")
     remove(SCRATCH)
@@ -98,6 +102,12 @@ def main(args):
     if "--derived" in args:
         remove(ROOT / ".build/ValidationDerived")
         remove(ROOT / ".build/DeviceDerived")
+    if "--archives" in args:
+        organizer = Path.home() / "Library/Developer/Xcode/Archives"
+        for archive in organizer.glob("*/FeedHouse build [0-9]*.xcarchive"):
+            remove(archive)
+            if not any(archive.parent.iterdir()):
+                archive.parent.rmdir()
     if "--devices" in args:
         uninstall_qa()
 
