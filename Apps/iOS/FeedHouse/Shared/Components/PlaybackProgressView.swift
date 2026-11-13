@@ -15,6 +15,7 @@ struct PlaybackProgressView: View {
     @State private var draftIdentity: PlaybackIdentity?
     @State private var isScrubbing = false
     @State private var shimmerDragPosition: TimeInterval?
+    @State private var scrubStage = SeekScrubStage.full
 
     init(
         player: PlayerProxy,
@@ -130,8 +131,11 @@ struct PlaybackProgressView: View {
             chapters: chapters,
             showsChapterHeading: showsChapterHeading,
             isEnabled: canSeek,
+            opensChaptersOnTap: onOpenChapters != nil,
             onEditingChanged: editingChanged,
-            onValueChanged: updateDraft
+            onValueChanged: updateDraft,
+            onScrubStageChanged: { scrubStage = $0 },
+            onThumbTap: thumbTapped
         )
         .frame(maxWidth: .infinity)
         .frame(height: showsChapterHeading ? 88 : 52)
@@ -187,6 +191,10 @@ struct PlaybackProgressView: View {
                 Text(transientStatus)
                     .lineLimit(1)
                     .accessibilityIdentifier("player.status")
+            } else if isScrubbing, let scrubLabel = scrubStage.label {
+                Text(scrubLabel)
+                    .lineLimit(1)
+                    .accessibilityIdentifier("player.scrubSpeed")
             }
         }
         .font(.system(size: 12).monospacedDigit())
@@ -243,6 +251,16 @@ struct PlaybackProgressView: View {
         draft = min(max(position, 0), duration)
     }
 
+    /// A tap on the thumb opens the chapter panel without seeking; the draft is dropped so ending the edit does not seek.
+    private func thumbTapped() {
+        guard isScrubbing, validChapters != nil else { return }
+        draft = nil
+        draftIdentity = nil
+        isScrubbing = false
+        shimmerDragPosition = nil
+        onOpenChapters?()
+    }
+
     private func editingChanged(_ isEditing: Bool) {
         if isEditing {
             shimmerDragPosition = shimmerDragPosition ?? displayedPosition
@@ -269,8 +287,11 @@ private struct ProgressSeekBar: UIViewRepresentable {
     let chapters: [Chapter]
     let showsChapterHeading: Bool
     let isEnabled: Bool
+    let opensChaptersOnTap: Bool
     let onEditingChanged: (Bool) -> Void
     let onValueChanged: (TimeInterval) -> Void
+    let onScrubStageChanged: (SeekScrubStage) -> Void
+    let onThumbTap: () -> Void
     func makeCoordinator() -> Coordinator {
         Coordinator(owner: self)
     }
@@ -279,6 +300,8 @@ private struct ProgressSeekBar: UIViewRepresentable {
         let seekBar = ChapterSeekBarView()
         seekBar.addTarget(context.coordinator, action: #selector(Coordinator.editingBegan(_:)), for: .editingDidBegin)
         seekBar.addTarget(context.coordinator, action: #selector(Coordinator.valueChanged(_:)), for: .valueChanged)
+        seekBar.addTarget(context.coordinator, action: #selector(Coordinator.scrubStageChanged(_:)), for: ChapterSeekBarView.scrubStageChanged)
+        seekBar.addTarget(context.coordinator, action: #selector(Coordinator.thumbTapped(_:)), for: ChapterSeekBarView.thumbTapped)
         seekBar.addTarget(context.coordinator, action: #selector(Coordinator.editingEnded(_:)), for: .editingDidEnd)
         return seekBar
     }
@@ -291,7 +314,8 @@ private struct ProgressSeekBar: UIViewRepresentable {
             chapters: chapters,
             showsChapterHeading: showsChapterHeading,
             isEnabled: isEnabled,
-            accent: AppTheme.glyphAccentUIColor
+            accent: AppTheme.glyphAccentUIColor,
+            opensChaptersOnTap: opensChaptersOnTap
         )
     }
 
@@ -318,6 +342,14 @@ private struct ProgressSeekBar: UIViewRepresentable {
 
         @objc func valueChanged(_ seekBar: ChapterSeekBarView) {
             owner.onValueChanged(seekBar.position)
+        }
+
+        @objc func scrubStageChanged(_ seekBar: ChapterSeekBarView) {
+            owner.onScrubStageChanged(seekBar.scrubStage)
+        }
+
+        @objc func thumbTapped(_ seekBar: ChapterSeekBarView) {
+            owner.onThumbTap()
         }
 
         @objc func editingEnded(_ seekBar: ChapterSeekBarView) {

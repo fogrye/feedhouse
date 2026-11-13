@@ -2,6 +2,32 @@ import Foundation
 import FeedHouseCore
 import UIKit
 
+enum SeekScrubStage: Equatable {
+    case full
+    case half
+    case quarter
+    case fine
+
+    /// Horizontal finger movement is scaled by this before it moves the thumb.
+    var multiplier: CGFloat {
+        switch self {
+        case .full: 1
+        case .half: 0.5
+        case .quarter: 0.25
+        case .fine: 0.1
+        }
+    }
+
+    var label: String? {
+        switch self {
+        case .full: nil
+        case .half: "Half-Speed Scrubbing"
+        case .quarter: "Quarter-Speed Scrubbing"
+        case .fine: "Fine Scrubbing"
+        }
+    }
+}
+
 final class ChapterSeekBarView: UISlider {
     private struct Segment {
         let start: TimeInterval
@@ -15,19 +41,30 @@ final class ChapterSeekBarView: UISlider {
     private static let segmentGap: CGFloat = 2
     private static let chapterSnapDistance: CGFloat = 4
     private static let thumbDiameter: CGFloat = 22
+    private static let tapSlop: CGFloat = 6
     private static let accessibilityStep: TimeInterval = 15
     nonisolated static let minimumChapterSegmentFraction: TimeInterval = 1 / 30
+    /// Custom events from the application-reserved range; UISlider already uses `.primaryActionTriggered` for every value change.
+    static let scrubStageChanged = UIControl.Event(rawValue: 0x0100_0000)
+    static let thumbTapped = UIControl.Event(rawValue: 0x0200_0000)
 
     private var duration: TimeInterval?
     private var chapters: [Chapter] = []
     private var showsChapterHeading = false
-    private var dragStartTrackX: CGFloat = 0
-    private var dragStartX: CGFloat = 0
+    private var opensChaptersOnTap = false
+    private var dragStartPosition: TimeInterval = 0
+    private var dragStartLocation: CGPoint = .zero
+    private var lastTouchX: CGFloat = 0
+    private var scrubTrackX: CGFloat = 0
+    private var movedBeyondTapSlop = false
     private var dragChapterStarts: [TimeInterval] = []
     private var dragChapterIndex = 0
     private var chapterFeedback: UISelectionFeedbackGenerator?
+    private var stageFeedback: UISelectionFeedbackGenerator?
 
     private(set) var position: TimeInterval = 0
+    /// Reported to observers with `scrubStageChanged`.
+    private(set) var scrubStage = SeekScrubStage.full
 
     override var intrinsicContentSize: CGSize {
         CGSize(width: UIView.noIntrinsicMetric, height: 44)
@@ -58,8 +95,10 @@ final class ChapterSeekBarView: UISlider {
         chapters: [Chapter],
         showsChapterHeading: Bool,
         isEnabled: Bool,
-        accent: UIColor
+        accent: UIColor,
+        opensChaptersOnTap: Bool = false
     ) {
+        self.opensChaptersOnTap = opensChaptersOnTap
         self.duration = duration
         self.chapters = chapters
         self.showsChapterHeading = showsChapterHeading
@@ -95,14 +134,19 @@ final class ChapterSeekBarView: UISlider {
             return false
         }
 
-        dragStartTrackX = thumbCenter.x
-        dragStartX = location.x
+        dragStartPosition = position
+        dragStartLocation = location
+        lastTouchX = location.x
+        scrubTrackX = thumbCenter.x
+        movedBeyondTapSlop = false
         dragChapterStarts = Self.visualChapterStarts(chapters: chapters, duration: duration ?? 0)
         if dragChapterStarts.count > 1 {
             dragChapterIndex = dragChapterStarts.lastIndex(where: { $0 <= position }) ?? 0
             chapterFeedback = UISelectionFeedbackGenerator()
             chapterFeedback?.prepare()
         }
+        stageFeedback = UISelectionFeedbackGenerator()
+        stageFeedback?.prepare()
         sendActions(for: .editingDidBegin)
         return true
     }
@@ -112,18 +156,37 @@ final class ChapterSeekBarView: UISlider {
         return true
     }
 
+    /// A touch that began on the thumb and stays within `tapSlop` opens the chapter panel instead of seeking.
+    private var opensChapters: Bool {
+        opensChaptersOnTap && dragChapterStarts.count > 1
+    }
+
     override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
+        let canOpenChapters = opensChapters
+        var isTap = false
         if let touch {
-            updatePosition(for: touch)
+            registerMovement(to: touch.location(in: self))
+            isTap = !movedBeyondTapSlop
+            if !(isTap && canOpenChapters) {
+                updatePosition(for: touch)
+            }
         }
-        chapterFeedback = nil
-        dragChapterStarts = []
+        let tapsChapters = isTap && canOpenChapters
+        if tapsChapters {
+            position = dragStartPosition
+            value = Float(position)
+            updateAccessibility()
+            setNeedsDisplay()
+        }
+        finishDrag()
+        if tapsChapters {
+            sendActions(for: Self.thumbTapped)
+        }
         sendActions(for: .editingDidEnd)
     }
 
     override func cancelTracking(with event: UIEvent?) {
-        chapterFeedback = nil
-        dragChapterStarts = []
+        finishDrag()
         sendActions(for: .editingDidEnd)
     }
 
@@ -152,6 +215,16 @@ final class ChapterSeekBarView: UISlider {
             width: max(0, bounds.width - Self.thumbDiameter),
             height: Self.trackHeight
         )
+    }
+
+    /// The scrub stage for a finger this far below the track; upward or level stays at full speed.
+    nonisolated static func scrubStage(forDistanceBelowTrack distance: CGFloat) -> SeekScrubStage {
+        switch distance {
+        case ..<50: .full
+        case 50 ..< 100: .half
+        case 100 ..< 150: .quarter
+        default: .fine
+        }
     }
 
     nonisolated static func visualChapterStarts(
@@ -311,7 +384,7 @@ final class ChapterSeekBarView: UISlider {
         return segment.frame.minX + segment.frame.width * fraction
     }
 
-    func position(forTrackX x: CGFloat) -> TimeInterval {
+    func position(forTrackX x: CGFloat, snapsToChapters: Bool = true) -> TimeInterval {
         guard let duration, duration > 0 else { return 0 }
         let track = trackFrame
         let x = min(max(x, track.minX), track.maxX)
@@ -322,7 +395,7 @@ final class ChapterSeekBarView: UISlider {
 
         let segments = chapterSegments(in: track)
         guard let first = segments.first, let last = segments.last else { return 0 }
-        if let snappedStart = nearestChapterStart(to: x, in: segments) {
+        if snapsToChapters, let snappedStart = nearestChapterStart(to: x, in: segments) {
             return snappedStart
         }
         if x <= first.frame.minX { return first.start }
@@ -358,8 +431,22 @@ final class ChapterSeekBarView: UISlider {
     }
 
     private func updatePosition(for touch: UITouch) {
-        let x = dragStartTrackX + touch.location(in: self).x - dragStartX
-        let nextPosition = clamped(position(forTrackX: x))
+        let location = touch.location(in: self)
+        registerMovement(to: location)
+
+        let stage = Self.scrubStage(forDistanceBelowTrack: location.y - trackFrame.midY)
+        if stage != scrubStage {
+            scrubTrackX = trackX(for: position)
+            stageFeedback?.selectionChanged()
+            stageFeedback?.prepare()
+            setScrubStage(stage)
+        }
+
+        let track = trackFrame
+        scrubTrackX = min(max(scrubTrackX + (location.x - lastTouchX) * scrubStage.multiplier, track.minX), track.maxX)
+        lastTouchX = location.x
+
+        let nextPosition = clamped(position(forTrackX: scrubTrackX, snapsToChapters: scrubStage == .full))
         guard nextPosition != position else { return }
 
         position = nextPosition
@@ -375,6 +462,25 @@ final class ChapterSeekBarView: UISlider {
         updateAccessibility()
         setNeedsDisplay()
         sendActions(for: .valueChanged)
+    }
+
+    private func registerMovement(to location: CGPoint) {
+        if hypot(location.x - dragStartLocation.x, location.y - dragStartLocation.y) > Self.tapSlop {
+            movedBeyondTapSlop = true
+        }
+    }
+
+    private func setScrubStage(_ stage: SeekScrubStage) {
+        guard stage != scrubStage else { return }
+        scrubStage = stage
+        sendActions(for: Self.scrubStageChanged)
+    }
+
+    private func finishDrag() {
+        chapterFeedback = nil
+        stageFeedback = nil
+        dragChapterStarts = []
+        setScrubStage(.full)
     }
 
     private func adjustAccessibility(by offset: TimeInterval) {

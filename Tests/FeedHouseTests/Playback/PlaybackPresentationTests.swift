@@ -56,6 +56,20 @@ final class PlaybackPresentationTests: XCTestCase {
         XCTAssertEqual(bar.position(forTrackX: 207), 1_200)
     }
 
+    func testScrubStageSlowsWithVerticalDistanceBelowTrack() {
+        let expected: [(distance: CGFloat, multiplier: Double)] = [
+            (-40, 1), (0, 1), (49, 1), (50, 0.5), (99, 0.5),
+            (100, 0.25), (149, 0.25), (150, 0.1), (400, 0.1)
+        ]
+        for (distance, multiplier) in expected {
+            XCTAssertEqual(
+                Double(ChapterSeekBarView.scrubStage(forDistanceBelowTrack: distance).multiplier),
+                multiplier,
+                "distance \(distance)"
+            )
+        }
+    }
+
     func testDurationDisplayStyleDefaultsToHoursAndFollowsTheStoredChoice() throws {
         let defaults = try makeIsolatedDefaults()
         let key = DurationDisplayStyle.storageKey

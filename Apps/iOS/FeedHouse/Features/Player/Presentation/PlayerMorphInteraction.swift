@@ -10,6 +10,7 @@ final class PlayerInteractionController: NSObject, UIGestureRecognizerDelegate {
     private weak var playerView: UIView?
     private weak var presentationController: PlayerPresentationController?
     private var panGesture: UIPanGestureRecognizer?
+    private weak var touchedSeekBar: ChapterSeekBarView?
     private var dragOffset: CGFloat = 0
 
     func attach(
@@ -35,14 +36,17 @@ final class PlayerInteractionController: NSObject, UIGestureRecognizerDelegate {
         playerView = nil
         presentedController = nil
         presentationController = nil
+        touchedSeekBar = nil
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         guard gestureRecognizer === panGesture else { return true }
+        touchedSeekBar = nil
         var target = touch.view
         while let view = target, view !== playerView {
             if view.accessibilityIdentifier == "player.speed" { return false }
             if view is UIScrollView { return false }
+            if let seekBar = view as? ChapterSeekBarView { touchedSeekBar = seekBar }
             target = view.superview
         }
         return true
@@ -50,6 +54,7 @@ final class PlayerInteractionController: NSObject, UIGestureRecognizerDelegate {
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard let pan = gestureRecognizer as? UIPanGestureRecognizer, let view = playerView else { return false }
+        if touchedSeekBar?.isTracking == true { return false }
         let velocity = pan.velocity(in: view)
         return velocity.y > 0 && velocity.y > abs(velocity.x)
     }

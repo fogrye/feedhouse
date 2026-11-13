@@ -478,6 +478,56 @@ final class PlayerUITests: FeedHouseUITestCase, @unchecked Sendable {
     }
 
     @MainActor
+    func testDraggingLowerOnSeekBarScrubsMoreSlowly() throws {
+        launch(scenario: "playerPaused")
+        let player = openPlayer()
+        let progress = app.sliders["player.progress"]
+        reveal(progress, in: player)
+
+        func scrubbedSeconds(dragging offset: CGVector) throws -> Int {
+            progress.adjust(toNormalizedSliderPosition: 0)
+            let origin = progress.coordinate(withNormalizedOffset: .zero)
+            let thumb = origin.withOffset(CGVector(dx: 11, dy: 13))
+            thumb.press(forDuration: 0.1, thenDragTo: thumb.withOffset(offset))
+            return try elapsedSeconds(of: progress)
+        }
+
+        let levelDrag = try scrubbedSeconds(dragging: CGVector(dx: 150, dy: 0))
+        let lowerReach = app.windows.firstMatch.frame.maxY - 40 - (progress.frame.minY + 13)
+        let lowerDrag = try scrubbedSeconds(dragging: CGVector(dx: 150, dy: min(320, lowerReach)))
+        XCTAssertGreaterThan(levelDrag, 0)
+        XCTAssertLessThan(Double(lowerDrag), Double(levelDrag) / 2)
+        XCTAssertTrue(app.buttons["player.playPause"].isHittable)
+    }
+
+    @MainActor
+    func testTappingSeekBarThumbOpensChapters() {
+        launch(scenario: "playerChapters")
+        let player = openPlayer()
+        let progress = app.sliders["player.progress"]
+        reveal(progress, in: player)
+        progress.adjust(toNormalizedSliderPosition: 0)
+        let valueBeforeTap = progress.value as? String
+
+        progress.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 11, dy: 13)).tap()
+
+        XCTAssertTrue(app.descendants(matching: .any)["chapters.list"].waitForExistence(timeout: 5))
+        let closeChapters = app.buttons["chapters.close"]
+        XCTAssertTrue(closeChapters.waitForExistence(timeout: 5))
+        XCTAssertEqual(progress.value as? String, valueBeforeTap)
+        closeChapters.tap()
+        XCTAssertTrue(app.buttons["player.chapters"].waitForExistence(timeout: 5))
+    }
+
+    private func elapsedSeconds(of progress: XCUIElement) throws -> Int {
+        let value = try XCTUnwrap(progress.value as? String)
+        let elapsed = try XCTUnwrap(value.components(separatedBy: " of ").first)
+        return try elapsed.split(separator: ":").reduce(0) { total, part in
+            total * 60 + (try XCTUnwrap(Int(part)))
+        }
+    }
+
+    @MainActor
     func testMissingArtworkUsesFallbackInPreparedSnapshot() throws {
         launch(scenario: "missingArtwork")
 
