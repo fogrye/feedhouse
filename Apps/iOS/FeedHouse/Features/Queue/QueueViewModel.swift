@@ -22,12 +22,10 @@ final class QueueViewModel {
         showsGroups = false
     }
 
-    /// "Hard Fork · 58 min" (Sketch "Episode Row/Queued").
+    /// "Yesterday · 58 min": the episode's publication date and duration.
     func queueSubtitle(for row: QueueRowProjection, libraryStore: LibraryStore) -> String? {
         guard let episode = libraryStore.episode(id: row.episodeID) else { return nil }
-        let parts = [row.podcastTitle.isEmpty ? nil : row.podcastTitle, EpisodeRowPresentation.durationLabel(episode.duration)]
-        let text = parts.compactMap { $0 }.joined(separator: " · ")
-        return text.isEmpty ? nil : text
+        return EpisodeRowPresentation.dateAndDuration(episode, episode.duration)
     }
 
     func isPlayed(_ episodeID: EpisodeID, libraryStore: LibraryStore) -> Bool {
