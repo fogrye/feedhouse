@@ -41,22 +41,22 @@ final class ChapterSeekBarView: UISlider {
     private static let segmentGap: CGFloat = 2
     private static let chapterSnapDistance: CGFloat = 4
     private static let thumbDiameter: CGFloat = 22
-    private static let tapSlop: CGFloat = 6
+    /// Finger reach above and below the track's centre line that still counts as a tap on the bar.
+    private static let barTapReach: CGFloat = 22
     private static let accessibilityStep: TimeInterval = 15
     nonisolated static let minimumChapterSegmentFraction: TimeInterval = 1 / 30
     /// Custom events from the application-reserved range; UISlider already uses `.primaryActionTriggered` for every value change.
     static let scrubStageChanged = UIControl.Event(rawValue: 0x0100_0000)
-    static let thumbTapped = UIControl.Event(rawValue: 0x0200_0000)
+    /// A tap on the bar away from the thumb asks for the chapter panel; it never seeks.
+    static let chaptersRequested = UIControl.Event(rawValue: 0x0200_0000)
 
     private var duration: TimeInterval?
     private var chapters: [Chapter] = []
     private var showsChapterHeading = false
     private var opensChaptersOnTap = false
-    private var dragStartPosition: TimeInterval = 0
-    private var dragStartLocation: CGPoint = .zero
     private var lastTouchX: CGFloat = 0
     private var scrubTrackX: CGFloat = 0
-    private var movedBeyondTapSlop = false
+    private lazy var barTap = UITapGestureRecognizer(target: self, action: #selector(barTapped))
     private var dragChapterStarts: [TimeInterval] = []
     private var dragChapterIndex = 0
     private var chapterFeedback: UISelectionFeedbackGenerator?
@@ -82,6 +82,7 @@ final class ChapterSeekBarView: UISlider {
             setThumbImage(transparent, for: state)
         }
         clipsToBounds = false
+        addGestureRecognizer(barTap)
         updateAccessibility()
     }
 
@@ -134,11 +135,8 @@ final class ChapterSeekBarView: UISlider {
             return false
         }
 
-        dragStartPosition = position
-        dragStartLocation = location
         lastTouchX = location.x
         scrubTrackX = thumbCenter.x
-        movedBeyondTapSlop = false
         dragChapterStarts = Self.visualChapterStarts(chapters: chapters, duration: duration ?? 0)
         if dragChapterStarts.count > 1 {
             dragChapterIndex = dragChapterStarts.lastIndex(where: { $0 <= position }) ?? 0
@@ -156,33 +154,28 @@ final class ChapterSeekBarView: UISlider {
         return true
     }
 
-    /// A touch that began on the thumb and stays within `tapSlop` opens the chapter panel instead of seeking.
-    private var opensChapters: Bool {
-        opensChaptersOnTap && dragChapterStarts.count > 1
-    }
-
     override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
-        let canOpenChapters = opensChapters
-        var isTap = false
         if let touch {
-            registerMovement(to: touch.location(in: self))
-            isTap = !movedBeyondTapSlop
-            if !(isTap && canOpenChapters) {
-                updatePosition(for: touch)
-            }
-        }
-        let tapsChapters = isTap && canOpenChapters
-        if tapsChapters {
-            position = dragStartPosition
-            value = Float(position)
-            updateAccessibility()
-            setNeedsDisplay()
+            updatePosition(for: touch)
         }
         finishDrag()
-        if tapsChapters {
-            sendActions(for: Self.thumbTapped)
-        }
         sendActions(for: .editingDidEnd)
+    }
+
+    /// Only the thumb drags; the rest of the bar opens the chapter panel when the episode has chapters.
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === barTap else {
+            return super.gestureRecognizerShouldBegin(gestureRecognizer)
+        }
+        guard opensChaptersOnTap, canSeek, usesChapters, !isTracking else { return false }
+        let location = gestureRecognizer.location(in: self)
+        let track = trackFrame
+        return abs(location.y - track.midY) <= Self.barTapReach
+            && abs(location.x - trackX(for: position)) > Self.thumbDiameter
+    }
+
+    @objc private func barTapped() {
+        sendActions(for: Self.chaptersRequested)
     }
 
     override func cancelTracking(with event: UIEvent?) {
@@ -432,7 +425,6 @@ final class ChapterSeekBarView: UISlider {
 
     private func updatePosition(for touch: UITouch) {
         let location = touch.location(in: self)
-        registerMovement(to: location)
 
         let stage = Self.scrubStage(forDistanceBelowTrack: location.y - trackFrame.midY)
         if stage != scrubStage {
@@ -462,12 +454,6 @@ final class ChapterSeekBarView: UISlider {
         updateAccessibility()
         setNeedsDisplay()
         sendActions(for: .valueChanged)
-    }
-
-    private func registerMovement(to location: CGPoint) {
-        if hypot(location.x - dragStartLocation.x, location.y - dragStartLocation.y) > Self.tapSlop {
-            movedBeyondTapSlop = true
-        }
     }
 
     private func setScrubStage(_ stage: SeekScrubStage) {

@@ -501,17 +501,21 @@ final class PlayerUITests: FeedHouseUITestCase, @unchecked Sendable {
     }
 
     @MainActor
-    func testTappingSeekBarThumbOpensChapters() {
+    func testTappingSeekBarOpensChaptersButThumbDoesNot() {
         launch(scenario: "playerChapters")
         let player = openPlayer()
         let progress = app.sliders["player.progress"]
         reveal(progress, in: player)
         progress.adjust(toNormalizedSliderPosition: 0)
         let valueBeforeTap = progress.value as? String
+        let chaptersList = app.descendants(matching: .any)["chapters.list"]
+        let origin = progress.coordinate(withNormalizedOffset: .zero)
 
-        progress.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 11, dy: 13)).tap()
+        origin.withOffset(CGVector(dx: 11, dy: 13)).tap()
+        XCTAssertFalse(chaptersList.waitForExistence(timeout: 2))
 
-        XCTAssertTrue(app.descendants(matching: .any)["chapters.list"].waitForExistence(timeout: 5))
+        origin.withOffset(CGVector(dx: progress.frame.width * 0.6, dy: 13)).tap()
+        XCTAssertTrue(chaptersList.waitForExistence(timeout: 5))
         let closeChapters = app.buttons["chapters.close"]
         XCTAssertTrue(closeChapters.waitForExistence(timeout: 5))
         XCTAssertEqual(progress.value as? String, valueBeforeTap)

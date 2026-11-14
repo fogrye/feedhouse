@@ -135,7 +135,7 @@ struct PlaybackProgressView: View {
             onEditingChanged: editingChanged,
             onValueChanged: updateDraft,
             onScrubStageChanged: { scrubStage = $0 },
-            onThumbTap: thumbTapped
+            onChaptersRequested: { onOpenChapters?() }
         )
         .frame(maxWidth: .infinity)
         .frame(height: showsChapterHeading ? 88 : 52)
@@ -251,16 +251,6 @@ struct PlaybackProgressView: View {
         draft = min(max(position, 0), duration)
     }
 
-    /// A tap on the thumb opens the chapter panel without seeking; the draft is dropped so ending the edit does not seek.
-    private func thumbTapped() {
-        guard isScrubbing, validChapters != nil else { return }
-        draft = nil
-        draftIdentity = nil
-        isScrubbing = false
-        shimmerDragPosition = nil
-        onOpenChapters?()
-    }
-
     private func editingChanged(_ isEditing: Bool) {
         if isEditing {
             shimmerDragPosition = shimmerDragPosition ?? displayedPosition
@@ -291,7 +281,7 @@ private struct ProgressSeekBar: UIViewRepresentable {
     let onEditingChanged: (Bool) -> Void
     let onValueChanged: (TimeInterval) -> Void
     let onScrubStageChanged: (SeekScrubStage) -> Void
-    let onThumbTap: () -> Void
+    let onChaptersRequested: () -> Void
     func makeCoordinator() -> Coordinator {
         Coordinator(owner: self)
     }
@@ -301,7 +291,7 @@ private struct ProgressSeekBar: UIViewRepresentable {
         seekBar.addTarget(context.coordinator, action: #selector(Coordinator.editingBegan(_:)), for: .editingDidBegin)
         seekBar.addTarget(context.coordinator, action: #selector(Coordinator.valueChanged(_:)), for: .valueChanged)
         seekBar.addTarget(context.coordinator, action: #selector(Coordinator.scrubStageChanged(_:)), for: ChapterSeekBarView.scrubStageChanged)
-        seekBar.addTarget(context.coordinator, action: #selector(Coordinator.thumbTapped(_:)), for: ChapterSeekBarView.thumbTapped)
+        seekBar.addTarget(context.coordinator, action: #selector(Coordinator.chaptersRequested(_:)), for: ChapterSeekBarView.chaptersRequested)
         seekBar.addTarget(context.coordinator, action: #selector(Coordinator.editingEnded(_:)), for: .editingDidEnd)
         return seekBar
     }
@@ -348,8 +338,8 @@ private struct ProgressSeekBar: UIViewRepresentable {
             owner.onScrubStageChanged(seekBar.scrubStage)
         }
 
-        @objc func thumbTapped(_ seekBar: ChapterSeekBarView) {
-            owner.onThumbTap()
+        @objc func chaptersRequested(_ seekBar: ChapterSeekBarView) {
+            owner.onChaptersRequested()
         }
 
         @objc func editingEnded(_ seekBar: ChapterSeekBarView) {
