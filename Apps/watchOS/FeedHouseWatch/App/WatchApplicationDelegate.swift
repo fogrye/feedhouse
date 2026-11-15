@@ -9,11 +9,14 @@ final class WatchApplicationDelegate: NSObject, WKApplicationDelegate {
     /// Created at launch and activated before the library opens, so WatchConnectivity content that woke the app
     /// is buffered from the start. Nil in UI-test fixture runs, which never touch WatchConnectivity.
     private let session: CompanionSession?
+    /// Receives the iPhone's complication pushes from launch, which can happen before the library opens.
+    private let widgetBridge: WatchWidgetBridge?
 
     override init() {
         #if DEBUG
         if WatchFixtures.scenario != nil {
             session = nil
+            widgetBridge = nil
             model = WatchAppModel {
                 WatchCompanion(uiTestingLibrary: $0.library, player: $0.player, artwork: $0.artwork)
             }
@@ -22,16 +25,20 @@ final class WatchApplicationDelegate: NSObject, WKApplicationDelegate {
         }
         #endif
         let session = CompanionSession()
+        let widgetBridge = WatchWidgetBridge(session: session)
         self.session = session
+        self.widgetBridge = widgetBridge
         model = WatchAppModel {
-            WatchCompanion(library: $0.library, player: $0.player, downloads: $0.downloads,
-                           artwork: $0.artwork, session: session)
+            widgetBridge.attach(library: $0.library, player: $0.player)
+            return WatchCompanion(library: $0.library, player: $0.player, downloads: $0.downloads,
+                                  artwork: $0.artwork, session: session)
         }
         super.init()
     }
 
     func applicationDidFinishLaunching() {
         session?.start()
+        widgetBridge?.start()
         scheduleRefresh()
     }
 

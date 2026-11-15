@@ -144,6 +144,9 @@ final class CompanionSession {
     }
     /// A catalog file reached the watch (`delivered`) or failed, with the `digest` it was queued under.
     @ObservationIgnored var onCatalogTransferFinished: (@MainActor (_ digest: String?, _ delivered: Bool) -> Void)?
+    /// The iPhone's now-playing for the Watch's complications (`WidgetComplicationPush`), JSON of
+    /// `WidgetSnapshot.NowPlaying?`. Arrives even while the Watch app is suspended.
+    @ObservationIgnored var onComplicationNowPlaying: (@MainActor (Data) -> Void)?
 
     @ObservationIgnored private let connectivity: WCSession?
     @ObservationIgnored private var delegate: CompanionWCDelegate?
@@ -272,6 +275,23 @@ final class CompanionSession {
             }
         } catch { transportError = error.localizedDescription }
     }
+
+    #if os(iOS)
+    /// Wakes the Watch to update its complications with the iPhone's now-playing. The system budgets these (about
+    /// 50 a day) and only delivers them while a FeedHouse complication is on the active face, so callers send one
+    /// only when the episode, play/pause or rate changes. False when nothing was queued.
+    @discardableResult
+    func pushComplicationNowPlaying(_ data: Data) -> Bool {
+        guard let connectivity, canDeliver, connectivity.isComplicationEnabled else { return false }
+        let info = [WidgetComplicationPush.key: data]
+        if connectivity.remainingComplicationUserInfoTransfers > 0 {
+            connectivity.transferCurrentComplicationUserInfo(info)
+        } else {
+            connectivity.transferUserInfo(info)
+        }
+        return true
+    }
+    #endif
 
     /// A file transfer has no size limit and queues while the watch is away. Only the newest catalog matters, so
     /// an undelivered older one is cancelled, and one already queued with the same digest is kept. True when a
@@ -733,6 +753,10 @@ private final class CompanionWCDelegate: NSObject, WCSessionDelegate {
     }
 
     func session(_ session: WCSession, didReceiveUserInfo info: [String: Any]) {
+        if let data = info[WidgetComplicationPush.key] as? Data {
+            Task { @MainActor [weak owner] in owner?.onComplicationNowPlaying?(data) }
+            return
+        }
         guard let data = info["packet"] as? Data else { return }
         Task { @MainActor [weak owner] in owner?.receive(data) }
     }

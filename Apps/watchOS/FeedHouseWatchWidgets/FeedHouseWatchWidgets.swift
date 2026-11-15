@@ -6,6 +6,8 @@ import WidgetKit
 struct FeedHouseWatchWidgets: WidgetBundle {
     var body: some Widget {
         FeedHouseLauncherWidget()
+        NowPlayingWidget()
+        OnWatchWidget()
     }
 }
 

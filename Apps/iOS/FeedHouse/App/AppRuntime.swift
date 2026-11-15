@@ -13,6 +13,7 @@ final class AppRuntime {
     let upNextPlanner: UpNextPlanner
     let playerProxy: PlayerProxy
     let systemAudioBridge: SystemAudioBridge
+    let widgetBridge: WidgetBridge
     let companion: PhoneCompanion
     let feedRefreshService: FeedRefreshService
     let notificationService: EpisodeNotificationService
@@ -52,12 +53,21 @@ final class AppRuntime {
         self.playbackController = playbackController
         self.groupLibrary = groupLibrary
         self.upNextPlanner = upNextPlanner
-        self.companion = PhoneCompanion(
+        let companion = PhoneCompanion(
             library: libraryStore, player: playerProxy, controller: playbackController,
             keptFeedIDs: { [groupLibrary, libraryStore] in
                 GroupAutomation.keptFeedIDs(groups: groupLibrary.groups, podcasts: libraryStore.podcasts)
             }
         )
+        self.companion = companion
+        // Widget buttons run in this process, possibly launched in the background for them: the handler is in place
+        // as soon as the runtime exists.
+        let widgetBridge = WidgetBridge(
+            controller: playbackController, planner: upNextPlanner, groups: groupLibrary, library: libraryStore,
+            artworkStore: artworkStore, pushComplication: { companion.session.pushComplicationNowPlaying($0) }
+        )
+        self.widgetBridge = widgetBridge
+        WidgetActionRouter.actions = widgetBridge
         self.playerProxy = playerProxy
         self.systemAudioBridge = systemAudioBridge
         self.feedRefreshService = feedRefreshService

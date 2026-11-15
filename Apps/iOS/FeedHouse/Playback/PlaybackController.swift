@@ -16,6 +16,7 @@ final class PlaybackController {
     private let now: () -> Date
     private weak var proxy: PlayerProxy?
     private weak var systemAudioBridge: SystemAudioBridge?
+    private weak var widgetBridge: WidgetBridge?
 
     private var current: PlaybackSource?
     /// Keeps Up Next in the Up Next plan's order. Weak: the planner is owned by the app runtime and reads this
@@ -168,6 +169,11 @@ final class PlaybackController {
     func bind(_ systemAudioBridge: SystemAudioBridge) {
         self.systemAudioBridge = systemAudioBridge
         systemAudioBridge.accept(projection)
+    }
+
+    func bind(_ widgetBridge: WidgetBridge) {
+        self.widgetBridge = widgetBridge
+        widgetBridge.accept(projection)
     }
 
     func playEpisode(_ episodeID: EpisodeID, startingAt: TimeInterval? = nil) {
@@ -1343,6 +1349,7 @@ final class PlaybackController {
         )
         proxy?.accept(projection)
         systemAudioBridge?.accept(projection)
+        widgetBridge?.accept(projection)
         updateMediaCachePlan()
     }
 
