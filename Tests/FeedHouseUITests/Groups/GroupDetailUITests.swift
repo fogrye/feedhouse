@@ -28,10 +28,10 @@ final class GroupDetailUITests: GroupsUITestCase, @unchecked Sendable {
             waitForLabel(element("group.detail.play"), equalTo: "Play Now")
 
             openUpNext()
-            waitForLabel(app.staticTexts["queue.subtitle"], equalTo: "12 episodes · 10 h 26 m")
+            waitForLabel(app.staticTexts["queue.subtitle"], equalTo: "4 episodes · 2 h 6 m")
             let sequence = queueSequence()
             XCTAssertEqual(sequence.first, "section:Tech News", "\(sequence)")
-            assertOrder(sequence, ["section:Tech News", "row:decoder-08", "section:everythingElse"])
+            assertOrder(sequence, ["section:Tech News", "row:decoder-08", "section:notInPlan"])
         }
 
         step("Back on the detail the group is in the plan") {
@@ -145,6 +145,19 @@ final class GroupDetailUITests: GroupsUITestCase, @unchecked Sendable {
             let rotation = element("group.settings.rotation")
             waitUntil("Queue rotation should read By release date: \(describe(rotation))") {
                 self.describe(rotation).contains("By release date")
+            }
+        }
+
+        step("Episode filters: Per podcast Latest only leads the summary") {
+            element("group.settings.filters").tap()
+            let perPodcast = element("group.filters.perPodcast")
+            XCTAssertTrue(perPodcast.waitForExistence(timeout: 5))
+            perPodcast.tap()
+            tapMenuChoice("Latest only")
+            goBack()
+            let filters = element("group.settings.filters")
+            waitUntil("Episode filters should lead with Latest only: \(describe(filters))") {
+                self.describe(filters).contains("Latest only")
             }
         }
 

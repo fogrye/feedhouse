@@ -76,6 +76,22 @@ final class HomeUITests: FeedHouseUITestCase, @unchecked Sendable {
     }
 
     @MainActor
+    func testContinueListeningSeeAllOpensHistoryInProgress() {
+        app.launchArguments += ["--feedhouse-many-episodes", "--feedhouse-home-recent-listening"]
+        launch(scenario: "populated")
+        tab("Home").tap()
+
+        let seeAll = app.buttons["home.continueListening.seeAll"]
+        XCTAssertTrue(seeAll.waitForExistence(timeout: 5))
+        seeAll.tap()
+
+        XCTAssertTrue(app.navigationBars["History"].waitForExistence(timeout: 5))
+        let inProgress = app.buttons["In Progress"]
+        XCTAssertTrue(inProgress.waitForExistence(timeout: 5))
+        XCTAssertTrue(inProgress.isSelected)
+    }
+
+    @MainActor
     func testNeverListenedPodcastsHaveNoNewReleaseCards() {
         app.launchArguments.append("--feedhouse-library-date-order")
         launch(scenario: "populated")

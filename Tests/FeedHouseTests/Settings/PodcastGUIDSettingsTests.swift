@@ -21,7 +21,6 @@ final class PodcastGUIDSettingsTests: XCTestCase {
         NotificationPreferences.setEnabled(true, podcastGUID: derived, in: defaults)
         NotificationPreferences.setEnabled(true, podcastGUID: "someone-else", in: defaults)
         DownloadPreferences.setAutoDownload(false, podcastGUID: derived, in: defaults)
-        PlaybackPreferences.setInterruptedChoice(true, podcastGUID: derived, in: defaults)
 
         let declared = "917393e3-1b1e-5cef-ace4-edaa54e1f810"
         try await store.commitFeedRefresh(
@@ -36,7 +35,6 @@ final class PodcastGUIDSettingsTests: XCTestCase {
             DownloadPreferences.decodeExcludedPodcasts(defaults.data(forKey: DownloadPreferences.excludedPodcastsKey)),
             [declared]
         )
-        XCTAssertTrue(PlaybackPreferences.keepsInterruptedEpisode(podcastGUID: declared, in: defaults))
 
         // The same GUID on the next refresh moves nothing.
         reported = [:]

@@ -53,10 +53,20 @@ enum GroupSettingsFormat {
         }
     }
 
-    /// "Off", or e.g. "Under 60 min · Past week · No trailers".
+    /// "All", "Latest only", "Latest 3": how many of a podcast's newest episodes can play.
+    static func perPodcast(_ limit: Int?) -> String {
+        switch limit {
+        case nil: "All"
+        case 1?: "Latest only"
+        case let count?: "Latest \(count)"
+        }
+    }
+
+    /// "Off", or e.g. "Latest only · Under 60 min · Past week · No trailers".
     static func filterSummary(_ filters: GroupEpisodeFilters) -> String {
         guard filters.isActive else { return "Off" }
         var parts: [String] = []
+        if let limit = filters.perPodcastLimit { parts.append(perPodcast(limit)) }
         if let limit = filters.maximumLength { parts.append("Under \(maximumLength(limit))") }
         if filters.publishedWithin != .anyTime { parts.append(publishedWithin(filters.publishedWithin)) }
         if filters.skipsTrailersAndBonus { parts.append("No trailers") }

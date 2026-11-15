@@ -51,6 +51,17 @@ final class UpNextPlannerTests: XCTestCase {
     }
 
     @MainActor
+    func testLineupHoldsOnlyEachPodcastsNewestFewWhenThePerPodcastLimitIsSet() async throws {
+        let app = try await Harness.make(self)
+        let group = app.groups.createGroup(name: "Morning", podcastGUIDs: [app.tech.guid, app.news.guid])!
+        XCTAssertEqual(app.planner.lineup(for: group.id), [app.tech[1], app.news[1], app.tech[2]])
+
+        app.groups.update(group.id) { $0.rules.filters.perPodcastLimit = 1 }
+
+        XCTAssertEqual(app.planner.lineup(for: group.id), [app.tech[1], app.news[1]])
+    }
+
+    @MainActor
     func testLineupAddsQueuedEpisodesAndLeavesOutThePlayingOne() async throws {
         let app = try await Harness.make(self)
         let group = app.groups.createGroup(name: "Morning", podcastGUIDs: [app.tech.guid, app.news.guid])!
@@ -89,31 +100,43 @@ final class UpNextPlannerTests: XCTestCase {
     }
 
     @MainActor
-    func testTogglingAGroupInAndOutKeepsItsEpisodesQueued() async throws {
+    func testTogglingAGroupOutTakesBackWhatItBroughtAndKeepsTheListenersEpisodes() async throws {
         let app = try await Harness.make(self)
         let group = app.groups.createGroup(name: "Morning", podcastGUIDs: [app.tech.guid, app.news.guid])!
+        // The listener's own: older than Tech's newest listened episode, so no group brings it.
+        app.player.addToQueue(app.tech[4])
 
         app.planner.togglePlan(group.id)
         XCTAssertEqual(app.planner.planPosition(of: group.id), 0)
-        XCTAssertEqual(app.queue, [app.tech[1], app.news[1], app.tech[2]])
+        XCTAssertEqual(app.queue, [app.tech[1], app.news[1], app.tech[2], app.tech[4]])
 
         app.planner.togglePlan(group.id)
         XCTAssertNil(app.planner.planPosition(of: group.id))
-        XCTAssertEqual(app.queue, [app.tech[1], app.news[1], app.tech[2]])
+        XCTAssertEqual(app.queue, [app.tech[4]])
     }
 
     @MainActor
-    func testClearingThePlanKeepsEpisodesAndForgetsTheAfterPlanChoice() async throws {
+    func testClearingThePlanKeepsTheThenChoiceAndTakesBackTheGroupsEpisodes() async throws {
         let app = try await Harness.make(self)
         let group = app.groups.createGroup(name: "Morning", podcastGUIDs: [app.tech.guid, app.news.guid])!
         app.planner.addToPlan(group.id)
-        app.planner.setAfterPlan(.stop)
-        XCTAssertEqual(app.groups.plan, UpNextPlan(groupIDs: [group.id], afterPlan: .stop))
+        XCTAssertEqual(
+            app.groups.plan,
+            UpNextPlan(groupIDs: [group.id], afterPlan: .stop, automaticEpisodeIDs: [app.tech[1], app.news[1], app.tech[2]])
+        )
 
         app.planner.clearPlan()
 
         XCTAssertEqual(app.groups.plan, UpNextPlan())
-        XCTAssertEqual(app.queue, [app.tech[1], app.news[1], app.tech[2]])
+        XCTAssertTrue(app.queue.isEmpty)
+
+        // Playing everything else, the same episodes stay: they are Everything else's now, below the row.
+        app.planner.addToPlan(group.id)
+        app.planner.setAfterPlan(.playEverythingElse)
+        app.planner.clearPlan()
+
+        XCTAssertEqual(app.groups.plan.afterPlan, .playEverythingElse)
+        XCTAssertEqual(Set(app.queue), [app.tech[1], app.news[1], app.tech[2], app.extra[1]])
     }
 
     @MainActor
@@ -131,18 +154,18 @@ final class UpNextPlannerTests: XCTestCase {
 
         let cleared = try XCTUnwrap(app.planner.clearPlan())
         XCTAssertNil(app.planner.clearPlan(), "With no plan there is nothing to undo")
-        // Without a plan the listener's own order holds.
-        app.player.moveQueue(from: order.count - 1, to: 0)
-        XCTAssertNotEqual(app.queue, order)
+        XCTAssertEqual(app.queue, [app.extra[1]], "Only the listener's own episode stays")
 
         app.planner.restorePlan(cleared)
 
-        XCTAssertEqual(app.groups.plan, planned)
+        XCTAssertEqual(app.groups.plan.groupIDs, planned.groupIDs)
+        XCTAssertEqual(app.groups.plan.headEpisodeIDs, planned.headEpisodeIDs)
+        XCTAssertEqual(app.groups.plan.afterPlan, .stop)
         XCTAssertEqual(app.queue, order)
     }
 
     @MainActor
-    func testRemovingTheOnlyGroupLeavesItsEpisodesQueued() async throws {
+    func testRemovingTheOnlyGroupTakesBackItsEpisodes() async throws {
         let app = try await Harness.make(self)
         let group = app.groups.createGroup(name: "Morning", podcastGUIDs: [app.tech.guid, app.news.guid])!
         app.planner.addToPlan(group.id)
@@ -150,7 +173,7 @@ final class UpNextPlannerTests: XCTestCase {
         app.planner.removeFromPlan(group.id)
 
         XCTAssertTrue(app.groups.plan.groupIDs.isEmpty)
-        XCTAssertEqual(app.queue, [app.tech[1], app.news[1], app.tech[2]])
+        XCTAssertTrue(app.queue.isEmpty)
     }
 
     @MainActor
@@ -333,6 +356,7 @@ final class UpNextPlannerTests: XCTestCase {
         XCTAssertFalse(app.planner.stopsBefore(app.news[1], upcoming: upcoming, playing: nil))
 
         app.planner.addToPlan(group.id)
+        app.planner.setAfterPlan(.playEverythingElse)
         XCTAssertFalse(app.planner.stopsBefore(app.news[1], upcoming: upcoming, playing: nil))
 
         app.planner.setAfterPlan(.stop)
@@ -403,8 +427,9 @@ final class UpNextPlannerTests: XCTestCase {
         app.endCurrentEpisode()
         app.endCurrentEpisode()
 
+        // The listener's n1 plays before Everything else's x1, which waits behind it.
         XCTAssertEqual(app.player.playback.identity?.episodeID, app.news[1])
-        XCTAssertTrue(app.queue.isEmpty)
+        XCTAssertEqual(app.queue, [app.extra[1]])
     }
 
     @MainActor
@@ -514,13 +539,16 @@ final class UpNextPlannerTests: XCTestCase {
     private func stalePlan(_ app: Harness, afterPlan: AfterPlan) {
         let group = app.groups.createGroup(name: "Mix", podcastGUIDs: [app.tech.guid, app.news.guid])!
         app.groups.update(group.id) { $0.rules.rotation = .podcastByPodcast }
+        // t2 is the listener's own, so the refill that follows a filter change leaves it in Up Next.
+        app.player.addToQueue(app.tech[2])
         app.planner.addToPlan(group.id)
         app.planner.setAfterPlan(afterPlan)
-        XCTAssertEqual(app.queue, [app.tech[1], app.tech[2], app.news[1]])
+        let elsewhere = afterPlan == .playEverythingElse ? [app.extra[1]] : []
+        XCTAssertEqual(app.queue, [app.tech[1], app.tech[2], app.news[1]] + elsewhere)
         app.player.playQueued(app.tech[1])
         app.groups.onPlanOrGroupsChanged = nil
         app.groups.update(group.id) { $0.rules.filters = GroupEpisodeFilters(maximumLength: 600) }
-        XCTAssertEqual(app.queue, [app.tech[2], app.news[1]])
+        XCTAssertEqual(app.queue, [app.tech[2], app.news[1]] + elsewhere)
     }
 
     @MainActor
@@ -531,7 +559,7 @@ final class UpNextPlannerTests: XCTestCase {
         app.endCurrentEpisode()
 
         XCTAssertEqual(app.player.playback.identity?.episodeID, app.news[1])
-        XCTAssertEqual(app.queue, [app.tech[2]])
+        XCTAssertEqual(app.queue, [app.tech[2], app.extra[1]])
     }
 
     @MainActor
@@ -647,21 +675,22 @@ final class UpNextPlannerTests: XCTestCase {
     }
 
     @MainActor
-    func testAnInterruptedEpisodeGoesFirstAmongTheRestWhenThePlanPlaysEverythingElse() async throws {
+    func testTheListenersInterruptedEpisodeGoesAheadOfTheSectionsWhenThePlanPlaysEverythingElse() async throws {
         let app = try await Harness.make(self)
         try await app.playTechPlan(afterPlan: .playEverythingElse)
         app.player.addToQueue(app.extra[1])
         app.player.playQueued(app.news[1])
         XCTAssertEqual(app.queue, [app.tech[1], app.tech[2], app.extra[1]])
 
-        // News's n1 is in no plan group: it goes first among the rest, after Tech.
+        // News's n1 is the listener's own entry and was started from Up Next: it goes back to the top, ahead of Tech.
         app.player.playQueued(app.tech[2])
 
-        XCTAssertEqual(app.queue, [app.tech[1], app.news[1], app.extra[1]])
-        XCTAssertEqual(app.groups.plan.headEpisodeIDs, [])
+        XCTAssertEqual(app.queue, [app.news[1], app.tech[1], app.extra[1]])
+        XCTAssertEqual(app.groups.plan.headEpisodeIDs, [app.news[1]])
         let layout = app.planner.layout(upcoming: app.queue)
+        XCTAssertEqual(layout.head, [app.news[1]])
         XCTAssertEqual(layout.sections.first?.items, [app.tech[1]])
-        XCTAssertEqual(layout.rest, [app.news[1], app.extra[1]])
+        XCTAssertEqual(layout.rest, [app.extra[1]])
     }
 
     /// The bug on the device: interrupting the last queued episode of a chosen group left the group's chip on with
@@ -688,25 +717,50 @@ final class UpNextPlannerTests: XCTestCase {
         // Played again to the end, it is forgotten.
         app.player.playQueued(app.tech[2])
         app.endCurrentEpisode()
-        XCTAssertEqual(app.groups.plan.interruptedEpisodeIDs, [])
+        XCTAssertFalse(app.groups.plan.interruptedEpisodeIDs.contains(app.tech[2]))
     }
 
     @MainActor
-    func testWhenThePlanStopsAnInterruptedEpisodeOutsideItLeavesAndOneOfAPlanGroupStays() async throws {
+    func testWhenThePlanStopsTheListenersInterruptedEpisodeStaysAheadAndOneOfAPlanGroupStaysInIt() async throws {
         let app = try await Harness.make(self)
         try await app.playTechPlan(afterPlan: .stop)
         app.player.playQueued(app.news[1])
         XCTAssertEqual(app.queue, [app.tech[1], app.tech[2]])
 
-        // News's n1 is outside the plan, and nothing plays after it.
+        // News's n1 is the listener's own, started from Up Next: it goes back to the top, ahead of the plan.
         app.player.playQueued(app.tech[2])
-        XCTAssertEqual(app.queue, [app.tech[1]])
+        XCTAssertEqual(app.queue, [app.news[1], app.tech[1]])
+        XCTAssertEqual(app.planner.layout(upcoming: app.queue).head, [app.news[1]])
 
-        // t2 is Tech's: it stays in Tech, though nothing else of Tech is queued once t1 plays.
+        // t2 is Tech's: it stays in Tech and leads it.
         app.player.playQueued(app.tech[1])
-        XCTAssertEqual(app.queue, [app.tech[2]])
-        XCTAssertEqual(app.groups.plan.headEpisodeIDs, [])
+        XCTAssertEqual(app.queue, [app.news[1], app.tech[2]])
+        XCTAssertEqual(app.groups.plan.headEpisodeIDs, [app.news[1]])
         XCTAssertEqual(app.groups.plan.interruptedEpisodeIDs.first, app.tech[2])
+    }
+
+    @MainActor
+    func testAnOutsidePickLeavesUpNextWhenAQueuedEpisodeStarts() async throws {
+        let app = try await Harness.make(self)
+        app.player.playEpisode(app.extra[1])
+        app.player.addToQueue(app.tech[1])
+
+        app.player.playQueued(app.tech[1])
+
+        XCTAssertEqual(app.player.playback.identity?.episodeID, app.tech[1])
+        XCTAssertTrue(app.queue.isEmpty)
+        XCTAssertEqual(app.groups.plan.playing, UpNextPlaying(episodeID: app.tech[1], owner: .listener))
+    }
+
+    @MainActor
+    func testWhereThePlayingEpisodeCameFromSurvivesAReload() async throws {
+        let app = try await Harness.make(self)
+        app.player.addToQueue(app.tech[1])
+        app.player.playQueued(app.tech[1])
+
+        let reloaded = GroupLibrary(defaults: app.defaults)
+
+        XCTAssertEqual(reloaded.plan.playing, UpNextPlaying(episodeID: app.tech[1], owner: .listener))
     }
 
     /// One per podcast would start the group over at its first podcast; the interrupted episode leads it instead,
@@ -812,9 +866,9 @@ final class UpNextPlannerTests: XCTestCase {
         let app = try await Harness.make(self)
         try await app.playTechPlan(afterPlan: .playEverythingElse)
         var plan = app.groups.plan
-        plan.headEpisodeIDs = [app.extra[1]]
+        plan.headEpisodeIDs = [app.extra[2]]
         app.groups.setPlan(plan)
-        XCTAssertEqual(app.groups.plan.headEpisodeIDs, [app.extra[1]])
+        XCTAssertEqual(app.groups.plan.headEpisodeIDs, [app.extra[2]])
 
         // The next launch restores the plan and the queue, then attaches the planner.
         app.planner.attach(player: app.player, controller: app.controller)
@@ -833,93 +887,8 @@ final class UpNextPlannerTests: XCTestCase {
         XCTAssertEqual(app.queue, [app.extra[1], app.tech[1], app.news[1], app.extra[2], app.tech[2]])
     }
 
-
     @MainActor
     private func settle() async {
         for _ in 0 ..< 10 { await Task.yield() }
-    }
-}
-
-// MARK: - Fixture
-
-/// A podcast the harness followed, its episodes newest first: `show[1]` is the newest.
-private struct Show {
-    let guid: String
-    let episodes: [EpisodeID]
-    subscript(number: Int) -> EpisodeID { episodes[number - 1] }
-}
-
-/// Followed podcasts Tech (t1…t4), News (n1…n3) and Extra (x1…x3, durations unknown), each episode 100 s long and a
-/// day older than the one before. The newest listened episodes are Tech's t3 and News's n2.
-@MainActor
-private struct Harness {
-    let store: LibraryStore
-    let engine: ManualPlaybackEngine
-    let controller: PlaybackController
-    let player: PlayerProxy
-    let groups: GroupLibrary
-    let planner: UpNextPlanner
-    let tech: Show
-    let news: Show
-    let extra: Show
-
-    static let base = Date(timeIntervalSince1970: 1_780_000_000)
-
-    static func make(
-        _ test: XCTestCase, techDurations: [String: TimeInterval] = [:], techTypes: [String: EpisodeType] = [:]
-    ) async throws -> Harness {
-        let store = try await LibraryStore.open(inMemory: true)
-        func follow(_ slug: String, count: Int, duration: TimeInterval?,
-                    durations: [String: TimeInterval] = [:], types: [String: EpisodeType] = [:]) async throws -> Show {
-            let url = URL(string: "https://example.com/\(slug).xml")!
-            let guids = (1...count).map { "\(slug.prefix(1))\($0)" }
-            let podcast = Podcast(
-                requestedURL: url, effectiveURL: url, title: slug.capitalized,
-                episodes: guids.enumerated().map { index, guid in
-                    Episode(
-                        guid: guid, title: guid, enclosureURL: URL(string: "https://example.com/\(guid).mp3")!,
-                        publicationDate: base.addingTimeInterval(-Double(index + 1) * 86_400),
-                        duration: durations[guid] ?? duration, episodeType: types[guid]
-                    )
-                }
-            )
-            let feedID = try await store.followNew(podcast)
-            let stored = try XCTUnwrap(store.podcasts.first { $0.feedID == feedID })
-            return Show(guid: stored.podcastGUID, episodes: guids.map { EpisodeID(feedID: feedID, guid: $0) })
-        }
-        let tech = try await follow("tech", count: 4, duration: 100, durations: techDurations, types: techTypes)
-        let news = try await follow("news", count: 3, duration: 100)
-        let extra = try await follow("extra", count: 3, duration: nil)
-        try await store.setPlayed(tech[3], isPlayed: true)
-        try await store.setPlayed(news[2], isPlayed: true)
-
-        let engine = ManualPlaybackEngine()
-        let controller = PlaybackController(library: store, engine: engine)
-        let player = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
-        let groups = GroupLibrary(defaults: try test.makeIsolatedDefaults())
-        let planner = UpNextPlanner(groups: groups, library: store, now: { base })
-        planner.attach(player: player, controller: controller)
-        return Harness(
-            store: store, engine: engine, controller: controller, player: player, groups: groups,
-            planner: planner, tech: tech, news: news, extra: extra
-        )
-    }
-
-    var queue: [EpisodeID] { player.queue.map(\.episodeID) }
-
-    /// Tech as the only plan group with News's n1 waiting outside it, playing from t1.
-    func playTechPlan(afterPlan: AfterPlan) async throws {
-        let group = groups.createGroup(name: "Tech", podcastGUIDs: [tech.guid])!
-        planner.addToPlan(group.id)
-        player.addToQueue(news[1])
-        planner.setAfterPlan(afterPlan)
-        XCTAssertEqual(queue, [tech[1], tech[2], news[1]])
-        player.playQueued(tech[1])
-    }
-
-    /// The engine reports the end of the current episode.
-    func endCurrentEpisode() {
-        engine.emitPrepared(duration: 100)
-        engine.emitEnded(position: 100)
     }
 }

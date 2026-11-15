@@ -11,50 +11,92 @@ struct EpisodeFiltersView: View {
         let filters = groupLibrary.group(id: groupID)?.rules.filters ?? .none
         Form {
             Section {
-                Picker(
-                    "Maximum length",
-                    selection: Binding(
-                        get: { filters.maximumLength },
-                        set: { value in groupLibrary.update(groupID) { $0.rules.filters.maximumLength = value } }
-                    )
-                ) {
-                    ForEach(lengthOptions(including: filters.maximumLength), id: \.self) { length in
-                        Text(GroupSettingsFormat.maximumLength(length)).tag(length)
-                    }
+                EpisodeFilterRows(filters: filters, identifierPrefix: "group.filters") { edited in
+                    groupLibrary.update(groupID) { $0.rules.filters = edited }
                 }
-                .tint(AppTheme.labelAccent)
-                .pickerStyle(.menu)
-                .accessibilityIdentifier("group.filters.maximumLength")
-                Picker(
-                    "Published within",
-                    selection: Binding(
-                        get: { filters.publishedWithin },
-                        set: { value in groupLibrary.update(groupID) { $0.rules.filters.publishedWithin = value } }
-                    )
-                ) {
-                    ForEach(GroupPublishedWithin.allCases, id: \.self) { within in
-                        Text(GroupSettingsFormat.publishedWithin(within)).tag(within)
-                    }
-                }
-                .tint(AppTheme.labelAccent)
-                .pickerStyle(.menu)
-                .accessibilityIdentifier("group.filters.publishedWithin")
-                Toggle(
-                    "Skip trailers & bonus episodes",
-                    isOn: Binding(
-                        get: { filters.skipsTrailersAndBonus },
-                        set: { value in
-                            groupLibrary.update(groupID) { $0.rules.filters.skipsTrailersAndBonus = value }
-                        }
-                    )
-                )
-                .accessibilityIdentifier("group.filters.skipTrailers")
             } footer: {
                 Text("Only episodes that match play from this group. Episodes you add to Up Next yourself always play.")
             }
         }
         .navigationTitle("Episode Filters")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// The filter rows a group and Everything else share: maximum length, published within, and trailers & bonus
+/// episodes. Accessibility identifiers are `<identifierPrefix>.maximumLength` and so on.
+struct EpisodeFilterRows: View {
+    let filters: GroupEpisodeFilters
+    let identifierPrefix: String
+    let onChange: (GroupEpisodeFilters) -> Void
+
+    var body: some View {
+        Picker(
+            "Per podcast",
+            selection: Binding(
+                get: { filters.perPodcastLimit },
+                set: { value in
+                    var edited = filters
+                    edited.perPodcastLimit = value
+                    onChange(edited)
+                }
+            )
+        ) {
+            ForEach([nil] + GroupEpisodeFilters.perPodcastLimitOptions.map { Optional($0) }, id: \.self) { limit in
+                Text(GroupSettingsFormat.perPodcast(limit)).tag(limit)
+            }
+        }
+        .tint(AppTheme.labelAccent)
+        .pickerStyle(.menu)
+        .accessibilityIdentifier("\(identifierPrefix).perPodcast")
+        Picker(
+            "Maximum length",
+            selection: Binding(
+                get: { filters.maximumLength },
+                set: { value in
+                    var edited = filters
+                    edited.maximumLength = value
+                    onChange(edited)
+                }
+            )
+        ) {
+            ForEach(lengthOptions(including: filters.maximumLength), id: \.self) { length in
+                Text(GroupSettingsFormat.maximumLength(length)).tag(length)
+            }
+        }
+        .tint(AppTheme.labelAccent)
+        .pickerStyle(.menu)
+        .accessibilityIdentifier("\(identifierPrefix).maximumLength")
+        Picker(
+            "Published within",
+            selection: Binding(
+                get: { filters.publishedWithin },
+                set: { value in
+                    var edited = filters
+                    edited.publishedWithin = value
+                    onChange(edited)
+                }
+            )
+        ) {
+            ForEach(GroupPublishedWithin.allCases, id: \.self) { within in
+                Text(GroupSettingsFormat.publishedWithin(within)).tag(within)
+            }
+        }
+        .tint(AppTheme.labelAccent)
+        .pickerStyle(.menu)
+        .accessibilityIdentifier("\(identifierPrefix).publishedWithin")
+        Toggle(
+            "Skip trailers & bonus episodes",
+            isOn: Binding(
+                get: { filters.skipsTrailersAndBonus },
+                set: { value in
+                    var edited = filters
+                    edited.skipsTrailersAndBonus = value
+                    onChange(edited)
+                }
+            )
+        )
+        .accessibilityIdentifier("\(identifierPrefix).skipTrailers")
     }
 
     /// Any length and the standard limits; a limit set some other way (synced from another build) stays listed.

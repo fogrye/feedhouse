@@ -23,6 +23,13 @@ public struct GroupEpisodeFilters: Codable, Equatable, Sendable {
     public var maximumLength: TimeInterval?
     public var publishedWithin: GroupPublishedWithin
     public var skipsTrailersAndBonus: Bool
+    /// `nil` plays all new episodes; otherwise only the podcast's newest N published, played or not, can play. A rank
+    /// among the podcast's episodes rather than a property of one, so `GroupRules.admits` doesn't judge it: whoever
+    /// lists a podcast's episodes does.
+    public var perPodcastLimit: Int?
+
+    /// What Per podcast offers besides all.
+    public static let perPodcastLimitOptions = [1, 2, 3, 5, 10]
 
     public static let none = GroupEpisodeFilters()
 
@@ -31,11 +38,13 @@ public struct GroupEpisodeFilters: Codable, Equatable, Sendable {
     public init(
         maximumLength: TimeInterval? = nil,
         publishedWithin: GroupPublishedWithin = .anyTime,
-        skipsTrailersAndBonus: Bool = false
+        skipsTrailersAndBonus: Bool = false,
+        perPodcastLimit: Int? = nil
     ) {
         self.maximumLength = maximumLength
         self.publishedWithin = publishedWithin
         self.skipsTrailersAndBonus = skipsTrailersAndBonus
+        self.perPodcastLimit = perPodcastLimit
     }
 }
 

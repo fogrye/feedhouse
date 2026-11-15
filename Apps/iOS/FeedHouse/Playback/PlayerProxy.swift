@@ -104,6 +104,16 @@ final class PlayerProxy {
         controller.removeQueue(episodeID)
     }
 
+    /// Takes episodes out of Up Next for a source that no longer wants them; not the listener removing them.
+    func withdrawFromQueue(_ episodeIDs: Set<EpisodeID>) {
+        controller.withdrawFromQueue(episodeIDs)
+    }
+
+    /// Puts `new` where `old` is in Up Next, as a catch-up row moves on.
+    func replaceQueueEntry(_ old: EpisodeID, with new: EpisodeID) {
+        controller.replaceQueueEntry(old, with: new)
+    }
+
     /// Indices are positions in `queue`, which skips episodes the library can't resolve, so the move goes
     /// to the controller by episode rather than by index.
     func moveQueue(from source: Int, to destination: Int) {

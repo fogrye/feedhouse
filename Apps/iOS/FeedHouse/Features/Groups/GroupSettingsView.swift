@@ -171,15 +171,6 @@ struct GroupSettingsView: View {
             .tint(AppTheme.labelAccent)
             .pickerStyle(.menu)
             .accessibilityIdentifier("group.settings.played")
-            Toggle(
-                isOn: Binding(
-                    get: { group.liveUpdates },
-                    set: { value in groupLibrary.update(groupID) { $0.liveUpdates = value } }
-                )
-            ) {
-                SettingsToggleLabel(title: "Live updates", subtitle: "Queue new episodes as they come out")
-            }
-            .accessibilityIdentifier("group.settings.liveUpdates")
         }
     }
 
@@ -217,7 +208,7 @@ struct GroupSettingsView: View {
     }
 }
 
-/// A toggle's title with a secondary line under it (Sketch "Live updates", "Keep on Apple Watch").
+/// A toggle's title with a secondary line under it (Sketch "Keep on Apple Watch").
 struct SettingsToggleLabel: View {
     let title: String
     let subtitle: String

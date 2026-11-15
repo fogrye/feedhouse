@@ -102,8 +102,8 @@ struct FeedHouseApp: App {
             }
             runtime.maintenance.scenePhaseChanged(phase)
             if phase == .active {
-                // A "past week" window may have moved on while the app was away; Up Next follows the plan again.
-                runtime.playbackController.reorderQueue()
+                // A "past week" window may have moved on while the app was away; Up Next's sources and order catch up.
+                runtime.upNextPlanner.reconcile()
                 runtime.upNextPlanner.refresh()
                 Task { await runtime.notificationService.deliverPending() }
             }

@@ -52,16 +52,17 @@ final class LibraryActionSequenceTests: XCTestCase {
         XCTAssertEqual(player.queue.map(\.episodeID), [episodes.a])
     }
 
-    /// Finished, then scrubbed back: playing another episode with Queue Interrupted Episode on keeps it first in Up
-    /// Next. Its own switch checkpoint reports it still played, which used to drop it from Up Next.
+    /// Finished, then scrubbed back: playing another episode puts an episode started from Up Next first in Up Next.
+    /// Its own switch checkpoint reports it still played, which used to drop it from Up Next.
     @MainActor
     func testFinishedEpisodeScrubbedBackStaysInUpNextWhenInterrupted() async throws {
         let store = try await LibraryStore.open(inMemory: true)
         let episodes = try await store.followTestPodcast()
         let engine = ManualPlaybackEngine()
-        let controller = PlaybackController(library: store, engine: engine, keepsInterruptedEpisode: { _ in true })
+        let controller = PlaybackController(library: store, engine: engine)
         let player = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
-        player.playEpisode(episodes.a)
+        player.addToQueue(episodes.a)
+        player.playQueued(episodes.a)
         engine.emitPrepared(duration: 100)
         player.setSleepEndOfEpisode()
         engine.emitEnded(position: 100)
@@ -96,7 +97,8 @@ final class LibraryActionSequenceTests: XCTestCase {
         let engine = ManualPlaybackEngine()
         let controller = PlaybackController(library: store, engine: engine)
         let player = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
-        player.playEpisode(episodes.a)
+        player.addToQueue(episodes.a)
+        player.playQueued(episodes.a)
         engine.emitPrepared(duration: 100)
         engine.emitTime(20)
         try await controller.flushPersistence()
@@ -176,6 +178,8 @@ private enum Action: CustomStringConvertible {
     case move(from: Int, to: Int)
     case clearQueue
     case catchUp(show: Int)
+    /// "Catch Up from Here" on an episode.
+    case catchUpFrom(Ref)
     case follow(show: Int)
     case unfollow(show: Int)
     case refresh(show: Int, FeedChange)
@@ -190,7 +194,6 @@ private enum Action: CustomStringConvertible {
     /// What the download service records once a download finishes, and when one is removed.
     case download(Ref)
     case removeDownload(Ref)
-    case keepInterrupted(Bool)
     case relaunch(background: Bool)
     /// New Group from followed shows (any of which may since have been unfollowed).
     case createGroup(shows: [Int])
@@ -200,8 +203,10 @@ private enum Action: CustomStringConvertible {
     case playGroup(group: Int)
     case setAfterPlan(stop: Bool)
     case clearPlan
-    /// Group Settings: episode order, rotation, played episodes, filters and live updates.
-    case groupSettings(group: Int, rules: GroupPlaybackRules, liveUpdates: Bool)
+    /// Group Settings: episode order, rotation, played episodes and filters.
+    case groupSettings(group: Int, rules: GroupPlaybackRules)
+    /// Everything Else Settings, from the Then row's menu.
+    case everythingElseRules(GroupPlaybackRules)
 
     var description: String {
         switch self {
@@ -224,6 +229,7 @@ private enum Action: CustomStringConvertible {
         case let .move(from, to): "move Up Next row \(from) to \(to)"
         case .clearQueue: "clear Up Next"
         case .catchUp(let show): "queue show \(show) to catch up"
+        case .catchUpFrom(let ref): "catch up from \(ref)"
         case .follow(let show): "follow show \(show)"
         case .unfollow(let show): "unfollow show \(show)"
         case let .refresh(show, change): "refresh show \(show), which \(change)"
@@ -233,18 +239,22 @@ private enum Action: CustomStringConvertible {
         case let .serverSubscription(show, subscribed): "server \(subscribed ? "adds" : "removes") show \(show)"
         case .download(let ref): "download \(ref)"
         case .removeDownload(let ref): "remove the download of \(ref)"
-        case .keepInterrupted(let keeps): keeps ? "turn Queue Interrupted Episode on" : "turn Queue Interrupted Episode off"
         case .relaunch(let background): background ? "relaunch after background" : "relaunch after a kill"
         case .createGroup(let shows): "create a group of shows \(shows)"
         case .togglePlan(let group): "toggle group \(group) in the plan"
         case .playGroup(let group): "play group \(group) now"
         case .setAfterPlan(let stop): stop ? "stop after the plan" : "play everything else after the plan"
         case .clearPlan: "clear the plan"
-        case let .groupSettings(group, rules, live):
-            "set group \(group) to \(rules.episodeOrder), \(rules.rotation), played \(rules.playedEpisodes), "
-                + "max \(rules.filters.maximumLength.map { "\(Int($0))s" } ?? "none"), \(rules.filters.publishedWithin), "
-                + (rules.filters.skipsTrailersAndBonus ? "no trailers, " : "") + (live ? "live" : "not live")
+        case let .groupSettings(group, rules): "set group \(group) to \(Self.describe(rules))"
+        case .everythingElseRules(let rules): "set Everything else to \(Self.describe(rules))"
         }
+    }
+
+    private static func describe(_ rules: GroupPlaybackRules) -> String {
+        "\(rules.episodeOrder), \(rules.rotation), played \(rules.playedEpisodes), "
+            + "max \(rules.filters.maximumLength.map { "\(Int($0))s" } ?? "none"), \(rules.filters.publishedWithin)"
+            + (rules.filters.skipsTrailersAndBonus ? ", no trailers" : "")
+            + (rules.filters.perPodcastLimit.map { ", latest \($0) per podcast" } ?? "")
     }
 }
 
@@ -356,8 +366,12 @@ private final class SequenceApp {
         let position: TimeInterval
         let duration: TimeInterval?
         let didReachEnd: Bool
-        let targetWasQueued: Bool
-        let keepsInterrupted: Bool
+        /// The unfinished episode was started from Up Next, so leaving it puts it back.
+        let fromUpNext: Bool
+        /// It was Up Next's own automatic entry rather than the listener's.
+        let isAutomatic: Bool
+        /// It was a catch-up's row.
+        let isCatchUp: Bool
         let passID: UUID?
     }
 
@@ -370,9 +384,9 @@ private final class SequenceApp {
     private var groups: GroupLibrary!
     private var planner: UpNextPlanner!
     private var groupIDs: [UUID] = []
-    /// What the app's feed refresh hands every commit to: live updates, and putting Up Next back in plan order.
-    private var automation: GroupAutomation!
-    private var keepsInterrupted: Bool
+    /// The playing episode, when it was started from Up Next (a row, an advance, a group's Play Now) rather than
+    /// picked from elsewhere: what leaving it has to put back.
+    private var startedFromUpNext: EpisodeID?
     private var store: LibraryStore!
     private var engine: ManualPlaybackEngine!
     private var controller: PlaybackController!
@@ -392,10 +406,9 @@ private final class SequenceApp {
     /// was interrupted, starts it over.
     private var interruptedAt: [EpisodeID: (position: TimeInterval, passID: UUID?)] = [:]
 
-    private init(storeURL: URL, shows: [Show], keepsInterrupted: Bool, effects: Effects) {
+    private init(storeURL: URL, shows: [Show], effects: Effects) {
         self.storeURL = storeURL
         self.shows = shows
-        self.keepsInterrupted = keepsInterrupted
         self.effects = effects
     }
 
@@ -419,8 +432,7 @@ private final class SequenceApp {
                  })
         }
         let app = SequenceApp(
-            storeURL: directory.appendingPathComponent("library.store"), shows: shows,
-            keepsInterrupted: Bool.random(using: &rng), effects: effects
+            storeURL: directory.appendingPathComponent("library.store"), shows: shows, effects: effects
         )
         app.store = try await LibraryStore.open(storeURL: app.storeURL)
         for show in shows.indices {
@@ -453,16 +465,11 @@ private final class SequenceApp {
 
     private func startPlayer() {
         engine = ManualPlaybackEngine(automaticallyPrepare: true)
-        controller = PlaybackController(
-            library: store, engine: engine,
-            keepsInterruptedEpisode: { [unowned self] _ in keepsInterrupted }, now: { [clock] in clock.now }
-        )
+        controller = PlaybackController(library: store, engine: engine, now: { [clock] in clock.now })
         player = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
         groups = GroupLibrary(defaults: UserDefaults(suiteName: defaultsName)!)
         planner = UpNextPlanner(groups: groups, library: store, now: { [clock] in clock.now })
         planner.attach(player: player, controller: controller)
-        automation = GroupAutomation(groups: groups, library: store, now: { [clock] in clock.now })
-        automation.attach(player: player, reorderQueue: { [controller] in controller?.reorderQueue() })
         episodeActions = EpisodeActions(library: store, player: player)
         preparedIdentity = nil
     }
@@ -497,7 +504,7 @@ private final class SequenceApp {
         let queued = queue.randomElement(using: &rng).map(ref) ?? episode
         let show = Int.random(in: 0..<shows.count, using: &rng)
         let duration = store.episode(id: id(episode))?.duration.map(Int.init) ?? 600
-        switch Int.random(in: 0..<125, using: &rng) {
+        switch Int.random(in: 0..<129, using: &rng) {
         case 0..<12: return .play(episode)
         case 12..<14: return .playAt(episode, Int.random(in: 0...duration, using: &rng))
         case 14..<19: return .playQueued(queued)
@@ -524,7 +531,7 @@ private final class SequenceApp {
             let position = [0, duration, Int.random(in: 1...duration, using: &rng)].randomElement(using: &rng)!
             return .remote(episode, position: position)
         case 92..<95: return .companion(episode, position: Int.random(in: 0...duration, using: &rng))
-        case 95..<96: return .keepInterrupted(!keepsInterrupted)
+        case 95..<96: return .playQueued(queued)
         case 96..<99: return .download(episode)
         case 99..<100: return .removeDownload(store.downloads.keys.randomElement(using: &rng).map(ref) ?? episode)
         case 100..<102: return .serverSubscription(show: show, subscribed: Bool.random(using: &rng))
@@ -540,19 +547,25 @@ private final class SequenceApp {
         case 118..<121: return .playGroup(group: Int.random(in: 0..<4, using: &rng))
         case 121..<122: return .setAfterPlan(stop: Bool.random(using: &rng))
         case 122..<124:
-            let rules = GroupPlaybackRules(
-                episodeOrder: Bool.random(using: &rng) ? .newestFirst : .oldestFirst,
-                rotation: [.onePerPodcast, .podcastByPodcast, .byReleaseDate].randomElement(using: &rng)!,
-                playedEpisodes: Bool.random(using: &rng) ? .skip : .include,
-                filters: GroupEpisodeFilters(
-                    maximumLength: [nil, nil, 300, 900, 1_800].randomElement(using: &rng)!,
-                    publishedWithin: GroupPublishedWithin.allCases.randomElement(using: &rng)!,
-                    skipsTrailersAndBonus: Bool.random(using: &rng)
-                )
-            )
-            return .groupSettings(group: Int.random(in: 0..<4, using: &rng), rules: rules, liveUpdates: Bool.random(using: &rng))
+            return .groupSettings(group: Int.random(in: 0..<4, using: &rng), rules: randomRules(using: &rng))
+        case 124..<126: return .everythingElseRules(randomRules(using: &rng))
+        case 126..<128: return .catchUpFrom(episode)
         default: return .clearPlan
         }
+    }
+
+    private func randomRules(using rng: inout SplitMix64) -> GroupPlaybackRules {
+        GroupPlaybackRules(
+            episodeOrder: Bool.random(using: &rng) ? .newestFirst : .oldestFirst,
+            rotation: [.onePerPodcast, .podcastByPodcast, .byReleaseDate].randomElement(using: &rng)!,
+            playedEpisodes: Bool.random(using: &rng) ? .skip : .include,
+            filters: GroupEpisodeFilters(
+                maximumLength: [nil, nil, 300, 900, 1_800].randomElement(using: &rng)!,
+                publishedWithin: GroupPublishedWithin.allCases.randomElement(using: &rng)!,
+                skipsTrailersAndBonus: Bool.random(using: &rng),
+                perPodcastLimit: [nil, 1, 2, 3, 5, 10].randomElement(using: &rng)!
+            )
+        )
     }
 
     private func feedChange(_ show: Int, using rng: inout SplitMix64) -> FeedChange {
@@ -578,17 +591,22 @@ private final class SequenceApp {
         let previousIdentity = player.playback.identity
         var interruption: Interruption?
         var explicitStart = false
+        // Whether an episode this action makes current came from Up Next: its rows and advances, not a pick elsewhere.
+        var startsFromUpNext = true
         switch action {
         case .play(let ref):
             guard let episode = store.episode(id: id(ref)) else { break }
+            startsFromUpNext = queue.contains(id(ref))
             interruption = interrupting(id(ref))
             PodcastEpisodeRowsViewModel().primaryAction(for: episode, player: player)
         case .playThenPause(let ref):
             guard let episode = store.episode(id: id(ref)) else { break }
+            startsFromUpNext = queue.contains(id(ref))
             interruption = interrupting(id(ref))
             PodcastEpisodeRowsViewModel().primaryAction(for: episode, player: player)
             if player.playback.state == .loading { player.togglePlayPause() }
         case let .playAt(ref, seconds):
+            startsFromUpNext = queue.contains(id(ref))
             interruption = interrupting(id(ref))
             explicitStart = true
             player.playEpisode(id(ref), startingAt: TimeInterval(seconds))
@@ -631,29 +649,36 @@ private final class SequenceApp {
         case let .move(from, to):
             // The list's drag: only Everything else rows move, by offsets within that section.
             let viewModel = QueueViewModel()
-            let rest = viewModel.planLayout(queue: player.queue, groups: groups, planner: planner).rest
+            let layout = viewModel.planLayout(queue: player.queue, groups: groups, planner: planner)
+            // Everything else's rows follow the listener's and don't move.
+            let rest = Array(layout.rest.prefix(layout.movableRestCount))
             viewModel.moveRest(from: IndexSet(integer: from), to: to, rest: rest, player: player)
         case .clearQueue:
             player.clearQueue()
         case .catchUp(let show):
-            let catchUp = catchUpEpisodeIDs(feedIDs[show])
-            if !catchUp.isEmpty { player.addToQueue(catchUp) }
+            guard let start = planner.catchUpStart(for: feedIDs[show]) else { break }
+            if let message = catchUpStartViolation(start, feedID: feedIDs[show]) { return message }
+            planner.startCatchUp(feedID: feedIDs[show], from: start)
+        case .catchUpFrom(let ref):
+            guard let episode = store.episode(id: id(ref)) else { break }
+            planner.startCatchUp(feedID: id(ref).feedID, from: episode.publicationDate ?? .distantPast)
         case .follow(let show):
             _ = try await store.follow(podcast(show))
         case .unfollow(let show):
             try await store.unfollow(feedID: feedIDs[show])
         case let .refresh(show, change):
             apply(change, to: show)
-            let committed = try await store.commitFeedRefresh(
+            try await store.commitFeedRefresh(
                 feedID: feedIDs[show], outcome: .modified(podcast(show), FeedResponseMetadata()),
                 at: clock.now, alertsAuthorized: false
             )
-            automation.feedCommitted(newEpisodeIDs: committed.newEpisodeIDs)
+            planner.feedCommitted()
         case let .remote(ref, position):
             try await pullRemotePlay(id(ref), position: position)
         case let .companion(ref, position):
             try await receiveCompanionUpdate(id(ref), position: position)
         case let .watchSession(ref, upNext):
+            startsFromUpNext = false
             controller.adoptSession(current: id(ref), upcoming: upNext.map(id))
         case let .serverSubscription(show, subscribed):
             syncCursor += 1
@@ -665,8 +690,6 @@ private final class SequenceApp {
             try? await store.recordDownload(episodeID: id(ref), relativePath: "downloads/\(ref).mp3", byteCount: 1_000)
         case .removeDownload(let ref):
             try? await store.removeDownload(episodeID: id(ref))
-        case .keepInterrupted(let keeps):
-            keepsInterrupted = keeps
         case .relaunch(let background):
             if let message = try await relaunch(background: background) { return message }
         case .createGroup(let showNumbers):
@@ -684,21 +707,23 @@ private final class SequenceApp {
             planner.setAfterPlan(stop ? .stop : .playEverythingElse)
         case .clearPlan:
             planner.clearPlan()
-        case let .groupSettings(number, rules, live):
+        case let .groupSettings(number, rules):
             guard let id = group(number) else { break }
-            groups.update(id) {
-                $0.rules = rules
-                $0.liveUpdates = live
-            }
+            groups.update(id) { $0.rules = rules }
+        case .everythingElseRules(let rules):
+            planner.setEverythingElseRules(rules)
         }
-        // Followed-podcast changes reorder Up Next after the change has landed.
+        // Followed-podcast changes reorder Up Next, and sources fill or empty it, after the change has landed.
         for _ in 0 ..< 3 { await Task.yield() }
         if let message = try await settleReportingFailure() { return message }
+        planner.reconcile()
+        if let message = try await settleReportingFailure() { return message }
+        if current != previousIdentity?.episodeID { startedFromUpNext = startsFromUpNext ? current : nil }
         effects.record(action, changed: store.snapshotRevision != revision)
         if let message = resumeViolation(after: previousIdentity, explicitStart: explicitStart) { return message }
         if let interruption, let message = interruptionViolation(interruption) { return message }
         forgetInterruptionsTheAppForgot()
-        if let message = planViolation() {
+        if let message = playingViolation() ?? planViolation() ?? sourcesViolation() ?? catchUpViolation() {
             return message
         }
         return try await violation()
@@ -711,15 +736,40 @@ private final class SequenceApp {
 
     private func interrupting(_ target: EpisodeID) -> Interruption? {
         guard let previous = current, previous != target else { return nil }
+        let playing = groups.plan.playing
         return Interruption(
             previous: previous, target: target, position: position, duration: player.playback.duration,
-            didReachEnd: store.session.didReachEnd, targetWasQueued: queue.contains(target),
-            keepsInterrupted: keepsInterrupted, passID: store.episode(id: previous)?.listening.passID
+            didReachEnd: store.session.didReachEnd, fromUpNext: startedFromUpNext == previous,
+            isAutomatic: playing?.episodeID == previous && playing?.owner == .automatic,
+            isCatchUp: playing?.episodeID == previous && playing?.owner == .catchUp(previous.feedID),
+            passID: store.episode(id: previous)?.listening.passID
         )
     }
 
-    /// `PodcastActionMenu`'s Queue to Catch Up selection.
-    private func catchUpEpisodeIDs(_ feedID: FeedID) -> [EpisodeID] {
+    /// Where a catch-up on the feed starts, from every episode of the library.
+    private func catchUpStartViolation(_ start: Date, feedID: FeedID) -> String? {
+        let expected = RecentEpisodeRules.newestFirst(store.allEpisodes.filter { $0.id.feedID == feedID })
+            .prefix { !RecentEpisodeRules.isListened($0.element) }
+            .last.map { $0.element.publicationDate ?? .distantPast }
+        return expected == start ? nil : "[catchup] starts at \(start), the library's unlistened run starts at "
+            + "\(String(describing: expected))"
+    }
+
+    /// The oldest unplayed episode published since the catch-up's start that wasn't skipped or isn't playing: its row.
+    private func catchUpRow(_ catchUp: PodcastCatchUp) -> EpisodeID? {
+        let removed = Set(groups.plan.removedEpisodeIDs)
+        let episodes = store.allEpisodes.filter { $0.id.feedID == catchUp.feedID }
+        return episodes.enumerated().filter { _, episode in
+            !episode.isPlayed && (episode.publicationDate ?? .distantPast) >= catchUp.start
+                && !removed.contains(episode.id) && episode.id != current
+        }.min { lhs, rhs in
+            let (left, right) = (lhs.element.publicationDate ?? .distantPast, rhs.element.publicationDate ?? .distantPast)
+            return left == right ? lhs.offset < rhs.offset : left < right
+        }?.element.id
+    }
+
+    /// The episodes `FeedEpisodeSummary.catchUp` counts, as before catch-up had its own row.
+    private func unscheduledCatchUpRun(_ feedID: FeedID) -> [EpisodeID] {
         let recent = RecentEpisodeRules.newestFirst(store.allEpisodes.filter { $0.id.feedID == feedID })
             .prefix { !RecentEpisodeRules.isListened($0.element) }
         let current = self.current ?? store.session.current
@@ -844,7 +894,9 @@ private final class SequenceApp {
             if let identity = engine.currentIdentity, identity == player.playback.identity,
                identity != preparedIdentity {
                 preparedIdentity = identity
-                engine.emitPrepared(duration: store.episode(id: identity.episodeID)?.duration, identity: identity)
+                // The engine reports a length for every episode, as AVPlayer does once it loads one: 600 s when the
+                // feed gave none, which is also the longest position the generator sends remote plays to.
+                engine.emitPrepared(duration: store.episode(id: identity.episodeID)?.duration ?? 600, identity: identity)
                 continue
             }
             if store.snapshotRevision == revision { return }
@@ -924,7 +976,6 @@ private final class SequenceApp {
     /// listener placed next, then each plan group's episodes, then the rest. Data that changes under the queue
     /// (an episode played, redated or unfollowed) reorders it as it lands.
     private func planViolation() -> String? {
-        guard !groups.plan.groupIDs.isEmpty else { return nil }
         let saved = store.session
         let ordered = planner.order(saved.queue, playing: saved.current)
         guard ordered != saved.queue else { return nil }
@@ -948,7 +999,7 @@ private final class SequenceApp {
     }
 
     /// Continue Listening leaves out played, queued and current episodes; New Releases, the library's new counts and
-    /// Queue to Catch Up agree with the new-episode rule, which leaves out listened and scheduled episodes.
+    /// Catch Up agree with the new-episode rule, which leaves out listened and scheduled episodes.
     private func homeViolation() -> String? {
         let followed = self.followed
         let queued = Set(queue)
@@ -986,31 +1037,45 @@ private final class SequenceApp {
                     + "\(String(describing: summary)), the library list \(String(describing: store.libraryList.recentUnplayedCountByFeed[feedID])) "
                     + "and New Releases \(release.map { "\(name($0.episode.id)) × \($0.count)" } ?? "nothing")"
             }
-            let catchUp = catchUpEpisodeIDs(feedID)
+            let catchUp = unscheduledCatchUpRun(feedID)
             if summary?.catchUp != catchUp.count {
                 return "[home] show \(show)'s catch-up count is \(String(describing: summary?.catchUp)), "
-                    + "Queue to Catch Up adds \(catchUp.map(name))"
+                    + "Catch Up covers \(catchUp.map(name))"
             }
         }
         return nil
     }
 
-    /// Playing another episode keeps the unfinished one when the new one came from Up Next or the listener chose to:
-    /// first in Up Next without a plan; with one, in the plan group that claims it, leading it; one no plan group
-    /// claims first among the rest while the plan plays everything else, else out of Up Next. Its progress is always
-    /// saved (unless a new listening pass replaced it).
+    /// Playing another episode puts the unfinished one back in Up Next only if it was started from there, where it
+    /// came from: the listener's first (ahead of the plan's sections when there is a plan), an automatic one leading
+    /// its plan group. One picked from elsewhere leaves. Its progress is always saved (unless a new listening pass
+    /// replaced it).
     private func interruptionViolation(_ interruption: Interruption) -> String? {
         guard current == interruption.target, !interruption.didReachEnd,
               !ProgressRules.isComplete(position: interruption.position, duration: interruption.duration) else { return nil }
         let previous = interruption.previous
-        if interruption.targetWasQueued || interruption.keepsInterrupted {
-            if let misplaced = interruptedPlacementViolation(previous) {
+        if interruption.fromUpNext {
+            if let misplaced = interruptedPlacementViolation(
+                previous, isAutomatic: interruption.isAutomatic, isCatchUp: interruption.isCatchUp
+            ) {
                 return "[interrupted] \(name(previous)) at \(interruption.position)s \(misplaced) in Up Next "
                     + "\(queue.map(name)) after playing \(name(interruption.target))"
             }
-            // The pass after the switch settled: a remote restart held back while it played applies at the switch.
-            if queue.contains(previous) {
-                interruptedAt[previous] = (interruption.position, store.episode(id: previous)?.listening.passID)
+            // A remote restart held back while it played applies at the switch, in a new listening pass, and starts
+            // it over: only an episode still in the pass it was left in resumes where it stopped.
+            let pass = store.episode(id: previous)?.listening.passID
+            if queue.contains(previous), pass == interruption.passID {
+                interruptedAt[previous] = (interruption.position, pass)
+            }
+        } else if queue.contains(previous) {
+            // An episode picked from outside Up Next comes back only as a catch-up's row (the oldest unplayed since
+            // its start, listened to or not) or as a source's own entry (unlistened and wanted).
+            let isUnlistened = store.episode(id: previous).map { !RecentEpisodeRules.isListened($0) } ?? false
+            let isRow = groups.plan.catchUps.contains { $0.episodeID == previous }
+            let isSourcesEntry = groups.plan.automaticEpisodeIDs.contains(previous) && wanted(previous)
+            guard isRow || (isUnlistened && isSourcesEntry) else {
+                return "[interrupted] \(name(previous)) at \(interruption.position)s, picked from outside Up Next, "
+                    + "stayed in Up Next \(queue.map(name)) after playing \(name(interruption.target))"
             }
         }
         let saved = store.episode(id: previous)
@@ -1021,11 +1086,27 @@ private final class SequenceApp {
         return nil
     }
 
-    /// What is wrong with where a kept interrupted episode ended up; nil when it is where the rule puts it.
-    private func interruptedPlacementViolation(_ previous: EpisodeID) -> String? {
+    /// What is wrong with where an episode put back in Up Next ended up; nil when it is where the rule puts it.
+    private func interruptedPlacementViolation(
+        _ previous: EpisodeID, isAutomatic: Bool, isCatchUp: Bool
+    ) -> String? {
         let plan = groups.plan
-        guard !plan.groupIDs.isEmpty else { return queue.first == previous ? nil : "isn't first" }
         let laidOut = planner.layout(upcoming: queue)
+        if isCatchUp {
+            // It becomes the row again, as long as the catch-up lasts and it still qualifies.
+            guard let catchUp = plan.catchUps.first(where: { $0.feedID == previous.feedID }) else { return nil }
+            let qualifies = store.episode(id: previous).map {
+                !$0.isPlayed && ($0.publicationDate ?? .distantPast) >= catchUp.start
+            } ?? false
+            return !qualifies || queue.contains(previous) ? nil : "isn't the catch-up's row"
+        }
+        guard isAutomatic else {
+            // The listener's own entry goes back to the top: first in the queue, or ahead of the plan's sections.
+            let first = plan.groupIDs.isEmpty ? queue.first : laidOut.head.first
+            return first == previous ? nil : "isn't first"
+        }
+        // A source's entry that no source wants after all leaves with the next reconcile.
+        if !queue.contains(previous) { return wanted(previous) ? "left although a source still wants it" : nil }
         if laidOut.head.contains(previous) { return "is in the Playing Next head" }
         if let owner = planOwner(of: previous) {
             guard laidOut.groupID(for: previous) == owner else { return "isn't in its plan group" }
@@ -1034,8 +1115,85 @@ private final class SequenceApp {
             let first = laidOut.sections.first { $0.groupID == owner }?.items.first
             return playingOwner == owner || first == previous ? nil : "doesn't lead its plan group"
         }
-        if plan.afterPlan == .stop { return queue.contains(previous) ? "stayed although the plan stops" : nil }
-        return laidOut.rest.first == previous ? nil : "isn't first among the rest"
+        // Everything else carries on after the playing episode when that is Everything else's too, like a group.
+        if plan.playing?.owner == .automatic, let current, planOwner(of: current, asUnplayed: true) == nil { return nil }
+        let automatic = Set(plan.automaticEpisodeIDs)
+        return laidOut.rest.first { automatic.contains($0) } == previous ? nil : "isn't first among Everything else's"
+    }
+
+    /// The plan records the playing episode as started from Up Next exactly when it was.
+    private func playingViolation() -> String? {
+        let recorded = groups.plan.playing?.episodeID
+        guard recorded == startedFromUpNext else {
+            return "[playing] the plan records \(name(recorded)) as started from Up Next, it was \(name(startedFromUpNext))"
+        }
+        return nil
+    }
+
+    /// Sources keep Up Next current: every automatic entry is wanted by a source, and every new episode a source
+    /// wants, that the listener didn't remove and isn't playing, is queued. Both hold after the reconcile that
+    /// follows every action.
+    private func sourcesViolation() -> String? {
+        let plan = groups.plan
+        for id in plan.automaticEpisodeIDs where queue.contains(id) && !wanted(id) {
+            return "[sources] \(name(id)) is an automatic entry of Up Next \(queue.map(name)) that no source wants "
+                + "(plan \(plan.groupIDs.count) groups, \(plan.afterPlan == .stop ? "stop" : "everything else"))"
+        }
+        let removed = Set(plan.removedEpisodeIDs)
+        let queued = Set(queue)
+        for feedID in followed {
+            for id in store.feedSummaries[feedID]?.unlistenedRecent ?? []
+            where id != current && !queued.contains(id) && !removed.contains(id) && wanted(id) {
+                return "[sources] \(name(id)) is new and wanted by a source but isn't in Up Next \(queue.map(name)) "
+                    + "(plan \(plan.groupIDs.count) groups, \(plan.afterPlan == .stop ? "stop" : "everything else"))"
+            }
+        }
+        return nil
+    }
+
+    /// Each catch-up's row is the oldest unplayed episode since its start (or it waits for the last one to finish
+    /// playing), and is queued.
+    private func catchUpViolation() -> String? {
+        let plan = groups.plan
+        for catchUp in plan.catchUps {
+            guard let expected = catchUpRow(catchUp) else {
+                if plan.playing?.owner == .catchUp(catchUp.feedID) { continue }
+                return "[catchup] show \(feedIDs.firstIndex(of: catchUp.feedID) ?? -1)'s catch-up has nothing left to "
+                    + "play but is still going"
+            }
+            guard catchUp.episodeID == expected, queue.contains(expected) else {
+                return "[catchup] show \(feedIDs.firstIndex(of: catchUp.feedID) ?? -1)'s row is \(name(catchUp.episodeID)), "
+                    + "queued: \(catchUp.episodeID.map(queue.contains) ?? false), the oldest unplayed is \(name(expected)) "
+                    + "(Up Next \(queue.map(name)))"
+            }
+        }
+        return nil
+    }
+
+    /// Whether a source wants the episode: the first plan group holding its followed podcast must admit it; a podcast
+    /// in no plan group is Everything else's while Up Next plays everything else.
+    private func wanted(_ id: EpisodeID) -> Bool {
+        guard followed.contains(id.feedID), let episode = store.episode(id: id),
+              !groups.plan.catchUps.contains(where: { $0.feedID == id.feedID }),
+              let guid = store.podcasts.first(where: { $0.feedID == id.feedID })?.podcastGUID else { return false }
+        let candidate = GroupCandidate(
+            item: id, podcastKey: guid, publicationDate: episode.publicationDate, duration: episode.duration,
+            isPlayed: episode.isPlayed, episodeType: episode.episodeType
+        )
+        let plan = groups.plan
+        let planned = plan.groupIDs.compactMap { groups.group(id: $0) }.filter { $0.podcastGUIDs.contains(guid) }
+        // A Per podcast limit keeps an episode only among the podcast's newest few, played or not.
+        let newest = store.feedSummaries[id.feedID]?.newest ?? []
+        func withinLimit(_ limit: Int?) -> Bool { limit.map { newest.prefix($0).contains(id) } ?? true }
+        if !planned.isEmpty {
+            return planned.contains {
+                GroupRules.admits(candidate, rules: $0.rules, now: clock.now)
+                    && withinLimit($0.rules.filters.perPodcastLimit)
+            }
+        }
+        return plan.afterPlan == .playEverythingElse
+            && GroupRules.admits(candidate, rules: plan.everythingElseRules, now: clock.now)
+            && withinLimit(plan.everythingElseRules.filters.perPodcastLimit)
     }
 
     /// The first plan group that holds the episode's followed podcast and admits it; `asUnplayed` judges it as the

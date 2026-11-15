@@ -40,6 +40,9 @@ struct QueueView: View {
             .sheet(isPresented: $viewModel.showsGroups) {
                 GroupsSheet()
             }
+            .sheet(isPresented: $viewModel.showsEverythingElseSettings) {
+                EverythingElseSettingsView()
+            }
             // A centered alert, not a confirmation dialog: on iOS 26 that is a popover pointing at the menu button.
             .alert("Clear Up Next?", isPresented: $viewModel.confirmingClear) {
                 Button("Clear", role: .destructive) {
@@ -86,6 +89,8 @@ struct QueueView: View {
                 .padding(.horizontal, 32)
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("queue.caughtUp")
+                thenRow(layout: layout)
+                    .padding(.top, 16)
                 Spacer(minLength: 0)
                 if layout.total > 0 {
                     Button {
@@ -109,11 +114,14 @@ struct QueueView: View {
         } else if player.queue.isEmpty {
             VStack(spacing: 0) {
                 groupsBar(bar)
-                ContentUnavailableView(
-                    "Up Next Is Empty",
-                    systemImage: "text.line.first.and.arrowtriangle.forward",
-                    description: Text("Episodes you add to Up Next will appear here.")
-                )
+                ContentUnavailableView {
+                    Label("Up Next Is Empty", systemImage: "text.line.first.and.arrowtriangle.forward")
+                } description: {
+                    Text("Episodes you add to Up Next will appear here.")
+                } actions: {
+                    thenRow(layout: layout)
+                        .frame(maxWidth: 420)
+                }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .accessibilityIdentifier("queue.empty")
             }
@@ -128,6 +136,27 @@ struct QueueView: View {
             .font(.subheadline)
             .foregroundStyle(.secondary)
             .accessibilityIdentifier("queue.subtitle")
+    }
+
+    /// The Then row: what follows the play order, or where new episodes go without one. Always on Up Next.
+    private func thenRow(layout: QueuePlanLayout) -> some View {
+        PlanEndRow(
+            mode: viewModel.thenRowMode(layout: layout, groups: groups),
+            stopsAfterPlan: !layout.playsEverythingElse,
+            onOpenSettings: { [viewModel] in viewModel.showsEverythingElseSettings = true },
+            onChange: { [planner] stops in
+                withAnimation(.snappy) { planner.setAfterPlan(stops ? .stop : .playEverythingElse) }
+            }
+        )
+        .equatable()
+    }
+
+    private func thenListRow(layout: QueuePlanLayout) -> some View {
+        thenRow(layout: layout)
+            .listRowInsets(EdgeInsets())
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+            .moveDisabled(true)
     }
 
     @ViewBuilder
@@ -183,6 +212,10 @@ struct QueueView: View {
 
     @ViewBuilder
     private func rows(layout: QueuePlanLayout) -> some View {
+        // Without a play order the Then row leads the list; with one it follows the sections.
+        if !layout.hasPlan {
+            thenListRow(layout: layout)
+        }
         if !layout.head.isEmpty {
             sectionHeader(
                 PlanSectionHeader(
@@ -212,17 +245,8 @@ struct QueueView: View {
                     .moveDisabled(true)
             }
         }
-        if layout.hasPlan, let last = layout.lastGroupName {
-            PlanEndRow(
-                lastGroupName: last,
-                stopsAfterPlan: layout.stopsAfterPlan,
-                onChange: { [planner] stops in planner.setAfterPlan(stops ? .stop : .playEverythingElse) }
-            )
-            .equatable()
-            .listRowInsets(EdgeInsets())
-            .listRowSeparator(.hidden)
-            .listRowBackground(Color.clear)
-            .moveDisabled(true)
+        if layout.hasPlan {
+            thenListRow(layout: layout)
         }
         if !layout.rest.isEmpty {
             if layout.hasPlan {
@@ -236,11 +260,18 @@ struct QueueView: View {
                     )
                 )
             }
-            ForEach(layout.rest) { entry in
+            // The listener's rows move; Everything else's follow them in the order its rules give.
+            ForEach(layout.rest.prefix(layout.movableRestCount)) { entry in
                 queueRow(entry, layout: layout, isPlanned: false)
             }
             .onMove { source, destination in
-                viewModel.moveRest(from: source, to: destination, rest: layout.rest, player: player)
+                viewModel.moveRest(
+                    from: source, to: destination, rest: Array(layout.rest.prefix(layout.movableRestCount)), player: player
+                )
+            }
+            ForEach(layout.rest.dropFirst(layout.movableRestCount)) { entry in
+                queueRow(entry, layout: layout, isPlanned: true)
+                    .moveDisabled(true)
             }
         }
     }
@@ -259,7 +290,7 @@ struct QueueView: View {
         let row = entry.row
         return UpNextEpisodeRow(
             row: row,
-            subtitle: viewModel.queueSubtitle(for: row, libraryStore: libraryStore),
+            subtitle: viewModel.queueSubtitle(for: row, libraryStore: libraryStore, plan: groups.plan),
             isEditing: viewModel.editMode.isEditing,
             identifier: viewModel.queueIdentifier(for: row.episodeID),
             position: entry.index + 1,
@@ -279,7 +310,8 @@ struct QueueView: View {
             openEpisode: { push(AppShellViewModel.EpisodeRoute(episodeID: row.episodeID)) },
             openPodcast: { push(AppShellViewModel.PodcastRoute(feedID: row.episodeID.feedID)) },
             isPlanned: isPlanned,
-            moveFloor: layout.restFloor
+            moveFloor: layout.restFloor,
+            moveCeiling: layout.restCeiling
         )
         .listRowInsets(EdgeInsets())
     }
@@ -358,11 +390,13 @@ extension View {
         openEpisode: @escaping () -> Void,
         openPodcast: @escaping () -> Void,
         isPlanned: Bool = false,
-        moveFloor: Int = 0
+        moveFloor: Int = 0,
+        moveCeiling: Int? = nil
     ) -> some View {
-        // A plan group's rules order its rows, so they never move; everything else moves below the plan.
+        // A plan group's rules order its rows, so they never move; everything else moves below the plan, above
+        // Everything else's own rows.
         let canMoveUp = !isPlanned && index > moveFloor
-        let canMoveDown = !isPlanned && index < player.queue.count - 1
+        let canMoveDown = !isPlanned && index < (moveCeiling ?? player.queue.count - 1)
         let isPending = episodeActions.pendingPlayedMutations.contains(row.episodeID)
         let togglePlayed = { viewModel.setPlayed(row.episodeID, isPlayed: !isPlayed, actions: episodeActions) }
         let playedIdentifier = isPlayed ? "queue.markUnplayed" : "queue.markPlayed"
@@ -604,4 +638,3 @@ struct QueueToolbar: ToolbarContent {
     }
 }
 #endif
-

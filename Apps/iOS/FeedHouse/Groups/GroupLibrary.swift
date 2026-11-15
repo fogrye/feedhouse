@@ -24,8 +24,11 @@ final class GroupLibrary {
     /// write would replace what a newer build or iCloud holds, so group changes are refused until a reload reads
     /// the stored value again.
     private(set) var groupsAreReadOnly: Bool
+    /// True when the stored plan came from a build that didn't record where Up Next entries came from.
+    @ObservationIgnored private(set) var planPredatesOwners: Bool
 
     init(defaults: UserDefaults = .standard) {
+        self.planPredatesOwners = GroupPreferences.migrateStoredPlan(in: defaults)
         self.defaults = defaults
         let stored = GroupPreferences.decodeStoredGroups(defaults.data(forKey: GroupPreferences.groupsKey))
         self.groups = stored.groups
@@ -167,9 +170,15 @@ final class GroupLibrary {
         var seenHead = Set<EpisodeID>()
         result.headEpisodeIDs = result.groupIDs.isEmpty
             ? [] : plan.headEpisodeIDs.filter { seenHead.insert($0).inserted }
+        // Everything else leads with an interrupted episode of its own, so these outlive the plan's groups.
         var seenInterrupted = Set<EpisodeID>()
-        result.interruptedEpisodeIDs = result.groupIDs.isEmpty
-            ? [] : plan.interruptedEpisodeIDs.filter { seenInterrupted.insert($0).inserted }
+        result.interruptedEpisodeIDs = plan.interruptedEpisodeIDs.filter { seenInterrupted.insert($0).inserted }
+        var seenAutomatic = Set<EpisodeID>()
+        result.automaticEpisodeIDs = plan.automaticEpisodeIDs.filter { seenAutomatic.insert($0).inserted }
+        var seenRemoved = Set<EpisodeID>()
+        result.removedEpisodeIDs = plan.removedEpisodeIDs.filter { seenRemoved.insert($0).inserted }
+        var seenCatchUps = Set<FeedID>()
+        result.catchUps = plan.catchUps.filter { seenCatchUps.insert($0.feedID).inserted }
         return result
     }
 

@@ -565,6 +565,39 @@ final class LibraryStoreIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testAFeedsNewestEpisodesAreItsTenNewestPlayedOrNotAndLatestIsTheirFirstFive() async throws {
+        let (store, feedID, _) = try await libraryBeyondThePoolLimits()
+        let expected = RecentEpisodeRules.newestFirst(store.allEpisodes.filter { $0.id.feedID == feedID })
+            .prefix(RecentEpisodes.newestPerFeed).map(\.element.id)
+
+        XCTAssertEqual(store.feedSummaries[feedID]?.newest, Array(expected))
+        XCTAssertEqual(store.feedSummaries[feedID]?.latest, Array(expected.prefix(RecentEpisodes.latestPerFeed)))
+    }
+
+    @MainActor
+    func testEpisodesInFeedMatchTheFeedAfterARefreshAddsEpisodes() async throws {
+        let store = try await LibraryStore.open(inMemory: true)
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        var feeds: [FeedID] = []
+        for (slug, count) in [("a", 4), ("b", 7), ("c", 1), ("d", 5)] {
+            let outcome = try await store.follow(episodicPodcast(slug: slug, count: count, start: start))
+            feeds.append(try XCTUnwrap(outcome.newFeedID))
+        }
+        // A refresh adds episodes to one feed: the library is patched, not rebuilt.
+        try await store.commitFeedRefresh(
+            feedID: feeds[1], outcome: .modified(episodicPodcast(slug: "b", count: 9, start: start), FeedResponseMetadata()),
+            at: start, alertsAuthorized: false
+        )
+
+        // The feeds' run of the library is the same for the first and last by feed ID, and every one between.
+        for feedID in feeds.sorted(by: { $0.rawValue < $1.rawValue }) {
+            XCTAssertEqual(Array(store.episodes(inFeed: feedID)), store.allEpisodes.filter { $0.id.feedID == feedID })
+        }
+        XCTAssertEqual(store.episodes(inFeed: feeds[1]).count, 9)
+        XCTAssertTrue(store.episodes(inFeed: FeedID(rawValue: "no-such-feed")).isEmpty)
+    }
+
+    @MainActor
     func testOldQueuedAndDownloadedEpisodesAreInThePool() async throws {
         let (store, feedID, _) = try await libraryBeyondThePoolLimits()
         let pool = Set(store.recentEpisodeIDs)

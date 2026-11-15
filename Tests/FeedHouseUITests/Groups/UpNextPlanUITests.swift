@@ -1,8 +1,8 @@
 import XCTest
 
 final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
-    /// Tech News then Interviews on the Up Next bar lay the queue out in that order; "Stop after" turns the rest into
-    /// "Not in your plan".
+    /// Tech News then Interviews on the Up Next bar lay the queue out in that order and fill their sections with what
+    /// their rules admit; the rest is "Not in your plan" until the Then row plays everything else.
     @MainActor
     func testWhatHappensWhenGroupsAreChosenInOrderOnTheUpNextBar() {
         launchGroups()
@@ -39,13 +39,13 @@ final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
                 "✕ leads the chosen groups"
             )
             waitForLabel(
-                app.staticTexts["queue.subtitle"], equalTo: "14 episodes · 12 h 26 m"
+                app.staticTexts["queue.subtitle"], equalTo: "8 episodes · 6 h 13 m"
             )
 
             let sequence = queueSequence()
             XCTAssertEqual(
                 sequence.filter { $0.hasPrefix("section:") },
-                ["section:Tech News", "section:Interviews", "section:everythingElse"]
+                ["section:Tech News", "section:Interviews", "section:notInPlan"]
             )
             // Decoder's 54-minute episode fits Tech News' 60-minute filter. Interviews are oldest first and take
             // turns across podcasts: Design Matters, then Longform, then Design Matters' remaining episodes.
@@ -53,38 +53,39 @@ final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
                 sequence,
                 [
                     "section:Tech News", "row:decoder-08", "section:Interviews", "row:designmatters-07",
-                    "row:longform-10", "row:designmatters-08", "row:designmatters-09", "section:everythingElse"
+                    "row:longform-10", "row:designmatters-08", "row:designmatters-09", "section:notInPlan"
                 ]
             )
-            // Episodes over an hour fail the Tech News filter, so they play with everything else.
+            // Episodes over an hour fail the Tech News filter, so they aren't in the plan.
             for guid in ["vergecast-08", "vergecast-07", "hardfork-07"] {
-                assertOrder(sequence, ["section:everythingElse", "row:\(guid)"])
+                assertOrder(sequence, ["section:notInPlan", "row:\(guid)"])
             }
             plannedRows = Set(sequence.filter { $0.hasPrefix("row:") })
             XCTAssertGreaterThanOrEqual(plannedRows.count, 9)
         }
 
-        step("Stopping after the plan replaces Everything else with Not in your plan") {
+        step("Playing everything else replaces Not in your plan with Everything else") {
             let after = element("queue.plan.after")
             scrollQueue(to: after)
             XCTAssertEqual(after.label, "After Interviews")
-            XCTAssertEqual(after.value as? String, "Play everything else")
+            XCTAssertEqual(after.value as? String, "Stop playing")
             after.tap()
-            tapMenuChoice("Stop after Interviews")
-            waitUntil("After the plan should read Stop playing") {
-                self.element("queue.plan.after").value as? String == "Stop playing"
+            tapMenuChoice("Play everything else")
+            waitUntil("After the plan should read Play everything else") {
+                self.element("queue.plan.after").value as? String == "Play everything else"
             }
-            let notInPlan = element("queue.plan.section.notInPlan")
-            scrollQueue(to: notInPlan)
-            XCTAssertTrue(notInPlan.label.hasPrefix("Not in your plan"), notInPlan.label)
-            XCTAssertFalse(element("queue.plan.section.everythingElse").exists)
+            let everythingElse = element("queue.plan.section.everythingElse")
+            scrollQueue(to: everythingElse)
+            XCTAssertTrue(everythingElse.exists)
+            XCTAssertFalse(element("queue.plan.section.notInPlan").exists)
             scrollQueueToTop()
-            waitForLabel(app.staticTexts["queue.subtitle"], equalTo: "8 episodes · 6 h 13 m")
+            // The six the listener queued, plus the three more Everything else's rules admit.
+            waitForLabel(app.staticTexts["queue.subtitle"], equalTo: "17 episodes · 14 h 29 m")
         }
     }
 
-    /// The plan, including Stop after it, survives a relaunch; ✕ clears it with Undo, and ⋯ Clear Play Order clears it
-    /// keeping every episode.
+    /// The plan, including Stop after it, survives a relaunch; ✕ clears it with Undo, and ⋯ Clear Play Order takes the
+    /// groups' own episodes back out of Up Next, keeping the listener's.
     @MainActor
     func testWhatHappensToThePlanAfterARelaunchAndWhenItIsCleared() {
         launchGroups("--feedhouse-groups-plan")
@@ -92,7 +93,7 @@ final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
         step("Stopping after the plan changes the sentence") {
             openUpNext()
             waitForLabel(
-                app.staticTexts["queue.subtitle"], equalTo: "9 episodes · 9 h 14 m"
+                app.staticTexts["queue.subtitle"], equalTo: "14 episodes · 10 h 27 m"
             )
             let after = element("queue.plan.after")
             scrollQueue(to: after)
@@ -106,7 +107,7 @@ final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
         step("The plan survives a relaunch") {
             relaunchPreservingState()
             openUpNext()
-            waitForLabel(app.staticTexts["queue.subtitle"], equalTo: "3 episodes · 3 h 1 m")
+            waitForLabel(app.staticTexts["queue.subtitle"], equalTo: "8 episodes · 6 h 13 m")
             waitForSelection(chip("Tech News"), true)
             waitForSelection(chip("Interviews"), true)
             XCTAssertTrue(clearPlanButton.exists)
@@ -121,25 +122,27 @@ final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
             XCTAssertTrue(clearPlanButton.waitForNonExistence(timeout: 5), "✕ leaves with the plan")
             XCTAssertFalse(chip("Tech News").isSelected)
             element("queue.plan.undoToast.undo").tap()
-            waitForLabel(app.staticTexts["queue.subtitle"], equalTo: "3 episodes · 3 h 1 m")
+            waitForLabel(app.staticTexts["queue.subtitle"], equalTo: "8 episodes · 6 h 13 m")
             waitForSelection(chip("Tech News"), true)
             waitForSelection(chip("Interviews"), true)
             XCTAssertTrue(clearPlanButton.waitForExistence(timeout: 5))
         }
 
-        step("Clear Play Order in ⋯ clears the plan and keeps every episode") {
-            let before = Set(queueSequence().filter { $0.hasPrefix("row:") })
-            XCTAssertGreaterThanOrEqual(before.count, 9)
+        step("Clear Play Order in ⋯ clears the plan and takes the groups' episodes back, keeping the listener's") {
+            // Stopping after the plan left only the listener's entries under Not in your plan.
+            let before = queueSequence()
+            let listeners = Set(before.drop { $0 != "section:notInPlan" }.filter { $0.hasPrefix("row:") })
+            XCTAssertEqual(listeners.count, 3, "\(before)")
             app.buttons["queue.more"].tap()
             let clear = app.buttons["queue.clearPlan"]
             XCTAssertTrue(clear.waitForExistence(timeout: 5), "Missing Clear Play Order")
             clear.tap()
             XCTAssertTrue(clearPlanButton.waitForNonExistence(timeout: 5), "✕ leaves with the plan")
             XCTAssertFalse(chip("Tech News").isSelected)
-            waitForLabel(app.staticTexts["queue.subtitle"], equalTo: "9 episodes · 9 h 14 m")
+            waitForLabel(app.staticTexts["queue.subtitle"], equalTo: "3 episodes · 2 h 11 m")
             let sequence = queueSequence()
             XCTAssertTrue(sequence.filter { $0.hasPrefix("section:") }.isEmpty, "\(sequence)")
-            XCTAssertEqual(Set(sequence.filter { $0.hasPrefix("row:") }), before)
+            XCTAssertEqual(Set(sequence.filter { $0.hasPrefix("row:") }), listeners)
         }
 
         step("Clearing Up Next leaves an empty Up Next without the groups bar") {
@@ -257,6 +260,37 @@ final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
         }
     }
 
+    /// Without a play order the Then row decides where new episodes go, and its menu opens Everything Else Settings.
+    @MainActor
+    func testWhatHappensWhenNewEpisodesAreAddedWithoutAPlayOrder() {
+        launchGroups()
+        openUpNext()
+
+        let subtitle = app.staticTexts["queue.subtitle"]
+        var waiting = ""
+        step("The Then row says new episodes wait in New Releases") {
+            let after = element("queue.plan.after")
+            XCTAssertTrue(after.waitForExistence(timeout: 5), "Missing the Then row")
+            XCTAssertEqual(after.label, "New episodes")
+            XCTAssertEqual(after.value as? String, "Wait in New Releases")
+            waiting = subtitle.label
+        }
+
+        step("Add to Up Next brings the new episodes in") {
+            element("queue.plan.after").tap()
+            tapMenuChoice("Add to Up Next")
+            waitUntil("Up Next should grow") { subtitle.label != waiting }
+            XCTAssertEqual(element("queue.plan.after").value as? String, "Add to Up Next")
+        }
+
+        step("Everything Else Settings opens from the same menu") {
+            element("queue.plan.after").tap()
+            tapMenuChoice("Everything Else Settings")
+            XCTAssertTrue(element("everythingElse.episodeOrder").waitForExistence(timeout: 5))
+            element("everythingElse.done").tap()
+        }
+    }
+
     /// The player's Up Next panel shows the group sections without a plan sentence; the mini player says "from <Group>"
     /// only while the playing episode belongs to a plan group.
     @MainActor
@@ -314,7 +348,7 @@ final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
             attachScreenshot(named: "Interrupted Hard Fork back in Tech News")
         }
 
-        step("Playing Tech News' Decoder episode says “from Tech News”; Sidewalk bumps leads everything else") {
+        step("Playing Tech News' Decoder episode says “from Tech News”; Sidewalk bumps goes back on top") {
             let play = app.buttons["Play The platform and its people now"]
             scrollQueue(to: play)
             play.tap()
@@ -322,11 +356,11 @@ final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
 
             let interrupted = app.buttons["Play Sidewalk bumps now"]
             scrollQueue(to: interrupted)
-            let everythingElse = element("queue.plan.section.everythingElse")
-            XCTAssertTrue(everythingElse.waitForExistence(timeout: 5))
-            XCTAssertLessThan(everythingElse.frame.minY, interrupted.frame.minY)
-            XCTAssertLessThan(interrupted.frame.minY - everythingElse.frame.maxY, 60, "First among everything else")
-            attachScreenshot(named: "Interrupted Sidewalk bumps first in Everything else")
+            let playingNext = element("queue.plan.section.playingNext")
+            XCTAssertTrue(playingNext.waitForExistence(timeout: 5))
+            XCTAssertLessThan(playingNext.frame.minY, interrupted.frame.minY)
+            XCTAssertLessThan(interrupted.frame.minY - playingNext.frame.maxY, 60, "First in Playing Next")
+            attachScreenshot(named: "Interrupted Sidewalk bumps first in Playing Next")
         }
 
         step("Playing Hard Fork, Tech News' last queued episode, keeps the interrupted Decoder in Tech News") {
@@ -342,7 +376,8 @@ final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
             XCTAssertLessThan(techNews.frame.minY, interrupted.frame.minY)
             XCTAssertLessThan(interrupted.frame.minY - techNews.frame.maxY, 60, "First in Tech News")
             scrollQueueToTop()
-            XCTAssertTrue(chip("Tech News").label.hasPrefix("Tech News, number 1 in plan, 1"), chip("Tech News").label)
+            // Decoder, back in its group, and the three more episodes the group's rules admit.
+            XCTAssertTrue(chip("Tech News").label.hasPrefix("Tech News, number 1 in plan, 4"), chip("Tech News").label)
             attachScreenshot(named: "Interrupted Decoder stays in Tech News")
         }
 

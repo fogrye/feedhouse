@@ -17,7 +17,7 @@ final class EpisodeActions {
         guard pendingPlayedMutations.insert(episodeID).inserted else { return }
         defer { pendingPlayedMutations.remove(episodeID) }
         try await library.setPlayed(episodeID, isPlayed: isPlayed)
-        if isPlayed { player.removeQueue(episodeID) }
+        if isPlayed { player.withdrawFromQueue([episodeID]) }
     }
 
     /// Fire-and-forget for screens; each keeps its own failure flag and alert.

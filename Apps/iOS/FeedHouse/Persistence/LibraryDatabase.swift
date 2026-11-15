@@ -2590,10 +2590,6 @@ actor LibraryDatabase {
             }
             for episode in rows where !previousIDs.contains(episode.stableID) {
                 result.newEpisodes += 1
-                if let published = episode.publicationDate, let newestPublished, published > newestPublished,
-                   episode.furthestProgress == 0, episode.playedState != true {
-                    result.newEpisodeIDs.append(Self.episodeID(episode))
-                }
                 guard baselineReady && notificationsEnabled && alertsAuthorized
                     && episode.furthestProgress == 0 && episode.playedState != true
                     && (episode.publicationDate == nil || newestPublished == nil

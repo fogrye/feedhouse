@@ -4,7 +4,11 @@ import SwiftUI
 struct HistoryView: View {
     let onPlaybackDockScroll: @MainActor @Sendable (PlaybackDockScrollDirection) -> Void
 
-    init(onPlaybackDockScroll: @escaping @MainActor @Sendable (PlaybackDockScrollDirection) -> Void = { _ in }) {
+    init(
+        filter: HistoryViewModel.Filter = .all,
+        onPlaybackDockScroll: @escaping @MainActor @Sendable (PlaybackDockScrollDirection) -> Void = { _ in }
+    ) {
+        _viewModel = State(initialValue: HistoryViewModel(filter: filter))
         self.onPlaybackDockScroll = onPlaybackDockScroll
     }
 

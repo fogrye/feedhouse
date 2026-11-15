@@ -1,10 +1,10 @@
 import XCTest
 
-/// Playback controls the listener reaches on screen. What a relaunch restores, and what removing the interrupted
-/// episode does to the queue, are PlaybackRestartScenarioTests, PlaybackControllerTests and RestorationUITests.
+/// Playback controls the listener reaches on screen. What a relaunch restores, and what removing the episode left
+/// for another does to the queue, are PlaybackRestartScenarioTests, PlaybackControllerTests and RestorationUITests.
 final class PlaybackJourneyUITests: FeedHouseUITestCase, @unchecked Sendable {
     @MainActor
-    func testPlayNowFromUpNextKeepsInterruptedEpisodeAheadInEveryQueueSurface() {
+    func testPlayNowFromUpNextPutsTheEpisodeItLeftBackOnTopInEveryQueueSurface() {
         app.launchArguments = ["--feedhouse-gpodder-connected"]
         step("Launch with A playing and B, C queued") {
             launch(scenario: "populated")
@@ -12,18 +12,27 @@ final class PlaybackJourneyUITests: FeedHouseUITestCase, @unchecked Sendable {
             assertCurrentEpisode(title: "First Coordinates", paused: true)
         }
 
-        step("Select C from Up Next and keep interrupted A ahead of B") {
+        step("Select B from Up Next: A was picked from outside Up Next, so it leaves") {
             // Only the row's Next control plays; the rest of the row opens episode details.
+            let second = app.buttons["Play Second Bearings now"]
+            XCTAssertTrue(second.waitForExistence(timeout: 5))
+            XCTAssertTrue(second.isHittable)
+            second.tap()
+            assertQueue(["atlas-003"], on: .upNext)
+            assertSelectedEpisode(title: "Second Bearings")
+        }
+
+        step("Select C from Up Next: B came from Up Next, so it goes back on top") {
             let third = app.buttons["Play Third Horizon now"]
             XCTAssertTrue(third.waitForExistence(timeout: 5))
             XCTAssertTrue(third.isHittable)
             third.tap()
-            assertQueue(["atlas-001", "atlas-002"], on: .upNext)
+            assertQueue(["atlas-002"], on: .upNext)
             assertSelectedEpisode(title: "Third Horizon")
         }
 
-        step("Inspect the same interrupted queue in the expanded player") {
-            assertQueue(["atlas-001", "atlas-002"], on: .expandedPlayer)
+        step("Inspect the same queue in the expanded player") {
+            assertQueue(["atlas-002"], on: .expandedPlayer)
             XCTAssertTrue(app.staticTexts["Third Horizon"].waitForExistence(timeout: 5))
         }
 

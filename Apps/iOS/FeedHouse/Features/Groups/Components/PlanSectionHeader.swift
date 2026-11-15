@@ -65,23 +65,64 @@ struct PlanSectionHeader: View, Equatable {
     }
 }
 
-/// "After <last group>" with the tinted pull-down that decides what plays once the plan ends
+/// The Then row: "After <last group>" with the tinted pull-down that decides what plays once the plan ends, or with
+/// no play order "New episodes" with the pull-down that decides where they go
 /// (Sketch "Plan End Row", "/Stop", and the compact "Player/Plan End Row").
 struct PlanEndRow: View, Equatable {
-    /// The last group in the plan.
-    let lastGroupName: String
+    enum Mode: Equatable {
+        /// The plan has groups: what plays once the last one has played.
+        case afterPlan(lastGroupName: String)
+        /// No play order: whether new episodes join Up Next or wait in New Releases.
+        case newEpisodes
+    }
+
+    let mode: Mode
+    /// `true` is the stopping choice: "Stop playing" after the plan, "Wait in New Releases" for new episodes.
     let stopsAfterPlan: Bool
     /// The player's queue panel uses the tighter 44 pt row.
     var isCompact = false
     var accessibilityIdentifier = "queue.plan.after"
-    /// Receives `true` to stop after the plan, `false` to play everything else.
+    /// Adds "Everything Else Settings" to the menu; `nil` leaves it out.
+    var onOpenSettings: (() -> Void)?
+    /// Receives `true` for the stopping choice, `false` for the other.
     let onChange: (Bool) -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     nonisolated static func == (lhs: PlanEndRow, rhs: PlanEndRow) -> Bool {
-        lhs.lastGroupName == rhs.lastGroupName && lhs.stopsAfterPlan == rhs.stopsAfterPlan
+        lhs.mode == rhs.mode && lhs.stopsAfterPlan == rhs.stopsAfterPlan
             && lhs.isCompact == rhs.isCompact && lhs.accessibilityIdentifier == rhs.accessibilityIdentifier
+            && (lhs.onOpenSettings == nil) == (rhs.onOpenSettings == nil)
+    }
+
+    private var title: String {
+        switch mode {
+        case .afterPlan(let name): "After \(name)"
+        case .newEpisodes: "New episodes"
+        }
+    }
+
+    private var pickerTitle: String {
+        switch mode {
+        case .afterPlan: "After the plan"
+        case .newEpisodes: "New episodes"
+        }
+    }
+
+    /// The two menu choices: the one that keeps going (`false`) and the one that stops (`true`).
+    private var options: (continues: String, stops: String) {
+        switch mode {
+        case .afterPlan(let name): ("Play everything else", "Stop after \(name)")
+        case .newEpisodes: ("Add to Up Next", "Wait in New Releases")
+        }
+    }
+
+    /// The choice shown in the capsule and read out as the row's value.
+    private var chosen: String {
+        switch mode {
+        case .afterPlan: stopsAfterPlan ? "Stop playing" : "Play everything else"
+        case .newEpisodes: stopsAfterPlan ? options.stops : options.continues
+        }
     }
 
     var body: some View {
@@ -89,7 +130,7 @@ struct PlanEndRow: View, Equatable {
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
             : AnyLayout(HStackLayout(spacing: 12))
         layout {
-            Text("After \(lastGroupName)")
+            Text(title)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
@@ -106,14 +147,19 @@ struct PlanEndRow: View, Equatable {
 
     private var pullDown: some View {
         Menu {
-            Picker("After the plan", selection: Binding(get: { stopsAfterPlan }, set: onChange)) {
-                Text("Play everything else").tag(false)
-                Text("Stop after \(lastGroupName)").tag(true)
+            Picker(pickerTitle, selection: Binding(get: { stopsAfterPlan }, set: onChange)) {
+                Text(options.continues).tag(false)
+                Text(options.stops).tag(true)
             }
             .pickerStyle(.inline)
+            if let onOpenSettings {
+                Divider()
+                Button("Everything Else Settings", systemImage: "slider.horizontal.3", action: onOpenSettings)
+                    .accessibilityIdentifier("queue.plan.everythingElseSettings")
+            }
         } label: {
             HStack(spacing: 4) {
-                Text(stopsAfterPlan ? "Stop playing" : "Play everything else")
+                Text(chosen)
                     .font(.subheadline.weight(.medium))
                     .lineLimit(1)
                 Image(systemName: "chevron.up.chevron.down")
@@ -125,8 +171,8 @@ struct PlanEndRow: View, Equatable {
             .background(AppTheme.softFill, in: Capsule())
             .contentShape(Capsule())
         }
-        .accessibilityLabel("After \(lastGroupName)")
-        .accessibilityValue(stopsAfterPlan ? "Stop playing" : "Play everything else")
+        .accessibilityLabel(title)
+        .accessibilityValue(chosen)
         .accessibilityIdentifier(accessibilityIdentifier)
     }
 }
@@ -220,14 +266,17 @@ private struct PlanHeaderPreviewContent: View {
         VStack(spacing: 0) {
             PlanSectionHeader(title: "Tech News", meta: "3 episodes · 2 h 8 m", order: 1)
             PlanSectionHeader(title: "Interviews", meta: "2 episodes · 48 m", order: 2)
-            PlanEndRow(lastGroupName: "Interviews", stopsAfterPlan: false, onChange: { _ in })
+            PlanEndRow(mode: .afterPlan(lastGroupName: "Interviews"), stopsAfterPlan: false, onChange: { _ in })
             PlanSectionHeader(title: "Everything else", meta: "4 episodes · 2 h 41 m", order: 3)
-            PlanEndRow(lastGroupName: "Interviews", stopsAfterPlan: true, onChange: { _ in })
+            PlanEndRow(mode: .afterPlan(lastGroupName: "Interviews"), stopsAfterPlan: true, onChange: { _ in })
             PlanSectionHeader(title: "Not in your plan", meta: "4 episodes · 2 h 41 m")
             Divider().padding(.vertical, 12)
             PlayerPlanHeader(count: 9, onClear: {})
             PlayerGroupHeader(title: "Tech News", meta: "3 ep · 2 h 8 m", order: 1)
-            PlanEndRow(lastGroupName: "Interviews", stopsAfterPlan: false, isCompact: true, onChange: { _ in })
+            PlanEndRow(
+                mode: .afterPlan(lastGroupName: "Interviews"), stopsAfterPlan: false, isCompact: true, onChange: { _ in }
+            )
+            PlanEndRow(mode: .newEpisodes, stopsAfterPlan: true, onOpenSettings: {}, onChange: { _ in })
         }
         .background(Color(uiColor: .systemGroupedBackground))
     }

@@ -7,12 +7,6 @@ enum PlaybackPreferences {
     /// A speed the listener dialled in that replaces the nearest preset in the speed dial.
     static let customRateKey = "playback.customRate"
     static let showTotalDurationKey = "playback.showTotalDuration"
-    /// Playing another episode moves the interrupted one to the front of the queue instead of dropping it.
-    static let keepInterruptedEpisodeKey = "playback.keepInterruptedEpisode"
-    /// Podcasts that override that setting, by `PodcastGUID`: their interrupted episode is always kept, or always
-    /// replaced.
-    static let keepInterruptedPodcastsKey = "playback.keepInterruptedPodcasts"
-    static let replaceInterruptedPodcastsKey = "playback.replaceInterruptedPodcasts"
     /// What the headphones' next and previous controls do; a `HeadphoneControls` raw value.
     static let headphoneControlsKey = "playback.headphoneControls"
 
@@ -25,33 +19,13 @@ enum PlaybackPreferences {
         defaults.string(forKey: headphoneControlsKey).flatMap(HeadphoneControls.init(rawValue:)) ?? .skip
     }
 
-    /// Whether playing an episode from outside Up Next queues the interrupted one: its podcast's own choice,
-    /// otherwise the setting.
-    static func keepsInterruptedEpisode(podcastGUID: String?, in defaults: UserDefaults = .standard) -> Bool {
-        podcastGUID.flatMap {
-            interruptedChoice(podcastGUID: $0, keeping: defaults.data(forKey: keepInterruptedPodcastsKey),
-                              replacing: defaults.data(forKey: replaceInterruptedPodcastsKey))
-        } ?? defaults.bool(forKey: keepInterruptedEpisodeKey)
-    }
+    /// Settings this build no longer has, removed from this device once.
+    static let retiredKeys = [
+        "playback.keepInterruptedEpisode", "playback.keepInterruptedPodcasts", "playback.replaceInterruptedPodcasts",
+    ]
 
-    /// A podcast's own choice: keep (`true`), replace (`false`), or follow the setting (`nil`). Takes the stored
-    /// lists so views binding them with `@AppStorage` can use it.
-    static func interruptedChoice(podcastGUID: String, keeping: Data?, replacing: Data?) -> Bool? {
-        if decodePodcasts(keeping).contains(podcastGUID) { return true }
-        if decodePodcasts(replacing).contains(podcastGUID) { return false }
-        return nil
-    }
-
-    static func setInterruptedChoice(_ keeps: Bool?, podcastGUID: String, in defaults: UserDefaults = .standard) {
-        for (key, choice) in [(keepInterruptedPodcastsKey, true), (replaceInterruptedPodcastsKey, false)] {
-            var podcasts = decodePodcasts(defaults.data(forKey: key))
-            if keeps == choice { podcasts.insert(podcastGUID) } else { podcasts.remove(podcastGUID) }
-            defaults.setSortedJSON(podcasts, forKey: key)
-        }
-    }
-
-    private static func decodePodcasts(_ data: Data?) -> Set<String> {
-        Set(data.flatMap { try? JSONDecoder().decode([String].self, from: $0) } ?? [])
+    static func removeRetiredKeys(in defaults: UserDefaults = .standard) {
+        for key in retiredKeys where defaults.object(forKey: key) != nil { defaults.removeObject(forKey: key) }
     }
 }
 
@@ -83,9 +57,6 @@ enum SyncedSettings {
         PlaybackPreferences.defaultRateKey,
         PlaybackPreferences.customRateKey,
         PlaybackPreferences.showTotalDurationKey,
-        PlaybackPreferences.keepInterruptedEpisodeKey,
-        PlaybackPreferences.keepInterruptedPodcastsKey,
-        PlaybackPreferences.replaceInterruptedPodcastsKey,
         PlaybackPreferences.headphoneControlsKey,
         NotificationPreferences.enabledPodcastsKey,
     ]).union(DownloadPreferences.syncedKeys).union(GroupPreferences.syncedKeys)
@@ -95,7 +66,6 @@ enum SyncedSettings {
     /// Choices stored per podcast, as JSON arrays of podcast GUIDs.
     static let perPodcastKeys = [
         NotificationPreferences.enabledPodcastsKey, DownloadPreferences.excludedPodcastsKey,
-        PlaybackPreferences.keepInterruptedPodcastsKey, PlaybackPreferences.replaceInterruptedPodcastsKey,
     ]
 
     /// Moves per-podcast choices to a podcast's new GUID, such as when its feed starts declaring

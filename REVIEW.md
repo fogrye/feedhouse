@@ -57,19 +57,22 @@ Refactors that "only move code" get the full G2 for every feature they touch —
 
 ### G3 · Action-sequence test (persistence, playback, queue, listening rules)
 
-`LibraryActionSequenceTests` drives the real on-disk `LibraryStore`, `PlaybackController` and `PlayerProxy` (with `ManualPlaybackEngine` and a manual clock) through seeded random sequences of the app's own entry points: play from a row, transcript or Up Next, pause, seek, skip, headphones' next episode, speed, reach the end, sleep at end of episode, mark played/unplayed, add / play next / remove / move / clear Up Next, Queue to Catch Up, follow/unfollow, feed refreshes that add, drop, redate or re-GUID episodes, remote gPodder plays, Watch updates, downloads, the Queue Interrupted Episode setting, groups and the Up Next plan (create a group, change its settings — episode order, rotation, played episodes, filters, live updates —, toggle a group in the plan, play a group now, stop or play everything else after the plan, clear the plan), and relaunch after a background save or a kill. After every step it checks:
+`LibraryActionSequenceTests` drives the real on-disk `LibraryStore`, `PlaybackController` and `PlayerProxy` (with `ManualPlaybackEngine` and a manual clock) through seeded random sequences of the app's own entry points: play from a row, transcript or Up Next, pause, seek, skip, headphones' next episode, speed, reach the end, sleep at end of episode, mark played/unplayed, add / play next / remove / move / clear Up Next, follow/unfollow, feed refreshes that add, drop, redate or re-GUID episodes, remote gPodder plays, Watch updates, downloads, groups and the Up Next plan (create a group, change its settings — episode order, rotation, played episodes, filters including Per podcast —, Everything Else settings, catch-up from a podcast or an episode, toggle a group in the plan, play a group now, stop or play everything else after the plan, clear the plan), and relaunch after a background save or a kill. After every step it checks:
 
 - `[rebuild]` the patched snapshot, list projection and every episode equal a second store reopened from disk
 - `[queue]` Up Next has no duplicates, never holds the current episode, and player and store agree
 - `[home]` Continue Listening, New Releases, new counts and catch-up agree with the rules computed from the whole library
 - `[progress]` positions stay within 0…duration
-- `[interrupted]` / `[resume]` an unfinished interrupted episode goes to the top of Up Next (with a plan: back into the plan group that claims it, leading it, even as its only episode; one no plan group claims first among the rest, or out of Up Next when the plan stops) and resumes where it stopped, unless a remote restart held back while it played started it over
+- `[interrupted]` / `[resume]` an unfinished interrupted episode started from Up Next goes back where it came from (the listener's to the top, or the head with a plan; an automatic one back into the plan group that claims it, leading it, or leading Everything else; a catch-up's as the row), one picked from elsewhere leaves, and it resumes where it stopped, unless a remote restart held back while it played started it over
+- `[playing]` the plan records the playing episode as started from Up Next exactly when it was
+- `[sources]` after every action and reconcile, every automatic entry is wanted by a source and every new episode a source wants (and the listener didn't remove) is queued
+- `[catchup]` a catch-up starts where the unlistened run starts, and its row is the oldest unplayed episode since then
 - `[relaunch]` current episode, queue order and position survive (exact after a background save, ±120 s after a kill)
 - `[plan]` with a plan, the stored Up Next is exactly its plan order: the episodes placed next, then each plan group's section, then the rest
 
 A failure prints the seed, step, invariant, the action list and a shrunk minimal sequence. Default: 20 seeds × 60 steps (~20 s) in every unit run. More: `TEST_RUNNER_FEEDHOUSE_SEQUENCE_SEEDS=500`, `TEST_RUNNER_FEEDHOUSE_SEQUENCE_STEPS=100`, or one seed with `TEST_RUNNER_FEEDHOUSE_SEQUENCE_SEED=17`. Add an action here when a new write path or player entry point appears.
 
-First runs (31,200+ steps) found three bugs, fixed in `9d6abf1` and kept as regression tests: Up Next saved with nothing playing showed empty after relaunch; a played-but-scrubbed-back episode interrupted with Queue Interrupted Episode on was dropped from Up Next; an interrupted episode resumed from Up Next relaunched at its stored progress instead of where it played.
+First runs (31,200+ steps) found three bugs, fixed in `9d6abf1` and kept as regression tests: Up Next saved with nothing playing showed empty after relaunch; a played-but-scrubbed-back episode interrupted from Up Next was dropped from Up Next; an interrupted episode resumed from Up Next relaunched at its stored progress instead of where it played.
 
 ### G4 · Scale, redraws, Instruments (lists, playback-adjacent views, persistence)
 

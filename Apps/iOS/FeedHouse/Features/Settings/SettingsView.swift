@@ -13,7 +13,6 @@ struct SettingsView: View {
     @AppStorage(DurationDisplayStyle.storageKey)
     private var durationDisplayStyleRawValue = DurationDisplayStyle.hoursMinutesSeconds.rawValue
     @AppStorage(PlaybackPreferences.defaultRateKey) private var defaultRate = 1.0
-    @AppStorage(PlaybackPreferences.keepInterruptedEpisodeKey) private var keepsInterruptedEpisode = false
     @AppStorage(PlaybackPreferences.headphoneControlsKey) private var headphoneControls = HeadphoneControls.skip
     @State private var viewModel = SettingsViewModel()
 
@@ -28,8 +27,6 @@ struct SettingsView: View {
                 .tint(AppTheme.labelAccent)
                 .accessibilityIdentifier("settings.rate")
 
-                Toggle("Queue Interrupted Episode", isOn: $keepsInterruptedEpisode)
-                    .accessibilityIdentifier("settings.keepInterruptedEpisode")
                 Picker("Headphone Controls", selection: $headphoneControls) {
                     ForEach(HeadphoneControls.allCases) { controls in
                         Text(controls.label).tag(controls)
@@ -40,13 +37,9 @@ struct SettingsView: View {
             } header: {
                 Text("Playback")
             } footer: {
-                Text((keepsInterruptedEpisode
-                    ? "Playing an episode from outside Up Next puts the current one back in Up Next. "
-                    : "Playing an episode from outside Up Next replaces the current one. ")
-                    + "Each podcast can override this from its Following menu.\n\n"
-                    + (headphoneControls == .skip
-                        ? "A headset's or AirPods' next and previous skip forward 30 seconds and back 15."
-                        : "A headset's or AirPods' next plays the next episode in Up Next; previous skips back 15 seconds."))
+                Text(headphoneControls == .skip
+                    ? "A headset's or AirPods' next and previous skip forward 30 seconds and back 15."
+                    : "A headset's or AirPods' next plays the next episode in Up Next; previous skips back 15 seconds.")
             }
 
             Section {

@@ -8,6 +8,7 @@ struct EpisodeDetailView: View {
     @Environment(PlayerProxy.self) private var player
     @Environment(StudioDirectory.self) private var studioDirectory
     @Environment(EpisodeActions.self) private var episodeActions
+    @Environment(UpNextPlanner.self) private var planner
 
     let episodeID: EpisodeID
     let initiallyShowsNotes: Bool
@@ -191,6 +192,13 @@ private extension EpisodeDetailView {
                 .accessibilityIdentifier("episode.addToUpNext")
             }
         }
+
+        Button {
+            planner.startCatchUp(feedID: episode.id.feedID, from: episode.publicationDate ?? .distantPast)
+        } label: {
+            Label("Catch Up from Here", systemImage: "text.line.last.and.arrowtriangle.forward")
+        }
+        .accessibilityIdentifier("episode.catchUpFromHere")
 
         let played = episode.isPlayed
         Button {

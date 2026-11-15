@@ -211,6 +211,9 @@ extension View {
                 onPlaybackDockScroll: onPlaybackDockScroll
             )
         }
+        .navigationDestination(for: HistoryRoute.self) { route in
+            HistoryView(filter: route.filter, onPlaybackDockScroll: onPlaybackDockScroll)
+        }
         .groupRouteDestinations(onPlaybackDockScroll: onPlaybackDockScroll)
     }
 }

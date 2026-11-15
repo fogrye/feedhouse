@@ -48,6 +48,13 @@ final class GroupRulesTests: XCTestCase {
         XCTAssertTrue(admits(candidate("unknown", duration: nil), rules))
     }
 
+    func testPerPodcastLimitMakesFiltersActiveButIsNotJudgedPerEpisode() {
+        let rules = GroupPlaybackRules(filters: GroupEpisodeFilters(perPodcastLimit: 3))
+        XCTAssertTrue(rules.filters.isActive)
+        // A rank among a podcast's episodes: whoever lists them applies it, so `admits` passes any episode.
+        XCTAssertTrue(admits(candidate("any"), rules))
+    }
+
     func testPublishedWithinIntervals() {
         XCTAssertNil(GroupPublishedWithin.anyTime.interval)
         XCTAssertEqual(GroupPublishedWithin.pastDay.interval, 86_400)

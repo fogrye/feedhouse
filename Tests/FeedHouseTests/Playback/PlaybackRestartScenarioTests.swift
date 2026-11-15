@@ -47,7 +47,8 @@ final class PlaybackRestartScenarioTests: XCTestCase {
     @MainActor
     func testStaleCompletionNeverAdvancesCurrent() async throws {
         let fixture = try await makeFixture()
-        fixture.controller.playEpisode(fixture.episodeA)
+        fixture.controller.addToQueue(fixture.episodeA)
+        fixture.controller.playQueued(fixture.episodeA)
         try prepare(fixture)
         let oldA = try XCTUnwrap(fixture.controller.projection.playback.identity)
         fixture.controller.addToQueue(fixture.episodeB)
@@ -106,7 +107,8 @@ final class PlaybackRestartScenarioTests: XCTestCase {
 
     @MainActor
     private func selectCInterruptingA(_ fixture: inout Fixture, position: Double) {
-        fixture.controller.playEpisode(fixture.episodeA)
+        fixture.controller.addToQueue(fixture.episodeA)
+        fixture.controller.playQueued(fixture.episodeA)
         fixture.engine.emitPrepared(duration: 100)
         fixture.engine.emitTime(position)
         fixture.controller.addToQueue(fixture.episodeB)

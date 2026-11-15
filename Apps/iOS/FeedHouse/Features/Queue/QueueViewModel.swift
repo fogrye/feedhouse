@@ -8,6 +8,8 @@ final class QueueViewModel {
     var confirmingClear = false
     var markingPlayedFailed = false
     var showsGroups = false
+    /// The Then row's "Everything Else Settings" sheet.
+    var showsEverythingElseSettings = false
     /// "Play order cleared" while its Undo toast shows.
     var undoMessage: String?
     /// The plan ✕ cleared, put back by Undo.
@@ -20,12 +22,17 @@ final class QueueViewModel {
         clearedPlan = nil
         confirmingClear = false
         showsGroups = false
+        showsEverythingElseSettings = false
     }
 
-    /// "Yesterday · 58 min": the episode's publication date and duration.
-    func queueSubtitle(for row: QueueRowProjection, libraryStore: LibraryStore) -> String? {
+    /// "Yesterday · 58 min": the episode's publication date and duration; a catch-up's row adds "12 more".
+    func queueSubtitle(for row: QueueRowProjection, libraryStore: LibraryStore, plan: UpNextPlan) -> String? {
         guard let episode = libraryStore.episode(id: row.episodeID) else { return nil }
-        return EpisodeRowPresentation.dateAndDuration(episode, episode.duration)
+        let base: String? = EpisodeRowPresentation.dateAndDuration(episode, episode.duration)
+        guard let more = plan.catchUps.first(where: { $0.episodeID == row.episodeID })?.remaining, more > 0 else {
+            return base
+        }
+        return [base, "\(more) more"].compactMap { $0 }.joined(separator: " · ")
     }
 
     func isPlayed(_ episodeID: EpisodeID, libraryStore: LibraryStore) -> Bool {
@@ -65,7 +72,7 @@ final class QueueViewModel {
         }
         let allEntries = queue.indices.compactMap { entries[queue[$0].episodeID] }
         guard !groups.plan.groupIDs.isEmpty else {
-            return Self.unplanned(queue: queue, entries: allEntries, planner: planner)
+            return Self.unplanned(queue: queue, entries: allEntries, planner: planner, groups: groups)
         }
         let layout = planner.layout(upcoming: queue.map(\.episodeID))
         var sections: [QueuePlanSection] = []
@@ -91,7 +98,7 @@ final class QueueViewModel {
             )
         }
         guard !sections.isEmpty else {
-            return Self.unplanned(queue: queue, entries: allEntries, planner: planner)
+            return Self.unplanned(queue: queue, entries: allEntries, planner: planner, groups: groups)
         }
         let stops = groups.plan.afterPlan == .stop
         let restDuration = planner.remainingDuration(of: layout.rest)
@@ -108,6 +115,8 @@ final class QueueViewModel {
             restOrder: stops ? nil : sections.count + 1,
             planNames: names,
             stopsAfterPlan: stops,
+            playsEverythingElse: !stops,
+            movableRestCount: Self.movableRestCount(rest, plan: groups.plan),
             remaining: remaining,
             total: queue.count
         )
@@ -115,14 +124,31 @@ final class QueueViewModel {
 
     /// No plan (or one whose groups are gone): the whole queue is "everything", with no head.
     private static func unplanned(
-        queue: [QueueRowProjection], entries: [QueueRowEntry], planner: UpNextPlanner
+        queue: [QueueRowProjection], entries: [QueueRowEntry], planner: UpNextPlanner, groups: GroupLibrary
     ) -> QueuePlanLayout {
         QueuePlanLayout(
             head: [], headMeta: "", headShortMeta: "",
             sections: [], rest: entries, restMeta: "", restShortMeta: "", restOrder: nil, planNames: [],
             stopsAfterPlan: false,
+            playsEverythingElse: groups.plan.afterPlan == .playEverythingElse,
+            movableRestCount: movableRestCount(entries, plan: groups.plan),
             remaining: planner.remainingDuration(of: queue.map(\.episodeID)), total: queue.count
         )
+    }
+
+    /// The leading rows of `rest` the listener can drag: Up Next keeps the listener's entries ahead of Everything
+    /// else's automatic ones, whose order its rules decide.
+    private static func movableRestCount(_ rest: [QueueRowEntry], plan: UpNextPlan) -> Int {
+        guard !plan.automaticEpisodeIDs.isEmpty else { return rest.count }
+        let automatic = Set(plan.automaticEpisodeIDs)
+        return rest.firstIndex { automatic.contains($0.id) } ?? rest.count
+    }
+
+    /// What the Then row says: "After <last group>" while the plan has groups, "New episodes" without a play order.
+    func thenRowMode(layout: QueuePlanLayout, groups: GroupLibrary) -> PlanEndRow.Mode {
+        let lastName = layout.lastGroupName
+            ?? groups.plan.groupIDs.reversed().lazy.compactMap { groups.group(id: $0)?.name }.first
+        return lastName.map { .afterPlan(lastGroupName: $0) } ?? .newEpisodes
     }
 
     /// The line under the large title: what will play, "9 episodes · 6 h 26 m". Stopping after the plan
@@ -208,6 +234,11 @@ struct QueuePlanLayout: Equatable {
     let restOrder: Int?
     let planNames: [String]
     let stopsAfterPlan: Bool
+    /// Up Next plays everything else once the plan is done, and Everything else brings new episodes.
+    let playsEverythingElse: Bool
+    /// How many leading `rest` rows are the listener's and can move; the rows after are Everything else's, in the
+    /// order its rules give.
+    let movableRestCount: Int
     /// Time left in what will play: everything, or only the plan when it stops after the plan.
     let remaining: TimeInterval
     let total: Int
@@ -224,5 +255,7 @@ struct QueuePlanLayout: Equatable {
     var lastGroupName: String? { visibleSections.last?.name }
     /// Queue index of the first everything-else row; moves never go above it.
     var restFloor: Int { rest.first?.index ?? total }
+    /// Queue index of the last row the listener can drag; nothing moves below it.
+    var restCeiling: Int? { movableRestCount > 0 ? rest[movableRestCount - 1].index : nil }
     var restTitle: String { stopsAfterPlan ? "Not in your plan" : "Everything else" }
  }

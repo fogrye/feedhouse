@@ -35,14 +35,23 @@ struct HomeView: View {
                 // finger slides into the menu.
                 List {
                         if !listening.isEmpty {
-                            Text("Continue Listening")
-                                .font(.headline)
-                                .foregroundStyle(Color(uiColor: .label))
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 20)
-                                .padding(.top, 24)
-                                .padding(.bottom, 12)
-                                .plainListRow()
+                            HStack {
+                                Text("Continue Listening")
+                                    .font(.headline)
+                                    .foregroundStyle(Color(uiColor: .label))
+                                    .accessibilityAddTraits(.isHeader)
+                                Spacer(minLength: 8)
+                                Button("See All") {
+                                    push(HistoryRoute(filter: .inProgress))
+                                }
+                                .font(.body)
+                                .foregroundStyle(AppTheme.labelAccent)
+                                .accessibilityIdentifier("home.continueListening.seeAll")
+                            }
+                            .padding(.horizontal, 20)
+                            .padding(.top, 24)
+                            .padding(.bottom, 12)
+                            .plainListRow()
                             ForEach(listening, id: \.id) { episode in
                                 episodeLink(episode, identifier: "home.continue")
                                     .overlay(alignment: .bottom) {

@@ -16,6 +16,8 @@ struct UpNextLayout: Equatable {
     /// "Playing Next": episodes placed next, latest first. Empty without a plan.
     let head: [EpisodeID]
     let sections: [PlanLayout<UUID, EpisodeID>.Section]
+    /// Everything the plan doesn't claim: the listener's entries (and catch-up rows) in queue order, then Everything
+    /// else's automatic entries in its rules' order. Without a plan this is all of Up Next.
     let rest: [EpisodeID]
     private let owners: [EpisodeID: UUID]
 
@@ -62,6 +64,13 @@ final class UpNextPlanner: QueueOrdering {
     /// Each `refresh` supersedes the observation it registered before, so a stale registration does nothing.
     @ObservationIgnored private var trackingGeneration = 0
     @ObservationIgnored private var podcastTrackingGeneration = 0
+    /// True while `reconcile` runs: its own queue and plan writes call back into the planner.
+    @ObservationIgnored private var isReconciling = false
+    @ObservationIgnored private var reconcileScheduled = false
+    /// Where each catch-up's row last sat in Up Next.
+    @ObservationIgnored private var catchUpRowIndexes: [FeedID: Int] = [:]
+    /// The listener's episode that last went back to the top of Up Next, which a catch-up row doesn't jump ahead of.
+    @ObservationIgnored private var returnedEntry: EpisodeID?
 
     init(groups: GroupLibrary, library: LibraryStore, now: @escaping () -> Date = Date.init) {
         self.groups = groups
@@ -75,11 +84,20 @@ final class UpNextPlanner: QueueOrdering {
         self.player = player
         self.controller = controller
         controller.queueOrdering = self
-        groups.onPlanOrGroupsChanged = { [weak controller] in controller?.reorderQueue() }
+        groups.onPlanOrGroupsChanged = { [weak self, weak controller] in
+            controller?.reorderQueue()
+            self?.setNeedsReconcile()
+        }
         controller.reorderQueue()
         controller.pruneQueueHead()
+        // A plan from before owners were recorded: the episode restored as playing counts as started from Up Next,
+        // as it did before, so leaving it puts it back.
+        if groups.planPredatesOwners, let current = library.session.current {
+            playingStarted(current, fromUpNext: true)
+        }
         refresh()
         reorderWhenFollowedPodcastsChange()
+        setNeedsReconcile()
     }
 
     // MARK: Cached reads
@@ -113,6 +131,7 @@ final class UpNextPlanner: QueueOrdering {
             Task { @MainActor [weak self] in
                 guard let self, self.podcastTrackingGeneration == generation else { return }
                 self.controller?.reorderQueue()
+                self.setNeedsReconcile()
                 self.reorderWhenFollowedPodcastsChange()
             }
         }
@@ -182,35 +201,78 @@ final class UpNextPlanner: QueueOrdering {
         }
     }
 
-    /// Leaves the group's episodes in Up Next.
+    /// Takes the group's own episodes back out of Up Next; the listener's stay.
     func removeFromPlan(_ groupID: UUID) {
         commit(groups.plan.groupIDs.filter { $0 != groupID })
+        reconcile()
     }
 
-    /// Leaves every episode in Up Next. Returns the plan it replaced, for Undo; `nil` when there was none.
+    /// Takes every group's own episodes back out of Up Next, keeping the Then choice. Returns the plan it replaced,
+    /// for Undo; `nil` when there was none.
     @discardableResult
     func clearPlan() -> UpNextPlan? {
         let previous = groups.plan
         commit([])
+        reconcile()
         return previous.groupIDs.isEmpty ? nil : previous
     }
 
-    /// Puts back a plan `clearPlan()` replaced. Clearing left its groups' episodes in Up Next, so nothing is queued;
-    /// Up Next returns to the plan's order.
+    /// Puts back the groups, head and leading episodes a cleared plan had, and the episodes it had brought: a group
+    /// episode that was started or played isn't new, so no source would bring it again. Whatever no source wants
+    /// after all leaves with the reconcile.
     func restorePlan(_ plan: UpNextPlan) {
-        groups.setPlan(plan)
+        var restored = groups.plan
+        restored.groupIDs = plan.groupIDs
+        restored.headEpisodeIDs = plan.headEpisodeIDs
+        restored.interruptedEpisodeIDs = plan.interruptedEpisodeIDs
+        groups.setPlan(restored)
+        let current = player?.playback.identity?.episodeID
+        queueAutomatically(plan.automaticEpisodeIDs.filter { $0 != current && library.episode(id: $0) != nil })
+        reconcile()
     }
 
     func setAfterPlan(_ after: AfterPlan) {
         var plan = groups.plan
         plan.afterPlan = after
         groups.setPlan(plan)
+        reconcile()
+    }
+
+    /// The rules Everything else plays by; what they no longer admit leaves Up Next.
+    func setEverythingElseRules(_ rules: GroupPlaybackRules) {
+        var plan = groups.plan
+        plan.everythingElseRules = rules
+        groups.setPlan(plan)
+        reconcile()
+    }
+
+    /// When a catch-up on `feedID` would start: the oldest episode of the unbroken run of unlistened ones at the
+    /// podcast's top. A podcast never listened to starts at its oldest episode. `nil` when nothing is unlistened.
+    func catchUpStart(for feedID: FeedID) -> Date? {
+        let newestFirst = RecentEpisodeRules.newestFirst(Array(library.episodes(inFeed: feedID)))
+        let unlistened = newestFirst.prefix { !RecentEpisodeRules.isListened($0.element) }
+        return unlistened.last.map { $0.element.publicationDate ?? .distantPast }
+    }
+
+    /// Catches up on a podcast: one row in Up Next, the oldest unplayed episode published since `start`, refilled as
+    /// it plays, is marked played or skipped. Replaces an earlier catch-up on the same podcast, and takes the
+    /// podcast's automatic episodes out of Up Next: it contributes only its row.
+    func startCatchUp(feedID: FeedID, from start: Date) {
+        var plan = groups.plan
+        let row = plan.catchUps.first { $0.feedID == feedID }?.episodeID
+        plan.catchUps.removeAll { $0.feedID == feedID }
+        plan.catchUps.append(PodcastCatchUp(feedID: feedID, start: start, episodeID: row, remaining: 0))
+        groups.setPlan(plan)
+        reconcile()
     }
 
     // MARK: QueueOrdering
 
     func order(_ upcoming: [EpisodeID], playing: EpisodeID?) -> [EpisodeID] {
-        guard !groups.plan.groupIDs.isEmpty, upcoming.count > 1 else { return upcoming }
+        let plan = groups.plan
+        let hasSources = !plan.groupIDs.isEmpty
+            || (plan.afterPlan == .playEverythingElse && !plan.automaticEpisodeIDs.isEmpty)
+        guard hasSources, upcoming.count > 1 else { return upcoming }
         return layout(upcoming: upcoming, playing: playing).ordered
     }
 
@@ -230,32 +292,335 @@ final class UpNextPlanner: QueueOrdering {
         groups.setPlan(plan)
     }
 
+    /// The listener is about to place `episodeID` at the front (Play Next): from now on it is theirs, so no source
+    /// takes it back, and the queue's ordering keeps it ahead of the automatic entries.
+    func willPlaceNext(_ episodeID: EpisodeID) {
+        var plan = groups.plan
+        plan.automaticEpisodeIDs.removeAll { $0 == episodeID }
+        plan.interruptedEpisodeIDs.removeAll { $0 == episodeID }
+        if plan != groups.plan { groups.setPlan(plan) }
+    }
+
+    func playingStarted(_ episodeID: EpisodeID, fromUpNext: Bool) {
+        var plan = groups.plan
+        plan.playing = fromUpNext ? UpNextPlaying(episodeID: episodeID, owner: owner(of: episodeID, in: plan)) : nil
+        if plan != groups.plan { groups.setPlan(plan) }
+    }
+
     func keepsInterrupted(_ episodeID: EpisodeID) -> Bool {
         var plan = groups.plan
-        let planned = plan.groupIDs.compactMap { groups.group(id: $0) }
-        guard !planned.isEmpty else { return true }
-        let owner = Self.owner(
-            of: candidate(episodeID, followed: Followed(library.podcasts)), in: planned, date: now()
-        )
+        // An outside pick leaves Up Next: only an episode started from there goes back.
+        guard let playing = plan.playing, playing.episodeID == episodeID else { return false }
+        plan.playing = nil
         // It leaves the head either way: the head is only for Play Next.
         plan.headEpisodeIDs.removeAll { $0 == episodeID }
         plan.interruptedEpisodeIDs.removeAll { $0 == episodeID }
-        // A plan group's episode is unfinished business of that group, even its last one: it goes back and leads it.
-        // Any other leads the rest, which plays only when the plan plays everything else.
-        if owner != nil { plan.interruptedEpisodeIDs.insert(episodeID, at: 0) }
+        switch playing.owner {
+        case .listener:
+            // Back to the top: ahead of the sections when there is a plan, first in the queue otherwise.
+            if !plan.groupIDs.isEmpty { plan.headEpisodeIDs.insert(episodeID, at: 0) }
+            returnedEntry = episodeID
+        case .automatic:
+            // A source's episode is unfinished business of that source: it goes back and leads it.
+            if !plan.automaticEpisodeIDs.contains(episodeID) { plan.automaticEpisodeIDs.append(episodeID) }
+            plan.interruptedEpisodeIDs.insert(episodeID, at: 0)
+        case .catchUp:
+            break
+        }
         if plan != groups.plan { groups.setPlan(plan) }
-        return owner != nil || plan.afterPlan == .playEverythingElse
+        return true
     }
 
     func queueChanged(current: EpisodeID?, upcoming: [EpisodeID]) {
         let plan = groups.plan
-        guard !plan.headEpisodeIDs.isEmpty || !plan.interruptedEpisodeIDs.isEmpty else { return }
+        // Where each catch-up's row sits, so its successor can take the place when the row plays or is marked played.
+        for catchUp in plan.catchUps {
+            if let row = catchUp.episodeID, let index = upcoming.firstIndex(of: row) {
+                catchUpRowIndexes[catchUp.feedID] = index
+            }
+        }
+        if let returned = returnedEntry, !upcoming.contains(returned) { returnedEntry = nil }
         let queued = Set(upcoming)
         var pruned = plan
         pruned.headEpisodeIDs = plan.headEpisodeIDs.filter { $0 == current || queued.contains($0) }
         pruned.interruptedEpisodeIDs = plan.interruptedEpisodeIDs.filter { $0 == current || queued.contains($0) }
-        guard pruned != plan else { return }
-        groups.setPlan(pruned)
+        pruned.automaticEpisodeIDs = plan.automaticEpisodeIDs.filter { $0 == current || queued.contains($0) }
+        if pruned.playing?.episodeID != current { pruned.playing = nil }
+        if pruned != plan { groups.setPlan(pruned) }
+        setNeedsReconcile()
+    }
+
+    func listenerRemoved(_ episodeIDs: [EpisodeID]) {
+        var plan = groups.plan
+        // A removal is remembered when a source could bring the episode back: one of its own, or a new episode it
+        // wants, even if the listener queued it themselves. The reconcile forgets what stops being new.
+        let automatic = Set(plan.automaticEpisodeIDs)
+        var seen = Set(plan.removedEpisodeIDs)
+        for id in episodeIDs
+        where (automatic.contains(id) || library.feedSummaries[id.feedID]?.unlistenedRecent.contains(id) == true)
+            && seen.insert(id).inserted {
+            plan.removedEpisodeIDs.append(id)
+        }
+        // Removing a catch-up's row stops the catch-up.
+        let removed = Set(episodeIDs)
+        plan.catchUps.removeAll { catchUp in catchUp.episodeID.map(removed.contains) ?? false }
+        if plan != groups.plan { groups.setPlan(plan) }
+    }
+
+    func skipped(_ episodeID: EpisodeID) {
+        var plan = groups.plan
+        guard let playing = plan.playing, playing.episodeID == episodeID,
+              !plan.removedEpisodeIDs.contains(episodeID) else { return }
+        // Skipped from Up Next, whoever's entry it was: it isn't brought back, and a catch-up's row moves on.
+        plan.removedEpisodeIDs.append(episodeID)
+        groups.setPlan(plan)
+    }
+
+    func listeningChanged() {
+        setNeedsReconcile()
+    }
+
+    /// The episodes a source brought to Up Next, recorded as automatic so the listener's own stay apart from them.
+    /// The queue changes first: `queueChanged` prunes records of episodes that aren't queued yet.
+    func queueAutomatically(_ episodeIDs: [EpisodeID]) {
+        guard let player else { return }
+        let queued = Set(queuedEpisodes())
+        let additions = episodeIDs.filter { !queued.contains($0) }
+        guard !additions.isEmpty else { return }
+        player.addToQueue(additions)
+        let nowQueued = Set(queuedEpisodes())
+        var plan = groups.plan
+        var recorded = Set(plan.automaticEpisodeIDs)
+        for id in additions where nowQueued.contains(id) && recorded.insert(id).inserted {
+            plan.automaticEpisodeIDs.append(id)
+        }
+        if plan != groups.plan { groups.setPlan(plan) }
+    }
+
+    private func owner(of episodeID: EpisodeID, in plan: UpNextPlan) -> UpNextOwner {
+        if let catchUp = plan.catchUps.first(where: { $0.episodeID == episodeID }) { return .catchUp(catchUp.feedID) }
+        return plan.automaticEpisodeIDs.contains(episodeID) ? .automatic : .listener
+    }
+
+    // MARK: Reconciling
+
+    /// Reconciles once the change that asked for it has landed; a burst of changes reconciles once. Pending
+    /// playback writes land first: an episode that just ended isn't played in the library until its checkpoint is
+    /// written, and would look new.
+    func setNeedsReconcile() {
+        guard !reconcileScheduled else { return }
+        reconcileScheduled = true
+        Task { @MainActor [weak self] in
+            try? await self?.controller?.flushPersistence()
+            if let library = self?.library { await library.flushPersistence() }
+            self?.reconcileScheduled = false
+            self?.reconcile()
+        }
+    }
+
+    /// Every successful feed commit, with or without new episodes: a refreshed duration or date can move an episode
+    /// out of its group's filters, and new episodes are what the sources bring.
+    func feedCommitted() {
+        controller?.reorderQueue()
+        setNeedsReconcile()
+    }
+
+    /// Brings Up Next in line with its sources: automatic entries no source wants any more leave, and every new
+    /// episode a source wants joins, oldest first. Each catch-up keeps its one row. The listener's own entries are
+    /// never touched. Runs after anything a source reads changes, and writes only what differs.
+    func reconcile() {
+        // While the stored groups can't be read the list is empty, not known: every group episode would look unwanted.
+        guard !isReconciling, !groups.groupsAreReadOnly, let player else { return }
+        isReconciling = true
+        defer { isReconciling = false }
+        let plan = groups.plan
+        let planned = plan.groupIDs.compactMap { groups.group(id: $0) }
+        guard !planned.isEmpty || plan.afterPlan == .playEverythingElse || !plan.automaticEpisodeIDs.isEmpty
+                || !plan.removedEpisodeIDs.isEmpty || !plan.catchUps.isEmpty else {
+            controller?.reorderQueue()
+            return
+        }
+        let followed = Followed(library.podcasts)
+        let date = now()
+        let playing = player.playback.identity?.episodeID
+        let summaries = library.feedSummaries
+        let catchUps = refillCatchUps(plan: plan, playing: playing, player: player)
+        // What the sources judge: the catch-ups as they stand after the pass, so one that just ended frees its podcast.
+        var working = plan
+        working.catchUps = catchUps.records
+        let queued = Set(queuedEpisodes())
+
+        // A catch-up's row was automatic before the catch-up took it over: it is the row's now, not a source's.
+        let unwanted = working.automaticEpisodeIDs.filter {
+            queued.contains($0) && !catchUps.rows.contains($0) && !isWanted(
+                $0, planned: planned, plan: working, followed: followed, summaries: summaries, date: date
+            )
+        }
+        // A removed episode stays out while it is still new (or its podcast is being caught up on); once it isn't,
+        // or the listener queued it again, the record is forgotten.
+        let catchUpFeeds = Set(catchUps.records.map(\.feedID))
+        let removed = working.removedEpisodeIDs.filter { id in
+            id != playing && !queued.contains(id) && library.episode(id: id)?.isPlayed == false
+                && (summaries[id.feedID]?.unlistenedRecent.contains(id) == true || catchUpFeeds.contains(id.feedID))
+        }
+        let blocked = Set(removed)
+        var additions: [(id: EpisodeID, published: Date?)] = []
+        for podcast in library.podcasts {
+            guard let summary = summaries[podcast.feedID] else { continue }
+            for id in summary.unlistenedRecent where id != playing && !queued.contains(id) && !blocked.contains(id) {
+                guard isWanted(
+                    id, planned: planned, plan: working, followed: followed, summaries: summaries, date: date
+                ) else { continue }
+                additions.append((id, library.episode(id: id)?.publicationDate))
+            }
+        }
+        let added = additions.enumerated().sorted { lhs, rhs in
+            let (left, right) = (lhs.element.published ?? .distantFuture, rhs.element.published ?? .distantFuture)
+            return left == right ? lhs.offset < rhs.offset : left < right
+        }.map(\.element.id)
+
+        if !unwanted.isEmpty { player.withdrawFromQueue(Set(unwanted)) }
+        if !added.isEmpty { player.addToQueue(added) }
+        // The queue's changes pruned the plan's records; read it again before recording what arrived.
+        var updated = groups.plan
+        let nowQueued = Set(queuedEpisodes())
+        let withdrawn = Set(unwanted)
+        var automatic = updated.automaticEpisodeIDs.filter { !withdrawn.contains($0) && !catchUps.rows.contains($0) }
+        var recorded = Set(automatic)
+        for id in added where nowQueued.contains(id) && recorded.insert(id).inserted { automatic.append(id) }
+        updated.automaticEpisodeIDs = automatic
+        updated.removedEpisodeIDs = removed
+        updated.catchUps = catchUps.records
+        if updated != groups.plan { groups.setPlan(updated) }
+        controller?.reorderQueue()
+        let finalQueue = queuedEpisodes()
+        for catchUp in catchUps.records {
+            if let row = catchUp.episodeID, let index = finalQueue.firstIndex(of: row) {
+                catchUpRowIndexes[catchUp.feedID] = index
+            }
+        }
+        if !unwanted.isEmpty || !added.isEmpty {
+            Diagnostics.log(.feeds, "up next took back \(unwanted.count), brought \(added.count)")
+        }
+    }
+
+    /// One pass over the catch-ups: each keeps one row in Up Next, the oldest unplayed episode published since its
+    /// start, and ends once nothing is left to play. Returns the records as they now stand, and the episodes that are
+    /// rows, which no source owns.
+    private func refillCatchUps(
+        plan: UpNextPlan, playing: EpisodeID?, player: PlayerProxy
+    ) -> (records: [PodcastCatchUp], rows: Set<EpisodeID>) {
+        let removed = Set(plan.removedEpisodeIDs)
+        var records: [PodcastCatchUp] = []
+        var rows = Set<EpisodeID>()
+        for var catchUp in plan.catchUps {
+            // A removed episode the listener queued again is theirs again: the catch-up may take it as its row.
+            let queued = Set(queuedEpisodes())
+            let candidates = library.episodes(inFeed: catchUp.feedID).enumerated().filter { _, episode in
+                !episode.isPlayed && (episode.publicationDate ?? .distantPast) >= catchUp.start
+                    && (!removed.contains(episode.id) || queued.contains(episode.id)) && episode.id != playing
+            }.sorted { lhs, rhs in
+                let (left, right) = (lhs.element.publicationDate ?? .distantPast, rhs.element.publicationDate ?? .distantPast)
+                return left == right ? lhs.offset < rhs.offset : left < right
+            }.map(\.element.id)
+            guard let desired = candidates.first else {
+                // The playing episode is the last one: the catch-up waits for it to end, or to be interrupted and
+                // become the row again. Otherwise it is over.
+                if plan.playing?.owner == .catchUp(catchUp.feedID) {
+                    catchUp.remaining = 0
+                    records.append(catchUp)
+                } else if let row = catchUp.episodeID, queued.contains(row) {
+                    player.withdrawFromQueue([row])
+                }
+                continue
+            }
+            let old = catchUp.episodeID
+            if old != desired, let old, queued.contains(old) {
+                if queued.contains(desired) {
+                    player.withdrawFromQueue([old])
+                } else {
+                    player.replaceQueueEntry(old, with: desired)
+                }
+            } else if !queued.contains(desired) {
+                // New, or the row left Up Next (it plays, was marked played, or the queue was replaced): it is queued
+                // where the row last sat, but never ahead of an episode that just went back to the top.
+                player.addToQueue([desired])
+                let last = player.queue.count - 1
+                if old != nil, var index = catchUpRowIndexes[catchUp.feedID], index < last,
+                   player.queue.last?.episodeID == desired {
+                    if let returned = returnedEntry, player.queue.first?.episodeID == returned { index = max(index, 1) }
+                    if index < last { player.moveQueue(from: last, to: index) }
+                }
+            }
+            catchUp.episodeID = desired
+            rows.insert(desired)
+            catchUp.remaining = candidates.count - 1
+            records.append(catchUp)
+        }
+        return (records, rows)
+    }
+
+    /// Whether a source still wants `id`: the first plan group holding its followed podcast must admit it; a podcast
+    /// in no plan group is Everything else's while Up Next plays everything else. A Per podcast limit narrows both to
+    /// the podcast's newest few.
+    private func isWanted(
+        _ id: EpisodeID, planned: [PodcastGroup], plan: UpNextPlan, followed: Followed,
+        summaries: [FeedID: FeedEpisodeSummary], date: Date
+    ) -> Bool {
+        guard !plan.catchUps.contains(where: { $0.feedID == id.feedID }) else { return false }
+        guard followed.guidsByFeed[id.feedID] != nil, let episode = library.episode(id: id) else { return false }
+        let candidate = Self.candidate(episode, podcastKey: followed.key(for: id.feedID))
+        let summary = summaries[id.feedID]
+        let holding = planned.filter { $0.podcastGUIDs.contains(candidate.podcastKey) }
+        if !holding.isEmpty {
+            return holding.contains { group in
+                GroupRules.admits(candidate, rules: group.rules, now: date)
+                    && Self.isWithinLimit(id, limit: group.rules.filters.perPodcastLimit, summary: summary)
+            }
+        }
+        return plan.afterPlan == .playEverythingElse
+            && GroupRules.admits(candidate, rules: plan.everythingElseRules, now: date)
+            && Self.isWithinLimit(id, limit: plan.everythingElseRules.filters.perPodcastLimit, summary: summary)
+    }
+
+    /// Whether `id` is among the podcast's newest `limit` episodes, played or not; always when there is no limit.
+    private static func isWithinLimit(_ id: EpisodeID, limit: Int?, summary: FeedEpisodeSummary?) -> Bool {
+        guard let limit else { return true }
+        return summary?.newest.prefix(limit).contains(id) == true
+    }
+
+    /// The rest of Up Next: the listener's entries (and catch-up rows) in queue order, then Everything else's
+    /// automatic entries in its rules' order. Automatic entries are split out under Stop too, so the listener's stay
+    /// one movable run. Everything else's turn order follows the Library, rotated to carry on after the playing
+    /// episode when it was Everything else's, and to resume with an interrupted one.
+    private func orderedRest(
+        _ rest: [EpisodeID], playing: EpisodeID?, planned: [PodcastGroup], followed: Followed, date: Date
+    ) -> [EpisodeID] {
+        let plan = groups.plan
+        guard !plan.automaticEpisodeIDs.isEmpty else { return rest }
+        let automaticSet = Set(plan.automaticEpisodeIDs)
+        var own: [EpisodeID] = []
+        var automatic: [EpisodeID] = []
+        for id in rest {
+            if automaticSet.contains(id) { automatic.append(id) } else { own.append(id) }
+        }
+        guard plan.afterPlan == .playEverythingElse, !automatic.isEmpty else { return own + automatic }
+
+        var candidates = automatic.map { candidate($0, followed: followed) }
+        var leader = plan.interruptedEpisodeIDs.first { $0 != playing && automatic.contains($0) }
+        if let playing, plan.playing?.episodeID == playing, plan.playing?.owner == .automatic {
+            let playingCandidate = candidate(playing, followed: followed, unplayed: true)
+            if Self.owner(of: playingCandidate, in: planned, date: date) == nil {
+                candidates.insert(playingCandidate, at: 0)
+                leader = playing
+            }
+        }
+        var order = library.podcasts.map(\.podcastGUID)
+        if let leader, let start = order.firstIndex(of: followed.key(for: leader.feedID)) {
+            order = Array(order[start...] + order[..<start])
+        }
+        let ordered = GroupRules.ordered(candidates, podcastOrder: order, rules: plan.everythingElseRules, leading: leader)
+        return own + ordered.filter { $0 != playing }
     }
 
     // MARK: Internals
@@ -343,12 +708,21 @@ final class UpNextPlanner: QueueOrdering {
             if GroupRules.admits(candidate, rules: group.rules, now: date) { candidates.append(candidate) }
         }
         let members = Self.members(of: group, followed: followed)
+        // A podcast being caught up on contributes what is queued of it (its row), not its run.
+        let catchingUp = Set(groups.plan.catchUps.map(\.feedID))
         for member in members {
             for id in queued[member.feedID] ?? [] { consider(id, podcastKey: member.guid) }
-            guard let summary = library.feedSummaries[member.feedID] else { continue }
-            for id in summary.unlistenedRecent { consider(id, podcastKey: member.guid) }
+            guard !catchingUp.contains(member.feedID), let summary = library.feedSummaries[member.feedID] else {
+                continue
+            }
+            let limit = group.rules.filters.perPodcastLimit
+            for id in summary.unlistenedRecent where Self.isWithinLimit(id, limit: limit, summary: summary) {
+                consider(id, podcastKey: member.guid)
+            }
             if group.rules.playedEpisodes == .include {
-                for id in summary.latest { consider(id, podcastKey: member.guid) }
+                for id in summary.latest where Self.isWithinLimit(id, limit: limit, summary: summary) {
+                    consider(id, podcastKey: member.guid)
+                }
             }
         }
         return GroupRules.ordered(candidates, podcastOrder: members.map(\.guid), rules: group.rules)
@@ -398,7 +772,15 @@ final class UpNextPlanner: QueueOrdering {
     private func layout(upcoming: [EpisodeID], playing: EpisodeID?) -> UpNextLayout {
         let plan = groups.plan
         let planned = plan.groupIDs.compactMap { groups.group(id: $0) }
-        guard !planned.isEmpty else { return UpNextLayout(head: [], sections: [], rest: upcoming) }
+        guard !planned.isEmpty else {
+            guard !plan.automaticEpisodeIDs.isEmpty else { return UpNextLayout(head: [], sections: [], rest: upcoming) }
+            return UpNextLayout(
+                head: [], sections: [],
+                rest: orderedRest(
+                    upcoming, playing: playing, planned: planned, followed: Followed(library.podcasts), date: now()
+                )
+            )
+        }
         let upcomingSet = Set(upcoming)
         let head = plan.headEpisodeIDs.filter { upcomingSet.contains($0) && $0 != playing }
         let headSet = Set(head)
@@ -441,30 +823,36 @@ final class UpNextPlanner: QueueOrdering {
             PlanGroup(id: planned[index].id, podcastOrder: orders[index], rules: planned[index].rules)
         }
         let laidOut = PlanRules.layout(upcoming: candidates, plan: planGroups, now: date, leading: leaders)
-        guard let playing else { return UpNextLayout(head: head, sections: laidOut.sections, rest: laidOut.rest) }
+        guard let playing else {
+            return UpNextLayout(
+                head: head, sections: laidOut.sections,
+                rest: orderedRest(laidOut.rest, playing: nil, planned: planned, followed: followed, date: date)
+            )
+        }
         return UpNextLayout(
             head: head,
             sections: laidOut.sections.map { section in
                 PlanLayout<UUID, EpisodeID>.Section(groupID: section.groupID, items: section.items.filter { $0 != playing })
             },
-            rest: laidOut.rest.filter { $0 != playing }
+            rest: orderedRest(
+                laidOut.rest.filter { $0 != playing }, playing: playing, planned: planned, followed: followed, date: date
+            )
         )
     }
 
-    /// Sets the plan to `ids`, then queues the group's lineup. The plan goes first, so Up Next is already in the
-    /// new plan's order when the episodes arrive.
+    /// Sets the plan to `ids`, queues the group's lineup, then reconciles. The plan goes first, so Up Next is already
+    /// in the new plan's order when the episodes arrive.
     private func enter(_ ids: [UUID], queueing groupID: UUID) {
         let lineup = lineup(for: groupID)
         commit(ids)
-        let queued = Set(queuedEpisodes())
-        let missing = lineup.filter { !queued.contains($0) }
-        if !missing.isEmpty { player?.addToQueue(missing) }
+        queueAutomatically(lineup)
+        reconcile()
     }
 
-    /// An empty plan forgets its after-the-plan choice and its head: with no groups there is nothing on screen to
-    /// show them.
+    /// Sets the plan's groups. The rest of the plan stays: the Then choice, Everything else's rules and what the
+    /// listener has done to Up Next. With no groups the head goes (`GroupLibrary` forgets it).
     private func commit(_ ids: [UUID]) {
-        var plan = ids.isEmpty ? UpNextPlan() : groups.plan
+        var plan = groups.plan
         plan.groupIDs = ids
         groups.setPlan(plan)
     }

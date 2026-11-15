@@ -32,7 +32,7 @@ final class FeedRefreshService {
     @ObservationIgnored private var activeFeeds = Set<FeedID>()
     @ObservationIgnored private var notificationService: EpisodeNotificationService?
     @ObservationIgnored private var downloadAutomation: DownloadAutomation?
-    @ObservationIgnored private var groupAutomation: GroupAutomation?
+    @ObservationIgnored private weak var upNextPlanner: UpNextPlanner?
 
     init(
         libraryStore: LibraryStore,
@@ -66,8 +66,8 @@ final class FeedRefreshService {
         downloadAutomation = automation
     }
 
-    func attachGroupAutomation(_ automation: GroupAutomation) {
-        groupAutomation = automation
+    func attachUpNextPlanner(_ planner: UpNextPlanner) {
+        upNextPlanner = planner
     }
 
     func refresh(feedID: FeedID, reason: FeedRefreshReason = .detail, deadline: Date? = nil) async -> FeedRefreshSummary {
@@ -165,9 +165,8 @@ final class FeedRefreshService {
                         )
                         summary.newEpisodes += committed.newEpisodes
                         summary.queuedAlerts += committed.queuedAlerts
-                        // Live updates and Up Next's order: every refresh path (foreground, detail, background)
-                        // commits here.
-                        groupAutomation?.feedCommitted(newEpisodeIDs: committed.newEpisodeIDs)
+                        // Up Next's sources and order: every refresh path (foreground, detail, background) commits here.
+                        upNextPlanner?.feedCommitted()
                         if let reason = committed.alertSkipReason {
                             Diagnostics.log(.feeds, "\(committed.newEpisodes) new in \(feedID.rawValue), no alert: \(reason)")
                         }

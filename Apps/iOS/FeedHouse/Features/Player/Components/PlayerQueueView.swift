@@ -90,6 +90,10 @@ private extension PlayerQueueView {
 
     @ViewBuilder
     private func rows(_ layout: QueuePlanLayout) -> some View {
+        // Without a play order the Then row leads the list; with one it follows the sections.
+        if !layout.hasPlan {
+            thenRow(layout)
+        }
         if !layout.head.isEmpty {
             PlayerGroupHeader(
                 title: "Playing Next",
@@ -125,19 +129,8 @@ private extension PlayerQueueView {
                     .moveDisabled(true)
             }
         }
-        if layout.hasPlan, let last = layout.lastGroupName {
-            PlanEndRow(
-                lastGroupName: last,
-                stopsAfterPlan: layout.stopsAfterPlan,
-                isCompact: true,
-                accessibilityIdentifier: "player.queue.after",
-                onChange: { [planner] stops in planner.setAfterPlan(stops ? .stop : .playEverythingElse) }
-            )
-            .equatable()
-            .listRowInsets(EdgeInsets())
-            .listRowSeparator(.hidden)
-            .listRowBackground(Color.clear)
-            .moveDisabled(true)
+        if layout.hasPlan {
+            thenRow(layout)
         }
         if !layout.rest.isEmpty {
             if layout.hasPlan {
@@ -154,13 +147,37 @@ private extension PlayerQueueView {
                 .listRowBackground(Color.clear)
                 .moveDisabled(true)
             }
-            ForEach(layout.rest) { entry in
+            ForEach(layout.rest.prefix(layout.movableRestCount)) { entry in
                 queueRow(entry, layout: layout, isPlanned: false)
             }
             .onMove { source, destination in
-                viewModel.moveRest(from: source, to: destination, rest: layout.rest, player: player)
+                viewModel.moveRest(
+                    from: source, to: destination, rest: Array(layout.rest.prefix(layout.movableRestCount)), player: player
+                )
+            }
+            ForEach(layout.rest.dropFirst(layout.movableRestCount)) { entry in
+                queueRow(entry, layout: layout, isPlanned: true)
+                    .moveDisabled(true)
             }
         }
+    }
+
+    /// The Then row, compact: what follows the play order, or where new episodes go without one.
+    private func thenRow(_ layout: QueuePlanLayout) -> some View {
+        PlanEndRow(
+            mode: viewModel.thenRowMode(layout: layout, groups: groups),
+            stopsAfterPlan: !layout.playsEverythingElse,
+            isCompact: true,
+            accessibilityIdentifier: "player.queue.after",
+            onChange: { [planner] stops in
+                withAnimation(.snappy) { planner.setAfterPlan(stops ? .stop : .playEverythingElse) }
+            }
+        )
+        .equatable()
+        .listRowInsets(EdgeInsets())
+        .listRowSeparator(.hidden)
+        .listRowBackground(Color.clear)
+        .moveDisabled(true)
     }
 
     private func queueRow(_ entry: QueueRowEntry, layout: QueuePlanLayout, isPlanned: Bool) -> some View {
@@ -182,7 +199,8 @@ private extension PlayerQueueView {
                 openEpisode: { onOpenEpisode(row.episodeID, false) },
                 openPodcast: { onOpenPodcast(row.episodeID.feedID) },
                 isPlanned: isPlanned,
-                moveFloor: layout.restFloor
+                moveFloor: layout.restFloor,
+                moveCeiling: layout.restCeiling
             )
             .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
             .listRowInsets(EdgeInsets())
@@ -213,7 +231,7 @@ private extension PlayerQueueView {
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                             .truncationMode(.tail)
-                        if let subtitle = viewModel.queueSubtitle(for: row, libraryStore: libraryStore) {
+                        if let subtitle = viewModel.queueSubtitle(for: row, libraryStore: libraryStore, plan: groups.plan) {
                             Text(subtitle)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)

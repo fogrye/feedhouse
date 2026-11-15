@@ -16,13 +16,30 @@ protocol QueueOrdering: AnyObject {
     /// the plan's sections.
     func placedNext(_ episodeID: EpisodeID)
 
-    /// Playing another episode interrupted the unfinished `episodeID`. Returns whether it goes back into Up Next,
-    /// recording where. Without a plan it goes first. With one, an episode a plan group claims goes back into that
-    /// group, even as its only episode, and leads it; any other goes first among the rest while the plan plays
-    /// everything else after it, and leaves Up Next when the plan stops.
+    /// The listener is about to place `episodeID` at the front of Up Next (Play Next), before the queue is ordered:
+    /// an automatic entry becomes the listener's.
+    func willPlaceNext(_ episodeID: EpisodeID)
+
+    /// Another episode replaced the unfinished `episodeID`. It goes back into Up Next only if it was started from
+    /// Up Next: the listener's entry first (ahead of the plan's sections when there is a plan), an automatic one
+    /// leading its source, a catch-up row as that row. Returns whether it goes back, recording where.
     func keepsInterrupted(_ episodeID: EpisodeID) -> Bool
 
-    /// Up Next or the playing episode changed: episodes of the "playing next" head, or interrupted ones, that are
-    /// neither queued nor playing are forgotten, writing the plan only when it actually changes.
+    /// A different episode became current, from Up Next or not. The ordering records where it came from so leaving
+    /// it can put it back.
+    func playingStarted(_ episodeID: EpisodeID, fromUpNext: Bool)
+
+    /// The listener removed these from Up Next (Remove, Clear Up Next). Called before they leave.
+    func listenerRemoved(_ episodeIDs: [EpisodeID])
+
+    /// Next Episode left the playing episode, which goes nowhere.
+    func skipped(_ episodeID: EpisodeID)
+
+    /// A played or listened state changed: what the sources want may differ.
+    func listeningChanged()
+
+    /// Up Next or the playing episode changed: records of episodes that are neither queued nor playing (the "playing
+    /// next" head, interrupted and automatic ones) are forgotten, and the playing record goes when another episode
+    /// plays. The plan is written only when it actually changes, and a reconcile is scheduled.
     func queueChanged(current: EpisodeID?, upcoming: [EpisodeID])
 }

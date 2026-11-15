@@ -357,9 +357,12 @@ struct FeedEpisodeSummary: Equatable, Sendable {
     let total: Int
     /// The newest `RecentEpisodes.latestPerFeed` episodes, newest first.
     let latest: [EpisodeID]
+    /// The newest `RecentEpisodes.newestPerFeed` episodes, newest first, played or not: what a Per podcast limit
+    /// counts over. `latest` is its first few.
+    let newest: [EpisodeID]
     /// Unlistened, unscheduled episodes newer than the newest listened one; zero until one has been listened to.
     let new: Int
-    /// What Queue to Catch Up would add: like `new`, but a feed never listened to counts all its episodes.
+    /// What Catch Up would cover: like `new`, but a feed never listened to counts all its episodes.
     let catchUp: Int
     /// The newest of those, which Home offers as the feed's release.
     let newestNew: EpisodeID?
@@ -374,6 +377,8 @@ struct FeedEpisodeSummary: Equatable, Sendable {
 /// when membership or counts do; screens read each episode by ID and redraw only for the ones they show.
 struct RecentEpisodes: Equatable, Sendable {
     static let latestPerFeed = 5
+    /// Covers every Per podcast limit (`GroupEpisodeFilters.perPodcastLimitOptions`).
+    static let newestPerFeed = 10
     static let inProgressLimit = 10
 
     /// In library order, like `LibrarySnapshot.episodes`, so newest-first ties break the same way.
@@ -436,6 +441,7 @@ struct RecentEpisodes: Equatable, Sendable {
         of episodes: ArraySlice<StoredEpisode>, followed: Bool, scheduled: Set<EpisodeID>
     ) -> FeedEpisodeSummary {
         var latest: [EpisodeID] = []
+        var newest: [EpisodeID] = []
         var newCount = 0
         var newestNew: EpisodeID?
         var newestEpisode: EpisodeID?
@@ -446,9 +452,10 @@ struct RecentEpisodes: Equatable, Sendable {
         if followed {
             for (_, episode) in RecentEpisodeRules.newestFirst(Array(episodes)) {
                 if newestEpisode == nil { newestEpisode = episode.id }
+                if newest.count < newestPerFeed { newest.append(episode.id) }
                 if latest.count < latestPerFeed { latest.append(episode.id) }
                 if reachedListened {
-                    if latest.count == latestPerFeed { break }
+                    if newest.count == newestPerFeed { break }
                     continue
                 }
                 if RecentEpisodeRules.isListened(episode) {
@@ -465,6 +472,7 @@ struct RecentEpisodes: Equatable, Sendable {
         return FeedEpisodeSummary(
             total: episodes.count,
             latest: latest,
+            newest: newest,
             new: reachedListened ? newCount : 0,
             catchUp: newCount,
             newestNew: reachedListened ? newestNew : nil,
@@ -573,8 +581,6 @@ struct SyncAccountSnapshot: Equatable, Sendable {
 
 struct FeedRefreshCommitResult: Sendable {
     var newEpisodes = 0
-    /// Episodes this refresh inserted that are newer than the feed's newest before it; empty for a feed's first fetch.
-    var newEpisodeIDs: [EpisodeID] = []
     var queuedAlerts = 0
     /// Why new episodes produced no alert; nil when alerts were queued or nothing was new.
     var alertSkipReason: String?

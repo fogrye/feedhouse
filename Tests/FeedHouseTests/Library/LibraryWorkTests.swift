@@ -120,35 +120,6 @@ final class LibraryWorkTests: XCTestCase {
         XCTAssertEqual(work.savedEpisodeRows, 0)
     }
 
-    @MainActor
-    func testNewEpisodeIDsAreTheInsertedEpisodesNewerThanTheFeedsNewest() async throws {
-        let store = try await LibraryStore.open(inMemory: true)
-        let empty = Podcast(
-            requestedURL: URL(string: "https://example.com/grow.xml")!,
-            effectiveURL: URL(string: "https://example.com/grow.xml")!, title: "grow", episodes: []
-        )
-        let followed = try await store.follow(empty)
-        let feedID = try XCTUnwrap(followed.newFeedID)
-        let base = (0..<5).map { "e\($0)" }
-        let first = try await store.commitFeedRefresh(
-            feedID: feedID, outcome: .modified(podcast("grow", guids: base), FeedResponseMetadata()),
-            at: start, alertsAuthorized: false
-        )
-        XCTAssertEqual(first.newEpisodes, 5)
-        XCTAssertEqual(first.newEpisodeIDs, [])
-        let later = try await store.commitFeedRefresh(
-            feedID: feedID, outcome: .modified(podcast("grow", guids: ["new"] + base), FeedResponseMetadata()),
-            at: start, alertsAuthorized: false
-        )
-        XCTAssertEqual(later.newEpisodeIDs, [EpisodeID(feedID: feedID, guid: "new")])
-        let backfill = try await store.commitFeedRefresh(
-            feedID: feedID, outcome: .modified(podcast("grow", guids: ["new"] + base + ["e9"]), FeedResponseMetadata()),
-            at: start, alertsAuthorized: false
-        )
-        XCTAssertEqual(backfill.newEpisodes, 1)
-        XCTAssertEqual(backfill.newEpisodeIDs, [])
-    }
-
     /// A synced action waiting on a podcast the library doesn't have must not make each feed refresh index every
     /// episode: on a cold start that held the one transaction queue for seconds, and show notes waited behind it.
     @MainActor

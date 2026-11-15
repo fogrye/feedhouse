@@ -113,6 +113,7 @@ struct PodcastEpisodeRows: View {
     @Environment(LibraryStore.self) private var libraryStore
     @Environment(PlayerProxy.self) private var player
     @Environment(EpisodeActions.self) private var episodeActions
+    @Environment(UpNextPlanner.self) private var planner
 
     let episodes: [StoredEpisode]
     let podcastArtworkURL: URL?
@@ -224,6 +225,11 @@ struct PodcastEpisodeRows: View {
                 .accessibilityIdentifier("episode.addToUpNext")
             }
         }
+
+        Button("Catch Up from Here", systemImage: "text.line.last.and.arrowtriangle.forward") {
+            planner.startCatchUp(feedID: episode.id.feedID, from: episode.publicationDate ?? .distantPast)
+        }
+        .accessibilityIdentifier("episode.catchUpFromHere")
 
         if episode.isPlayed {
             Button("Mark as Unplayed", systemImage: "arrow.counterclockwise") {

@@ -397,8 +397,6 @@ struct FollowingMenu: View {
             .accessibilityIdentifier("podcast.notifications.toggle")
             PodcastAutoDownloadToggle(podcastGUID: podcastGUID)
             Divider()
-            PodcastInterruptedPicker(podcastGUID: podcastGUID)
-            Divider()
             Button("Unfollow", systemImage: "minus.circle", role: .destructive) {
                 viewModel.unfollow(feedID, library: libraryStore,
                                    notifications: notifications, onSuccess: onUnfollowed)
@@ -422,44 +420,6 @@ struct FollowingMenu: View {
         .buttonStyle(.plain)
         .accessibilityLabel("Following")
         .accessibilityIdentifier("podcast.detail.following")
-    }
-}
-
-/// The Following menu's When Interrupted submenu: whether playing an episode from outside Up Next keeps this
-/// podcast's episode queued, overriding the Queue Interrupted Episode setting.
-struct PodcastInterruptedPicker: View {
-    let podcastGUID: String
-    @AppStorage(PlaybackPreferences.keepInterruptedEpisodeKey) private var keepsByDefault = false
-    @AppStorage(PlaybackPreferences.keepInterruptedPodcastsKey) private var keepingData = Data()
-    @AppStorage(PlaybackPreferences.replaceInterruptedPodcastsKey) private var replacingData = Data()
-
-    var body: some View {
-        let choice = PlaybackPreferences.interruptedChoice(
-            podcastGUID: podcastGUID, keeping: keepingData, replacing: replacingData
-        )
-        // A submenu rather than a menu-style picker, whose row doesn't show the choice: a menu label's second
-        // Text shows under its title.
-        Menu {
-            Picker(selection: Binding { choice } set: {
-                PlaybackPreferences.setInterruptedChoice($0, podcastGUID: podcastGUID)
-            }) {
-                ForEach([nil, true, false] as [Bool?], id: \.self) { Text(title($0)).tag($0) }
-            } label: {
-                EmptyView()
-            }
-        } label: {
-            Text("When Interrupted")
-            Text(title(choice))
-        }
-        .accessibilityIdentifier("podcast.whenInterrupted")
-    }
-
-    private func title(_ choice: Bool?) -> String {
-        switch choice {
-        case nil: keepsByDefault ? "Default (Keep in Up Next)" : "Default (Replace)"
-        case true?: "Keep in Up Next"
-        case false?: "Replace"
-        }
     }
 }
 
@@ -743,6 +703,7 @@ private struct PodcastPreviewEpisodeDetailView: View {
 @MainActor
 struct PodcastActionMenu: View {
     @Environment(LibraryStore.self) private var libraryStore
+    @Environment(UpNextPlanner.self) private var planner
     /// Episodes are looked up only when an action runs, so rendering the menu costs nothing on large podcasts.
     let feedID: FeedID
     let player: PlayerProxy
@@ -767,9 +728,8 @@ struct PodcastActionMenu: View {
         .accessibilityIdentifier("\(identifierPrefix).playNext")
         .disabled((counts?.total ?? 0) == 0)
 
-        Button("Queue to Catch Up", systemImage: "text.badge.plus") {
-            let catchUp = catchUpEpisodeIDs()
-            if !catchUp.isEmpty { player.addToQueue(catchUp) }
+        Button("Catch Up", systemImage: "text.badge.plus") {
+            if let start = planner.catchUpStart(for: feedID) { planner.startCatchUp(feedID: feedID, from: start) }
         }
         .accessibilityIdentifier("\(identifierPrefix).queueCatchUp")
         .disabled((counts?.catchUp ?? 0) == 0)
@@ -798,22 +758,6 @@ struct PodcastActionMenu: View {
             ($0.publicationDate ?? .distantPast, $0.id.guid)
                 < ($1.publicationDate ?? .distantPast, $1.id.guid)
         }?.id
-    }
-
-    private func catchUpEpisodeIDs() -> [EpisodeID] {
-        let recent = RecentEpisodeRules.newestFirst(episodes())
-            .prefix { !RecentEpisodeRules.isListened($0.element) }
-        guard !recent.isEmpty else { return [] }
-
-        let current = player.playback.identity?.episodeID ?? libraryStore.session.current
-        let queued = Set(player.queue.map(\.episodeID))
-        return recent.sorted { lhs, rhs in
-            (lhs.element.publicationDate ?? .distantPast, lhs.element.id.guid)
-                < (rhs.element.publicationDate ?? .distantPast, rhs.element.id.guid)
-        }.compactMap { _, episode in
-            guard episode.id != current, !queued.contains(episode.id) else { return nil }
-            return episode.id
-        }
     }
 }
 

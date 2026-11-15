@@ -28,9 +28,9 @@ final class GroupLibraryTests: XCTestCase {
 
         library.update(group.id) { $0.name = "A" }
         XCTAssertEqual(calls, 0)
-        library.update(group.id) { $0.liveUpdates = true }
+        library.update(group.id) { $0.keepsOnWatch = true }
         XCTAssertEqual(calls, 1)
-        XCTAssertTrue(library.group(id: group.id)?.liveUpdates == true)
+        XCTAssertTrue(library.group(id: group.id)?.keepsOnWatch == true)
     }
 
     func testMoveGroupsReorders() throws {
@@ -117,7 +117,6 @@ final class GroupLibraryTests: XCTestCase {
         XCTAssertEqual(group.podcastGUIDs, ["a"])
         XCTAssertTrue(group.isPinned)
         XCTAssertFalse(group.hasCustomPodcastOrder)
-        XCTAssertFalse(group.liveUpdates)
         XCTAssertFalse(group.keepsOnWatch)
         XCTAssertNil(group.downloads)
         XCTAssertEqual(group.rules, .standard)
@@ -166,7 +165,44 @@ final class GroupLibraryTests: XCTestCase {
         XCTAssertEqual(rules.filters.maximumLength, 600)
         XCTAssertEqual(rules.filters.publishedWithin, .anyTime)
         XCTAssertTrue(rules.filters.skipsTrailersAndBonus)
-        XCTAssertEqual(library.plan, UpNextPlan(groupIDs: [id], afterPlan: .playEverythingElse))
+        XCTAssertEqual(library.plan, UpNextPlan(groupIDs: [id], afterPlan: .stop))
+    }
+
+    func testAPerPodcastLimitThisBuildDoesNotOfferReadsAsNoLimit() throws {
+        let kept = UUID()
+        let unknown = UUID()
+        let json = """
+        [{"id":"\(kept.uuidString)","name":"Kept","podcastGUIDs":["a"],"rules":{"filters":{"perPodcastLimit":3}}},
+         {"id":"\(unknown.uuidString)","name":"Unknown","podcastGUIDs":["b"],"rules":{"filters":{"perPodcastLimit":4}}}]
+        """
+        let defaults = try makeIsolatedDefaults()
+        defaults.set(Data(json.utf8), forKey: GroupPreferences.groupsKey)
+
+        let library = GroupLibrary(defaults: defaults)
+
+        XCTAssertEqual(library.group(id: kept)?.rules.filters.perPodcastLimit, 3)
+        XCTAssertNil(library.group(id: unknown)?.rules.filters.perPodcastLimit)
+    }
+
+    func testAPlanFromAnEarlierBuildStopsAfterThePlanAndKeepsItsGroups() throws {
+        let id = UUID()
+        let group = PodcastGroup(id: id, name: "Tech", podcastGUIDs: ["a"])
+        let defaults = try makeIsolatedDefaults()
+        defaults.set(GroupPreferences.encode([group]), forKey: GroupPreferences.groupsKey)
+        defaults.set(
+            Data(#"{"groupIDs":["\#(id.uuidString)"],"afterPlan":"playEverythingElse"}"#.utf8),
+            forKey: GroupPreferences.planKey
+        )
+
+        let library = GroupLibrary(defaults: defaults)
+
+        XCTAssertEqual(library.plan.afterPlan, .stop)
+        XCTAssertEqual(library.plan.revision, UpNextPlan.currentRevision)
+        XCTAssertEqual(library.plan.groupIDs, [id])
+
+        // A plan this build wrote keeps the choice the listener made.
+        library.setPlan(UpNextPlan(groupIDs: [id], afterPlan: .playEverythingElse))
+        XCTAssertEqual(GroupLibrary(defaults: defaults).plan.afterPlan, .playEverythingElse)
     }
 
     func testGroupsAreNeverWrittenWhileTheStoredValueCannotBeRead() async throws {

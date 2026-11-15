@@ -206,14 +206,16 @@ enum UITestFixtureCatalog {
                 DownloadPreferences.wifiOnlyKey, DownloadPreferences.chargingOnlyKey,
                 DownloadPreferences.playedCleanupKey, DownloadPreferences.expiryKey,
                 DownloadPreferences.handledKey, DownloadPreferences.excludedPodcastsKey,
-                NotificationPreferences.enabledPodcastsKey, PlaybackPreferences.keepInterruptedEpisodeKey,
-                PlaybackPreferences.keepInterruptedPodcastsKey, PlaybackPreferences.replaceInterruptedPodcastsKey,
+                NotificationPreferences.enabledPodcastsKey,
                 PlaybackPreferences.headphoneControlsKey,
                 GroupPreferences.groupsKey, GroupPreferences.dismissedSuggestionsKey,
                 GroupPreferences.dismissedBannersKey, GroupPreferences.planKey
             ] + CloudModelPreferences.keys {
                 UserDefaults.standard.removeObject(forKey: key)
             }
+            // A fixture is a fresh install, not an upgrade: owners are recorded from the start, so the episode a
+            // fixture restores as playing isn't taken for one started from Up Next.
+            UserDefaults.standard.set(GroupPreferences.encode(UpNextPlan()), forKey: GroupPreferences.planKey)
             if ProcessInfo.processInfo.arguments.contains("--feedhouse-minutes-duration") {
                 UserDefaults.standard.set(
                     DurationDisplayStyle.minutes.rawValue,
@@ -1227,22 +1229,24 @@ extension UITestFixtureCatalog {
             forKey: GroupPreferences.groupsKey
         )
         if hasGroupsPlanFixture {
-            let plan: [String: Any] = [
-                "groupIDs": [groupsTechNewsID.uuidString, groupsInterviewsID.uuidString],
-                "afterPlan": "playEverythingElse"
-            ]
-            UserDefaults.standard.set(
-                try JSONSerialization.data(withJSONObject: plan, options: [.sortedKeys]),
-                forKey: GroupPreferences.planKey
+            // A listener who chose the Tech News and Interviews chips: what those groups' podcasts brought to Up Next
+            // is automatic, and the paused Hard Fork episode started from Up Next as one of Tech News'.
+            let plan = UpNextPlan(
+                groupIDs: [groupsTechNewsID, groupsInterviewsID], afterPlan: .playEverythingElse,
+                automaticEpisodeIDs: [
+                    episode("vergecast", 8), episode("designmatters", 9), episode("hardfork", 7),
+                    episode("decoder", 8), episode("longform", 10), episode("vergecast", 7)
+                ],
+                playing: UpNextPlaying(episodeID: episode("hardfork", 6), owner: .automatic)
             )
+            UserDefaults.standard.set(GroupPreferences.encode(plan), forKey: GroupPreferences.planKey)
         }
     }
 
     /// `PodcastGroup`'s Codable shape written as JSON, so the fixture exercises the same decoding path as stored data.
     private static func groupJSON(
         id: UUID, name: String, podcastGUIDs: [String], isPinned: Bool,
-        episodeOrder: GroupEpisodeOrder = .newestFirst, maximumLength: TimeInterval? = nil,
-        liveUpdates: Bool = false
+        episodeOrder: GroupEpisodeOrder = .newestFirst, maximumLength: TimeInterval? = nil
     ) -> [String: Any] {
         var filters: [String: Any] = [
             "publishedWithin": GroupPublishedWithin.anyTime.rawValue,
@@ -1261,7 +1265,6 @@ extension UITestFixtureCatalog {
                 "playedEpisodes": GroupPlayedEpisodes.skip.rawValue,
                 "filters": filters
             ] as [String: Any],
-            "liveUpdates": liveUpdates,
             "keepsOnWatch": false
         ]
     }
@@ -1275,7 +1278,7 @@ extension UITestFixtureCatalog {
             ),
             groupJSON(
                 id: groupsDesignID, name: "Design & Architecture",
-                podcastGUIDs: members("99pi", "designmatters", "urbanist"), isPinned: true, liveUpdates: true
+                podcastGUIDs: members("99pi", "designmatters", "urbanist"), isPinned: true
             ),
             groupJSON(
                 id: groupsInterviewsID, name: "Interviews", podcastGUIDs: members("designmatters", "longform"),

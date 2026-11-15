@@ -148,8 +148,7 @@ final class AppRuntime {
         let playbackController = PlaybackController(
             library: libraryStore, downloads: downloadService, mediaCache: playbackCache, engine: engine,
             statistics: statistics,
-            defaultRate: { PlaybackPreferences.defaultRate() },
-            keepsInterruptedEpisode: { PlaybackPreferences.keepsInterruptedEpisode(podcastGUID: $0) }
+            defaultRate: { PlaybackPreferences.defaultRate() }
         )
         let playerProxy = PlayerProxy(controller: playbackController, artworkStore: artworkStore)
         // After the store opened and fixtures seeded: fixtures write groups into user defaults.
@@ -200,11 +199,7 @@ final class AppRuntime {
         )
         let downloadAutomation = DownloadAutomation(library: libraryStore, downloads: downloadService, groups: groupLibrary)
         feedRefreshService.attachDownloadAutomation(downloadAutomation)
-        let groupAutomation = GroupAutomation(groups: groupLibrary, library: libraryStore)
-        groupAutomation.attach(player: playerProxy, reorderQueue: { [weak playbackController] in
-            playbackController?.reorderQueue()
-        })
-        feedRefreshService.attachGroupAutomation(groupAutomation)
+        feedRefreshService.attachUpNextPlanner(upNextPlanner)
         maintenance.downloadAutomation = downloadAutomation
 #if DEBUG
         // Fixture runs reset download settings; they must not reach the listener's iCloud.
@@ -214,6 +209,7 @@ final class AppRuntime {
 #endif
         // Seeds the notification setting from the library before iCloud's copy is read.
         await notificationService.migrateLegacyPreference()
+        PlaybackPreferences.removeRetiredKeys()
         // Settings follow the listener only while iCloud Backup is on; the backup service starts and stops it.
         let cloudSettings = syncsSettings ? CloudSettingsSync(keys: SyncedSettings.keys) : nil
         downloadAutomation.cloudSettings = cloudSettings

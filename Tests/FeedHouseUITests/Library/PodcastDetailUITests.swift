@@ -138,24 +138,52 @@ final class PodcastDetailUITests: FeedHouseUITestCase, @unchecked Sendable {
     }
 
     @MainActor
-    func testCatchUpQueuesOldestToNewestWhenPodcastHasNoListeningHistory() {
+    func testCatchUpQueuesOneRowFromTheOldestEpisode() {
+        // Dated episodes: First Coordinates is the newest, Third Horizon the oldest.
+        app.launchArguments.append("--feedhouse-library-date-order")
         launch(scenario: "alreadyFollowing")
         openLibraryPodcast()
         app.buttons["podcast.more"].tap()
         let catchUp = app.buttons["podcast.queueCatchUp"]
         XCTAssertTrue(catchUp.waitForExistence(timeout: 5))
+        XCTAssertEqual(catchUp.label, "Catch Up")
         attachScreenshot(named: "Podcast catch-up menu")
         catchUp.tap()
 
         tab("Up Next").tap()
         let queue = app.descendants(matching: .any)["queue.list"]
         XCTAssertTrue(queue.waitForExistence(timeout: 5))
-        for (number, position) in [(1, 1), (2, 2), (3, 3)] {
-            let row = queue.buttons.matching(
-                NSPredicate(format: "identifier ENDSWITH %@", String(format: ":atlas-%03d", number))
-            ).firstMatch
-            XCTAssertTrue(row.waitForExistence(timeout: 5))
-            XCTAssertEqual(row.value as? String, "Position \(position) of 3")
+        let row = queue.buttons.matching(NSPredicate(format: "identifier ENDSWITH %@", ":atlas-003")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertEqual(row.value as? String, "Position 1 of 1")
+        for newer in [":atlas-001", ":atlas-002"] {
+            XCTAssertFalse(queue.buttons.matching(NSPredicate(format: "identifier ENDSWITH %@", newer)).firstMatch.exists)
+        }
+        attachScreenshot(named: "Up Next with the catch-up row")
+    }
+
+    @MainActor
+    func testCatchUpFromHereStartsAtThatEpisode() {
+        app.launchArguments.append("--feedhouse-library-date-order")
+        launch(scenario: "alreadyFollowing")
+        openLibraryPodcast()
+        let episode = app.buttons["Second Bearings"]
+        XCTAssertTrue(episode.waitForExistence(timeout: 5))
+        episode.press(forDuration: 1)
+        let fromHere = app.buttons["episode.catchUpFromHere"]
+        XCTAssertTrue(fromHere.waitForExistence(timeout: 5))
+        attachScreenshot(named: "Episode context menu with Catch Up from Here")
+        fromHere.tap()
+
+        tab("Up Next").tap()
+        let queue = app.descendants(matching: .any)["queue.list"]
+        XCTAssertTrue(queue.waitForExistence(timeout: 5))
+        let row = queue.buttons.matching(NSPredicate(format: "identifier ENDSWITH %@", ":atlas-002")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertEqual(row.value as? String, "Position 1 of 1")
+        // Second Bearings is where it starts: the older Third Horizon isn't part of the catch-up.
+        for other in [":atlas-001", ":atlas-003"] {
+            XCTAssertFalse(queue.buttons.matching(NSPredicate(format: "identifier ENDSWITH %@", other)).firstMatch.exists)
         }
     }
 
@@ -194,15 +222,11 @@ final class PodcastDetailUITests: FeedHouseUITestCase, @unchecked Sendable {
         tab("Up Next").tap()
         let queue = app.descendants(matching: .any)["queue.list"]
         XCTAssertTrue(queue.waitForExistence(timeout: 5))
-        for (number, position) in [(2, 1), (1, 2)] {
-            let row = queue.buttons.matching(
-                NSPredicate(format: "identifier ENDSWITH %@", String(format: ":atlas-%03d", number))
-            ).firstMatch
-            XCTAssertTrue(row.waitForExistence(timeout: 5))
-            XCTAssertEqual(row.value as? String, "Position \(position) of 2")
-        }
-        for later in [":atlas-004", ":atlas-005"] {
-            XCTAssertFalse(queue.buttons.matching(NSPredicate(format: "identifier ENDSWITH %@", later)).firstMatch.exists)
+        let row = queue.buttons.matching(NSPredicate(format: "identifier ENDSWITH %@", ":atlas-002")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertEqual(row.value as? String, "Position 1 of 1")
+        for other in [":atlas-001", ":atlas-004", ":atlas-005"] {
+            XCTAssertFalse(queue.buttons.matching(NSPredicate(format: "identifier ENDSWITH %@", other)).firstMatch.exists)
         }
 
         tab("Library").tap()
@@ -210,7 +234,8 @@ final class PodcastDetailUITests: FeedHouseUITestCase, @unchecked Sendable {
         app.buttons["podcast.more"].tap()
         let detailCatchUp = app.buttons["podcast.queueCatchUp"]
         XCTAssertTrue(detailCatchUp.waitForExistence(timeout: 5))
-        XCTAssertFalse(detailCatchUp.isEnabled)
+        // The run isn't listened to yet, so the detail still offers it; starting it again keeps the one row.
+        XCTAssertTrue(detailCatchUp.isEnabled)
     }
 
     @MainActor
@@ -387,28 +412,5 @@ final class PodcastDetailUITests: FeedHouseUITestCase, @unchecked Sendable {
 
         XCTAssertTrue(app.buttons["library.addPodcast"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["podcast.unfollow"].exists)
-    }
-
-    @MainActor
-    func testWhenInterruptedChoiceShowsUnderItsTitle() {
-        launch(scenario: "populated")
-        openLibraryPodcast()
-
-        let following = app.buttons["podcast.detail.following"]
-        XCTAssertTrue(following.waitForExistence(timeout: 5))
-        following.tap()
-        let whenInterrupted = app.buttons["podcast.whenInterrupted"]
-        XCTAssertTrue(whenInterrupted.waitForExistence(timeout: 5))
-        XCTAssertEqual(whenInterrupted.label, "When Interrupted, Default (Replace)")
-        whenInterrupted.tap()
-        XCTAssertTrue(app.buttons["Default (Replace)"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["Default (Replace)"].isSelected)
-        attachScreenshot(named: "When Interrupted submenu")
-        app.buttons["Keep in Up Next"].tap()
-
-        following.tap()
-        XCTAssertTrue(whenInterrupted.waitForExistence(timeout: 5))
-        XCTAssertEqual(whenInterrupted.label, "When Interrupted, Keep in Up Next")
-        attachScreenshot(named: "Following menu after Keep in Up Next")
     }
 }

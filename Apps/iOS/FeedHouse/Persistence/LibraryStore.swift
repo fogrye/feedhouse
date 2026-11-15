@@ -49,6 +49,25 @@ final class LibraryStore {
         access(keyPath: \.allEpisodes)
         return episodesStorage
     }
+    /// One feed's episodes: its run of `allEpisodes`, which the database keeps sorted by feed ID (`makeSnapshot`,
+    /// `patchedSnapshot`). O(log n + k). Observes `allEpisodes`, so only call it outside view bodies.
+    func episodes(inFeed feedID: FeedID) -> ArraySlice<StoredEpisode> {
+        access(keyPath: \.allEpisodes)
+        let key = feedID.rawValue
+        var low = episodesStorage.startIndex
+        var high = episodesStorage.endIndex
+        while low < high {
+            let middle = low + (high - low) / 2
+            if episodesStorage[middle].id.feedID.rawValue < key { low = middle + 1 } else { high = middle }
+        }
+        let start = low
+        high = episodesStorage.endIndex
+        while low < high {
+            let middle = low + (high - low) / 2
+            if episodesStorage[middle].id.feedID.rawValue <= key { low = middle + 1 } else { high = middle }
+        }
+        return episodesStorage[start..<low]
+    }
     private var recent: RecentEpisodes {
         access(keyPath: \.recentEpisodeIDs)
         return recentStorage

@@ -62,8 +62,6 @@ struct LibraryView: View {
             switch route {
             case .downloads:
                 DownloadsView(onPlaybackDockScroll: onPlaybackDockScroll)
-            case .history:
-                HistoryView(onPlaybackDockScroll: onPlaybackDockScroll)
             case .studio(let name):
                 StudioView(name: name, onPlaybackDockScroll: onPlaybackDockScroll)
             case .addPodcast:
@@ -322,9 +320,9 @@ struct LibraryView: View {
 
     private var shortcuts: some View {
         HStack(spacing: 8) {
-            shortcutPill("Downloads", systemImage: "arrow.down.circle", destination: .downloads)
+            shortcutPill("Downloads", systemImage: "arrow.down.circle", destination: LibraryRoute.downloads)
                 .accessibilityIdentifier("library.downloads")
-            shortcutPill("History", systemImage: "arrow.counterclockwise", destination: .history)
+            shortcutPill("History", systemImage: "arrow.counterclockwise", destination: HistoryRoute())
                 .accessibilityIdentifier("library.history")
             Spacer(minLength: 0)
         }
@@ -334,7 +332,7 @@ struct LibraryView: View {
         .listRowSeparator(.hidden)
     }
 
-    private func shortcutPill(_ title: String, systemImage: String, destination: LibraryRoute) -> some View {
+    private func shortcutPill(_ title: String, systemImage: String, destination: any Hashable) -> some View {
         Button {
             push(destination)
         } label: {
@@ -444,7 +442,6 @@ struct LibraryToolbar: ToolbarContent {
 /// Library's screens, pushed through the tab's path so reselecting Library pops them.
 private enum LibraryRoute: Hashable {
     case downloads
-    case history
     case studio(String)
     case addPodcast
 }

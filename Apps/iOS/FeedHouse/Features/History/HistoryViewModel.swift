@@ -36,6 +36,10 @@ final class HistoryViewModel {
     var showsSearch = false
     var openedEpisode: EpisodeID?
 
+    init(filter: Filter = .all) {
+        self.filter = filter
+    }
+
     /// What the screen shows, from one pass over the library.
     struct Content {
         let hasHistory: Bool
