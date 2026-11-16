@@ -82,13 +82,9 @@ struct UpNextWidgetView: View {
                 }
             }
             Spacer(minLength: 0)
-            Text(lead.title)
-                .font(.footnote.weight(.semibold))
-                .lineLimit(2)
-            Text(lead.podcastTitle)
-                .font(.caption2)
+            FadingText(lead.title, style: .footnote, weight: .semibold, lines: 2)
+            FadingText(lead.podcastTitle, style: .caption2)
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
             if let nowPlaying {
                 EpisodeProgress(nowPlaying: nowPlaying, date: entry.date)
             }
@@ -101,13 +97,9 @@ struct UpNextWidgetView: View {
                 ArtworkView(file: lead.artworkFile)
                     .frame(width: 64, height: 64)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(lead.title)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(2)
-                    Text(WidgetFormat.subtitle(lead))
-                        .font(.caption)
+                    FadingText(lead.title, style: .subheadline, weight: .semibold, lines: 2)
+                    FadingText(WidgetFormat.subtitle(lead), style: .caption1)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
                     if let nowPlaying {
                         EpisodeProgress(nowPlaying: nowPlaying, date: entry.date)
                     }

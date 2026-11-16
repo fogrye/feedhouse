@@ -74,16 +74,12 @@ struct NowPlayingAccessoryView: View {
         if let nowPlaying = snapshot.nowPlaying {
             VStack(alignment: .leading, spacing: 1) {
                 Label {
-                    Text(nowPlaying.episode.title)
-                        .font(.headline)
-                        .lineLimit(1)
+                    FadingText(nowPlaying.episode.title, style: .headline)
                 } icon: {
                     Image(systemName: nowPlaying.isPlaying ? "play.fill" : "pause.fill")
                 }
                 .widgetAccentable()
-                Text(nowPlaying.episode.podcastTitle)
-                    .font(.caption)
-                    .lineLimit(1)
+                FadingText(nowPlaying.episode.podcastTitle, style: .caption1)
                 remaining(nowPlaying)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
@@ -91,13 +87,9 @@ struct NowPlayingAccessoryView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         } else if let lead = snapshot.lead {
             VStack(alignment: .leading, spacing: 1) {
-                Text(lead.title)
-                    .font(.headline)
-                    .lineLimit(1)
+                FadingText(lead.title, style: .headline)
                     .widgetAccentable()
-                Text(lead.podcastTitle)
-                    .font(.caption)
-                    .lineLimit(1)
+                FadingText(lead.podcastTitle, style: .caption1)
                 Text("\(snapshot.upNextCount) in Up Next · \(WidgetFormat.duration(snapshot.upNextRemaining))")
                     .font(.caption2)
                     .foregroundStyle(.secondary)

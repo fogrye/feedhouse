@@ -96,21 +96,28 @@ struct ArtworkView: View {
 }
 
 /// Progress of the current episode: animated by the system from the timer dates while playing, static when paused.
+/// Both bars are pinned to one height: the timer-driven one reserves room for its (empty) labels, which in a
+/// fixed-height widget squeezed the title from two lines to one whenever playback started.
 struct EpisodeProgress: View {
     @Environment(\.widgetRenderingMode) private var renderingMode
     let nowPlaying: WidgetSnapshot.NowPlaying
     let date: Date
+
+    static let height: CGFloat = 4
 
     var body: some View {
         if let start = nowPlaying.startDate, let end = nowPlaying.endDate {
             ProgressView(timerInterval: start...end, countsDown: false, label: { EmptyView() },
                          currentValueLabel: { EmptyView() })
                 .progressViewStyle(.linear)
+                .labelsHidden()
                 .tint(renderingMode.progressTint)
+                .frame(height: Self.height)
         } else if nowPlaying.episode.duration != nil {
             ProgressView(value: nowPlaying.progress(at: date))
                 .progressViewStyle(.linear)
                 .tint(renderingMode.progressTint)
+                .frame(height: Self.height)
         }
     }
 }
@@ -145,13 +152,9 @@ struct EpisodeRow: View {
             ArtworkView(file: episode.artworkFile, cornerRadius: 6)
                 .frame(width: artworkSize, height: artworkSize)
             VStack(alignment: .leading, spacing: 1) {
-                Text(episode.title)
-                    .font(.caption.weight(.semibold))
-                    .lineLimit(1)
-                Text(WidgetFormat.subtitle(episode))
-                    .font(.caption2)
+                FadingText(episode.title, style: .caption1, weight: .semibold)
+                FadingText(WidgetFormat.subtitle(episode), style: .caption2)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
             }
             Spacer(minLength: 0)
         }

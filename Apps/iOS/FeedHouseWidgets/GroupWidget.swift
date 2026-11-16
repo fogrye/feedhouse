@@ -77,18 +77,12 @@ struct GroupWidgetView: View {
                 PlayGroupButton(group: group, size: 34)
             }
             Spacer(minLength: 0)
-            Text(group.name)
-                .font(.subheadline.weight(.semibold))
-                .lineLimit(2)
-            Text(WidgetFormat.lineup(count: group.count, remaining: group.remaining))
-                .font(.caption2)
+            FadingText(group.name, style: .subheadline, weight: .semibold, lines: 2)
+            FadingText(WidgetFormat.lineup(count: group.count, remaining: group.remaining), style: .caption2)
                 .foregroundStyle(.secondary)
-                .lineLimit(2)
             if let next = group.nextPodcastTitle {
-                Text(next)
-                    .font(.caption2)
+                FadingText(next, style: .caption2)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
             }
         }
     }
@@ -100,17 +94,13 @@ struct GroupWidgetView: View {
                     .font(.title3)
                     .foregroundStyle(renderingMode.glyphStyle)
                 Spacer(minLength: 0)
-                Text(group.name)
-                    .font(.headline)
-                    .lineLimit(2)
+                FadingText(group.name, style: .headline, lines: 2)
                 Text(WidgetFormat.lineup(count: group.count, remaining: group.remaining))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 if let next = group.nextPodcastTitle {
-                    Text("Next: \(next)")
-                        .font(.caption)
+                    FadingText("Next: \(next)", style: .caption1)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
                 }
             }
             Spacer(minLength: 0)
