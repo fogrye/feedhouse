@@ -56,20 +56,37 @@ struct UpNextWidgetView: View {
         HStack(alignment: .top, spacing: 14) {
             leadColumn(lead, artwork: 52)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(entry.snapshot.rowsAfterLead.prefix(3)) { episode in
-                    EpisodeRow(episode: episode)
-                }
-                if entry.snapshot.rowsAfterLead.isEmpty {
-                    Text("Nothing after this")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 0)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            upNextColumn
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
+
+    /// Three equal slots filling the column's height, so three rows fit exactly with no gap that's too small for a
+    /// fourth. Fewer episodes leave their slots empty rather than stretching the rows.
+    @ViewBuilder
+    private var upNextColumn: some View {
+        let rows = Array(entry.snapshot.rowsAfterLead.prefix(Self.mediumRows))
+        if rows.isEmpty {
+            VStack(alignment: .leading) {
+                Text("Nothing after this")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(rows) { episode in
+                    EpisodeRow(episode: episode, artworkSize: nil)
+                        .frame(maxHeight: .infinity)
+                }
+                ForEach(rows.count..<Self.mediumRows, id: \.self) { _ in
+                    Color.clear.frame(maxHeight: .infinity)
+                }
+            }
+        }
+    }
+
+    private static let mediumRows = 3
 
     private func leadColumn(_ lead: WidgetSnapshot.Episode, artwork: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 6) {

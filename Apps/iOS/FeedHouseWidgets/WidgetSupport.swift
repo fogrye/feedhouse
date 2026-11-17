@@ -142,21 +142,34 @@ struct PlayPauseButton: View {
     }
 }
 
-/// An Up Next row: small artwork, title, podcast (and group).
+/// An Up Next row: small artwork, title, podcast (and group). Without an `artworkSize` the artwork is a square as tall
+/// as the row, for layouts that size rows to fill their space.
 struct EpisodeRow: View {
     let episode: WidgetSnapshot.Episode
-    var artworkSize: CGFloat = 30
+    var artworkSize: CGFloat? = 30
 
     var body: some View {
         HStack(spacing: 8) {
-            ArtworkView(file: episode.artworkFile, cornerRadius: 6)
-                .frame(width: artworkSize, height: artworkSize)
+            artwork
             VStack(alignment: .leading, spacing: 1) {
                 FadingText(episode.title, style: .caption1, weight: .semibold)
                 FadingText(WidgetFormat.subtitle(episode), style: .caption2)
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
+        }
+    }
+
+    @ViewBuilder
+    private var artwork: some View {
+        if let artworkSize {
+            ArtworkView(file: episode.artworkFile, cornerRadius: 6)
+                .frame(width: artworkSize, height: artworkSize)
+        } else {
+            Color.clear
+                .aspectRatio(1, contentMode: .fit)
+                .overlay { ArtworkView(file: episode.artworkFile, cornerRadius: 6) }
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
     }
 }
