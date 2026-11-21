@@ -13,6 +13,18 @@ protocol WidgetPlaybackActions: AnyObject {
 @MainActor
 enum WidgetActionRouter {
     static weak var actions: WidgetPlaybackActions?
+
+    /// A widget tap on a FeedHouse that isn't running launches it in the background, and the intent runs before
+    /// `AppRuntime.load()` has opened the library and installed `actions`; giving up then made the first tap do
+    /// nothing. Waits for the runtime instead, up to `timeout`.
+    static func ready(timeout: Duration = .seconds(10)) async -> WidgetPlaybackActions? {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: timeout)
+        while actions == nil, clock.now < deadline, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return actions
+    }
 }
 
 enum WidgetIntentError: Error, CustomLocalizedStringResourceConvertible {
@@ -35,7 +47,7 @@ struct TogglePlaybackIntent: AudioPlaybackIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        guard let actions = WidgetActionRouter.actions else { throw WidgetIntentError.unavailable }
+        guard let actions = await WidgetActionRouter.ready() else { throw WidgetIntentError.unavailable }
         actions.widgetTogglePlayPause()
         return .result()
     }
@@ -56,7 +68,7 @@ struct PlayGroupIntent: AudioPlaybackIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        guard let actions = WidgetActionRouter.actions else { throw WidgetIntentError.unavailable }
+        guard let actions = await WidgetActionRouter.ready() else { throw WidgetIntentError.unavailable }
         guard actions.widgetPlayGroup(group.id) else { throw WidgetIntentError.nothingToPlay }
         return .result()
     }
