@@ -33,7 +33,7 @@ struct NowPlayingAccessoryView: View {
     @ViewBuilder
     private var circular: some View {
         if let nowPlaying = snapshot.nowPlaying {
-            Button(intent: TogglePlaybackIntent()) {
+            Button(intent: SetPlaybackIntent(play: !nowPlaying.isPlaying)) {
                 ring(nowPlaying)
             }
             .buttonStyle(.plain)

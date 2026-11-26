@@ -14,7 +14,7 @@ struct PlayPauseControl: ControlWidget {
 
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: WidgetKind.playPauseControl, provider: Provider()) { isPlaying in
-            ControlWidgetButton(action: TogglePlaybackIntent()) {
+            ControlWidgetButton(action: SetPlaybackIntent(play: !isPlaying)) {
                 Label(isPlaying ? "Pause" : "Play", systemImage: isPlaying ? "pause.fill" : "play.fill")
             }
             .tint(AppTheme.primary)

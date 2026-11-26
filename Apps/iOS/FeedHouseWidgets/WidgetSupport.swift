@@ -122,14 +122,14 @@ struct EpisodeProgress: View {
     }
 }
 
-/// Play/pause button that runs `TogglePlaybackIntent` in the app's process.
+/// Play/pause button: sends the state it offers (`SetPlaybackIntent`), so a click delivered twice does nothing more.
 struct PlayPauseButton: View {
     @Environment(\.widgetRenderingMode) private var renderingMode
     let isPlaying: Bool
     var size: CGFloat = 32
 
     var body: some View {
-        Button(intent: TogglePlaybackIntent()) {
+        Button(intent: SetPlaybackIntent(play: !isPlaying)) {
             Image(systemName: isPlaying ? "pause.fill" : "play.fill")
                 .font(.system(size: size * 0.42, weight: .semibold))
                 .foregroundStyle(.white)

@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 
 /// Widget kinds, shared by the apps (which reload them) and the widget extensions (which declare them).
 enum WidgetKind {
@@ -120,17 +121,24 @@ enum WidgetSnapshotStore {
         return snapshot
     }
 
-    /// Writes atomically; returns false when there is no container or the write failed.
+    /// Writes atomically; returns false when there is no container or the write failed, and says which in the
+    /// unified log (category `widgets`): a silent failure here leaves every widget on its last snapshot.
     @discardableResult
     static func write(_ snapshot: WidgetSnapshot) -> Bool {
-        guard let url = snapshotURL, let data = try? JSONEncoder().encode(snapshot) else { return false }
+        guard let url = snapshotURL else {
+            log.error("widget snapshot not written: no App Group container for \(groupIdentifier ?? "no group", privacy: .public)")
+            return false
+        }
         do {
-            try data.write(to: url, options: .atomic)
+            try JSONEncoder().encode(snapshot).write(to: url, options: .atomic)
             return true
         } catch {
+            log.error("widget snapshot not written: \(error.localizedDescription, privacy: .public)")
             return false
         }
     }
+
+    private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "FeedHouse", category: "widgets")
 
     static func artworkURL(_ file: String?) -> URL? {
         guard let file else { return nil }

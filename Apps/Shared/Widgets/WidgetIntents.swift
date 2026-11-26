@@ -5,7 +5,8 @@ import Foundation
 /// `AppRuntime` installs the handler; the widget extension compiles these types but never performs them.
 @MainActor
 protocol WidgetPlaybackActions: AnyObject {
-    func widgetTogglePlayPause()
+    /// Plays (`true`) or pauses the current episode; a player already in that state is left as it is.
+    func widgetSetPlaying(_ playing: Bool)
     /// Play Now for the group: false when it doesn't exist or has nothing to play.
     func widgetPlayGroup(_ id: UUID) -> Bool
 }
@@ -39,16 +40,25 @@ enum WidgetIntentError: Error, CustomLocalizedStringResourceConvertible {
     }
 }
 
-struct TogglePlaybackIntent: AudioPlaybackIntent {
+/// Plays or pauses: the button sends the state it offers, never a toggle. A widget on a Mac delivers each click to
+/// the iPhone twice, about 50 ms apart (device run); a toggle started the episode and the copy paused it again.
+struct SetPlaybackIntent: AudioPlaybackIntent {
     static let title: LocalizedStringResource = "Play or Pause"
     static let description = IntentDescription("Plays or pauses the current episode.")
 
+    @Parameter(title: "Play")
+    var play: Bool
+
     init() {}
+
+    init(play: Bool) {
+        self.play = play
+    }
 
     @MainActor
     func perform() async throws -> some IntentResult {
         guard let actions = await WidgetActionRouter.ready() else { throw WidgetIntentError.unavailable }
-        actions.widgetTogglePlayPause()
+        actions.widgetSetPlaying(play)
         return .result()
     }
 }

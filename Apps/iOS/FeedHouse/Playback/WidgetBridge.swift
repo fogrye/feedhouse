@@ -97,8 +97,26 @@ final class WidgetBridge: WidgetPlaybackActions {
 
     // MARK: WidgetPlaybackActions
 
-    func widgetTogglePlayPause() {
-        controller?.togglePlayPause()
+    func widgetSetPlaying(_ playing: Bool) {
+        guard let controller else { return }
+        let state = controller.projection.playback.state
+        if playing {
+            switch state {
+            case .loading, .buffering, .playing: return
+            case .failed: controller.retryPlayback()
+            case .idle, .paused: controller.resumePlayback()
+            }
+        } else if Self.isActive(state) {
+            controller.pausePlayback()
+        }
+    }
+
+    /// Playing or about to: what the pause icon stands for, in the app and on the widgets alike.
+    private static func isActive(_ state: TransportState) -> Bool {
+        switch state {
+        case .loading, .buffering, .playing: true
+        case .idle, .paused, .failed: false
+        }
     }
 
     func widgetPlayGroup(_ id: UUID) -> Bool {
@@ -113,7 +131,7 @@ final class WidgetBridge: WidgetPlaybackActions {
         let upNext = projection.queue.prefix(WidgetSnapshot.upNextLimit).map(\.episodeID)
         return Key(
             episodeID: projection.prepared?.identity.episodeID,
-            isPlaying: projection.playback.state == .playing,
+            isPlaying: Self.isActive(projection.playback.state),
             rate: projection.playback.rate,
             duration: duration(of: projection).map { Int($0) },
             artworkURL: projection.prepared?.artworkURL,
@@ -255,7 +273,7 @@ final class WidgetBridge: WidgetPlaybackActions {
                 artworkFile: thumbnailFile(for: prepared.artworkURL)
             ),
             position: position.isFinite ? max(0, position) : 0,
-            isPlaying: projection.playback.state == .playing,
+            isPlaying: Self.isActive(projection.playback.state),
             rate: projection.playback.rate,
             updatedAt: Date(),
             device: .phone
