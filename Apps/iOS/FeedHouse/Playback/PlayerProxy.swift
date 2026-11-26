@@ -37,6 +37,10 @@ final class PlayerProxy {
         controller.resumePlayback()
     }
 
+    func pausePlayback() {
+        controller.pausePlayback()
+    }
+
     /// Pauses the current episode while it loads or plays, as the mini player does, and resumes it when paused;
     /// any other episode, an idle or failed current one, or a paused played one starts playing.
     func playOrToggle(_ episodeID: EpisodeID, isPlayed: Bool = false) {

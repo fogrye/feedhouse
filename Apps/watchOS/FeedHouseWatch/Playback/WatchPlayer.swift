@@ -2,6 +2,7 @@ import AVFoundation
 import Foundation
 import MediaPlayer
 import Observation
+import OSLog
 import FeedHouseCore
 
 @MainActor @Observable
@@ -22,6 +23,7 @@ final class WatchPlayer {
     @ObservationIgnored private var routeObserver: NSObjectProtocol?
     @ObservationIgnored private var statusObserver: NSKeyValueObservation?
     @ObservationIgnored private var volumeObserver: NSKeyValueObservation?
+    @ObservationIgnored private var timeControlObserver: NSKeyValueObservation?
     @ObservationIgnored private var periodicCheckpointPending = false
     @ObservationIgnored private var commandTargets: [(MPRemoteCommand, Any)] = []
     @ObservationIgnored private var generation = 0
@@ -94,13 +96,33 @@ final class WatchPlayer {
             guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
                   AVAudioSession.InterruptionType(rawValue: raw) == .began else { return }
             // Never autoplay after an interruption; the user may have changed output.
-            Task { @MainActor [weak self] in await self?.pause() }
+            Task { @MainActor [weak self] in
+                Self.log("audio interrupted")
+                await self?.pause()
+            }
         }
         routeObserver = center.addObserver(forName: AVAudioSession.routeChangeNotification,
                                             object: AVAudioSession.sharedInstance(), queue: .main) { [weak self] note in
             guard let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
                   AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable else { return }
-            Task { @MainActor [weak self] in await self?.pause() }
+            Task { @MainActor [weak self] in
+                Self.log("audio output gone")
+                await self?.pause()
+            }
+        }
+        // Waits and stalls between engine.play() and sound, for reading a device run: a stream slow to start shows
+        // here, not in isPlaying.
+        timeControlObserver = engine.observe(\.timeControlStatus, options: [.new]) { player, _ in
+            let status = player.timeControlStatus
+            let reason = player.reasonForWaitingToPlay?.rawValue
+            Task { @MainActor in
+                switch status {
+                case .playing: Self.log("engine playing")
+                case .paused: Self.log("engine paused")
+                case .waitingToPlayAtSpecifiedRate: Self.log("engine waiting: \(reason ?? "unknown")")
+                @unknown default: break
+                }
+            }
         }
         volumeObserver = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.new]) { [weak self] _, change in
             guard let level = change.newValue else { return }
@@ -136,6 +158,7 @@ final class WatchPlayer {
     }
 
     func play(_ id: EpisodeID) async {
+        let started = ContinuousClock.now
         guard let episode = library.episode(id: id) else {
             rejectUnavailable(id, message: "Episode unavailable")
             return
@@ -153,22 +176,27 @@ final class WatchPlayer {
             if !isPlaying { await resume() }
             return
         }
+        Self.log("play: \(localURL == nil ? "stream" : "download")")
         generation &+= 1
         let currentGeneration = generation
         requestedEpisodeID = id
         isLoading = true
         error = nil
         await checkpoint(reason: .switchEpisode)
-        guard currentGeneration == generation else { return }
+        guard currentGeneration == generation else { return Self.log("play superseded before audio") }
         // Streaming needs an active long-form session before the network item is created.
         do {
             try await configureAudio()
         } catch {
             guard currentGeneration == generation else { return }
+            Self.log("play: no audio output after \(Self.milliseconds(since: started)) ms")
             rejectUnavailable(id, issue: .needsOutput(id))
             return
         }
-        guard currentGeneration == generation else { return }
+        guard currentGeneration == generation else {
+            return Self.log("play superseded while audio activated (\(Self.milliseconds(since: started)) ms)")
+        }
+        Self.log("play: audio active after \(Self.milliseconds(since: started)) ms")
         issue = nil
         engine.pause()
         selection = nil
@@ -189,18 +217,38 @@ final class WatchPlayer {
             let start = episode.isPlayed ? 0 : selection?.position ?? savedPosition
             position = start
             await seekEngine(to: start)
-            guard currentGeneration == generation else { return }
+            guard currentGeneration == generation else { return Self.log("play superseded after seek") }
             engine.play()
             isPlaying = true
             isLoading = false
             ownsNowPlaying = true
+            Self.log("play: started after \(Self.milliseconds(since: started)) ms")
+            logFirstAudio(from: start, since: started)
             updateNowPlaying()
         } catch {
             guard currentGeneration == generation else { return }
             isLoading = false
             isPlaying = false
             self.error = error.localizedDescription
+            Self.log("play failed: \(error.localizedDescription)")
             updateNowPlaying()
+        }
+    }
+
+    @ObservationIgnored private var firstAudioObserver: Any?
+
+    /// When the clock first moves past `start`: the moment the listener hears the episode, which for a stream comes
+    /// seconds after `engine.play()`. Read from a device run.
+    private func logFirstAudio(from start: TimeInterval, since started: ContinuousClock.Instant) {
+        if let firstAudioObserver { engine.removeTimeObserver(firstAudioObserver) }
+        let mark = CMTime(seconds: start + 0.5, preferredTimescale: 600)
+        firstAudioObserver = engine.addBoundaryTimeObserver(forTimes: [NSValue(time: mark)], queue: .main) { [weak self] in
+            Task { @MainActor [weak self] in
+                Self.log("audio advancing after \(Self.milliseconds(since: started)) ms")
+                guard let self, let observer = self.firstAudioObserver else { return }
+                self.engine.removeTimeObserver(observer)
+                self.firstAudioObserver = nil
+            }
         }
     }
 
@@ -210,6 +258,7 @@ final class WatchPlayer {
     func adopt(_ id: EpisodeID) async {
         guard !isPlaying, !isLoading, let episode = library.episode(id: id) else { return }
         guard episodeID != id || library.session.current != id else { return }
+        Self.log("adopt the iPhone's episode")
         generation &+= 1
         let currentGeneration = generation
         requestedEpisodeID = nil
@@ -242,6 +291,7 @@ final class WatchPlayer {
 
     func pause() async {
         guard episodeID != nil || requestedEpisodeID != nil else { return }
+        Self.log("pause (was \(isPlaying ? "playing" : isLoading ? "loading" : "paused"))")
         generation &+= 1
         requestedEpisodeID = nil
         engine.pause()
@@ -252,14 +302,21 @@ final class WatchPlayer {
     }
 
     /// Starts a handoff to the iPhone: from now until `finishHandoff` or `cancelHandoff`, no checkpoint is saved.
-    func beginHandoff() { isHandingOff = true }
+    func beginHandoff() {
+        Self.log("handoff to the iPhone: begin")
+        isHandingOff = true
+    }
 
     /// The iPhone refused or didn't answer, so the Watch keeps playing and recording progress.
-    func cancelHandoff() { isHandingOff = false }
+    func cancelHandoff() {
+        Self.log("handoff to the iPhone: cancelled")
+        isHandingOff = false
+    }
 
     /// The iPhone took over: stop without a checkpoint, leaving the iPhone's start as the newest cursor, and
     /// drop a stream (`releaseStream`).
     func finishHandoff() {
+        Self.log("handoff to the iPhone: finished (was \(isPlaying ? "playing" : isLoading ? "loading" : "paused"))")
         generation &+= 1
         requestedEpisodeID = nil
         engine.pause()
@@ -269,6 +326,20 @@ final class WatchPlayer {
         ownsNowPlaying = false
         releaseStream()
         updateNowPlaying()
+        releaseOutput()
+    }
+
+    /// Deactivates the Watch's audio session once nothing plays here, so an output it activated (Bluetooth
+    /// headphones it took from the iPhone, for one) goes back and the Watch stops being the system's audio app.
+    /// A failed Play On move and every handoff to the iPhone end here; playing again reactivates it.
+    func releaseOutput() {
+        guard !isPlaying, !isLoading else { return }
+        do {
+            try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            Self.log("audio output released")
+        } catch {
+            Self.log("audio output release failed: \(error.localizedDescription)")
+        }
     }
 
     /// Drops a paused stream. AVPlayer reads a streamed episode far ahead (most of a 27-minute episode within
@@ -277,6 +348,7 @@ final class WatchPlayer {
     /// command to the iPhone sent meanwhile is held up. Playing here again reopens the stream where it was.
     func releaseStream() {
         guard isStreaming, !isPlaying, !isLoading, engine.currentItem != nil else { return }
+        Self.log("stream released")
         removeItem()
     }
 
@@ -403,14 +475,14 @@ final class WatchPlayer {
         updateNowPlaying()
     }
 
-
-
     private func resume() async {
         guard let item = engine.currentItem, item.status != .failed else {
             if let episodeID { await play(episodeID) }
             return
         }
         let currentGeneration = generation
+        let started = ContinuousClock.now
+        Self.log("resume: \(isStreaming ? "stream" : "download")")
         isLoading = true
         if !hasReadyPosition {
             await seekEngine(to: position)
@@ -418,17 +490,21 @@ final class WatchPlayer {
         }
         do {
             try await configureAudio()
-            guard generation == currentGeneration else { return }
+            guard generation == currentGeneration else {
+                return Self.log("resume superseded while audio activated (\(Self.milliseconds(since: started)) ms)")
+            }
             engine.play()
             isPlaying = true
             isLoading = false
             error = nil
             issue = nil
             ownsNowPlaying = true
+            Self.log("resume: started after \(Self.milliseconds(since: started)) ms")
             updateNowPlaying()
         } catch {
             guard generation == currentGeneration else { return }
             isLoading = false
+            Self.log("resume: no audio output after \(Self.milliseconds(since: started)) ms")
             if let episodeID { issue = .needsOutput(episodeID) }
         }
     }
@@ -451,6 +527,7 @@ final class WatchPlayer {
             Task { @MainActor [weak self] in
                 guard let self, self.engine.currentItem === item else { return }
                 if item.status == .failed {
+                    Self.log("item failed: \(item.error?.localizedDescription ?? "unknown")")
                     self.engine.pause()
                     self.isPlaying = false
                     self.isLoading = false
@@ -461,6 +538,7 @@ final class WatchPlayer {
                     }
                     await self.checkpoint(reason: .pause)
                 } else if item.status == .readyToPlay {
+                    Self.log("item ready")
                     // A seek issued before the item was ready may have been dropped; land it before playback moves on.
                     if !self.hasReadyPosition, let target = self.pendingSeek {
                         await self.seekEngine(to: target)
@@ -597,15 +675,24 @@ final class WatchPlayer {
     private func configureRemoteCommands() {
         let commands = MPRemoteCommandCenter.shared()
         commandTargets.append((commands.playCommand, commands.playCommand.addTarget { [weak self] _ in
-            Task { @MainActor [weak self] in if let self, let id = self.episodeID { await self.play(id) } }
+            Task { @MainActor [weak self] in
+                Self.log("remote command: play")
+                if let self, let id = self.episodeID { await self.play(id) }
+            }
             return .success
         }))
         commandTargets.append((commands.pauseCommand, commands.pauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor [weak self] in await self?.pause() }
+            Task { @MainActor [weak self] in
+                Self.log("remote command: pause")
+                await self?.pause()
+            }
             return .success
         }))
         commandTargets.append((commands.togglePlayPauseCommand, commands.togglePlayPauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor [weak self] in await self?.toggle() }
+            Task { @MainActor [weak self] in
+                Self.log("remote command: toggle")
+                await self?.toggle()
+            }
             return .success
         }))
         commandTargets.append((commands.skipForwardCommand, commands.skipForwardCommand.addTarget { [weak self] _ in
@@ -643,6 +730,16 @@ final class WatchPlayer {
         }
         if duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    /// One unified-log line per state change, for reading a device run (category `playback`, public: no
+    /// identifiers or URLs are passed in).
+    static func log(_ message: String) {
+        Logger.playback.notice("watch player: \(message, privacy: .public)")
+    }
+
+    static func milliseconds(since start: ContinuousClock.Instant) -> Int {
+        Int((ContinuousClock.now - start) / .milliseconds(1))
     }
 }
 

@@ -349,6 +349,11 @@ final class PhoneCompanion {
             } else {
                 player.togglePlayPause()
             }
+        case .pause:
+            switch player.playback.state {
+            case .loading, .buffering, .playing: player.pausePlayback()
+            case .idle, .paused, .failed: break
+            }
         case .skip(let seconds):
             guard seconds.isFinite, seconds != 0, player.playback.identity != nil else {
                 return CompanionReply(snapshot: snapshot(), error: "Nothing is available to skip.")

@@ -138,6 +138,34 @@ final class CompanionSessionTests: XCTestCase {
         XCTAssertEqual(proxy.queue.map(\.episodeID), [episode("d"), episode("b")])
     }
 
+    /// Play On pauses the iPhone with `.pause`, never the toggle: the Watch activating its output can take Bluetooth
+    /// headphones from the iPhone, which pauses itself, and a toggle arriving after that resumed it (device run).
+    func testPauseLeavesAnAlreadyPausedPhonePausedAndPausesAPlayingOne() async throws {
+        let library = try await LibraryStore.open(inMemory: true)
+        let url = URL(string: "https://example.com/pause.xml")!
+        let outcome = try await library.follow(Podcast(
+            requestedURL: url, effectiveURL: url, title: "Pause",
+            episodes: [Episode(guid: "a", title: "A", enclosureURL: URL(string: "https://example.com/a.mp3")!,
+                               duration: 600)]
+        ))
+        let controller = PlaybackController(library: library, engine: ManualPlaybackEngine())
+        let proxy = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
+        let phone = PhoneCompanion(library: library, player: proxy, controller: controller)
+        _ = await phone.execute(.select(EpisodeID(feedID: outcome.feedID, guid: "a")))
+        XCTAssertTrue([.loading, .buffering, .playing].contains(proxy.playback.state))
+
+        let paused = await phone.execute(.pause)
+        XCTAssertNil(paused.error)
+        XCTAssertEqual(proxy.playback.state, .paused)
+        XCTAssertEqual(paused.snapshot?.isPlaying, false)
+
+        // The iPhone already paused itself (its headphones went to the Watch): a second pause keeps it paused.
+        let again = await phone.execute(.pause)
+        XCTAssertNil(again.error)
+        XCTAssertEqual(proxy.playback.state, .paused)
+        XCTAssertEqual(again.snapshot?.isPlaying, false)
+    }
+
     /// The Watch gives way, and stops being the chosen route, only to an iPhone that plays after the Watch's last
     /// use. Stale copies, the Watch's own stamp, an iPhone that only queued or paused, and a snapshot a newer one
     /// replaced never count, and neither does the copy the Watch already took.

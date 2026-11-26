@@ -43,6 +43,10 @@ struct CompanionRemoteSnapshot: Codable, Equatable, Sendable {
 
 enum CompanionCommand: Codable, Sendable {
     case togglePlayPause, skip(TimeInterval), select(EpisodeID), takeOverIfIdle(EpisodeID, TimeInterval)
+    /// Pauses a loading, buffering or playing iPhone and leaves a paused one paused. Play On sends this, never the
+    /// toggle: activating the Watch's output can take Bluetooth headphones from the iPhone, which pauses itself, and
+    /// a toggle arriving after that resumed it.
+    case pause
     case setRate(Double)
     /// The iPhone's system output volume (0–1), set from the Watch's Crown.
     case setVolume(Double)
@@ -323,6 +327,7 @@ final class CompanionSession {
     /// True when the iPhone answered without error. False with `commandError` set when the command failed;
     /// false without one when it was dropped because another command was in flight.
     @discardableResult func togglePlayPause() async -> Bool { await send(.togglePlayPause) }
+    @discardableResult func pause() async -> Bool { await send(.pause) }
     @discardableResult func skip(_ seconds: TimeInterval) async -> Bool { await send(.skip(seconds)) }
     @discardableResult func select(_ id: EpisodeID) async -> Bool { await send(.select(id)) }
     @discardableResult func setRate(_ rate: Double) async -> Bool { await send(.setRate(rate)) }
@@ -862,7 +867,7 @@ private extension CompanionCommand {
     /// Playback commands act on the listener's player; a late delivery must not run them.
     var expires: Bool {
         switch self {
-        case .togglePlayPause, .skip, .select, .takeOverIfIdle, .setRate, .setVolume: true
+        case .togglePlayPause, .pause, .skip, .select, .takeOverIfIdle, .setRate, .setVolume: true
         case .episodes, .listening, .catalogPage: false
         }
     }
@@ -871,6 +876,7 @@ private extension CompanionCommand {
     var logName: String {
         switch self {
         case .togglePlayPause: "Play/Pause"
+        case .pause: "Pause"
         case .skip: "Skip"
         case .select: "Play episode"
         case .takeOverIfIdle: "Take over"
@@ -886,7 +892,7 @@ private extension CompanionCommand {
     var diagnosticName: String? {
         switch self {
         case .setVolume, .episodes, .listening, .catalogPage: nil
-        case .togglePlayPause, .skip, .select, .takeOverIfIdle, .setRate: logName
+        case .togglePlayPause, .pause, .skip, .select, .takeOverIfIdle, .setRate: logName
         }
     }
 }
@@ -914,6 +920,11 @@ enum CompanionFixtureCommands {
             }
             next.state = playing ? .paused : .playing
             next.isPlaying = !playing
+            next.session = session(of: next, at: now)
+        case .pause:
+            guard current.episodeID != nil else { return .init(snapshot: current, error: "No episode selected.") }
+            next.state = .paused
+            next.isPlaying = false
             next.session = session(of: next, at: now)
         case .skip(let seconds):
             guard current.episodeID != nil, seconds.isFinite, seconds != 0 else {

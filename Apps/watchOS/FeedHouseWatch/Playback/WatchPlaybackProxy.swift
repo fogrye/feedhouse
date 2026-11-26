@@ -72,8 +72,14 @@ final class WatchPlaybackProxy {
             && !(player.isPlaying || player.isLoading)
     }
 
-    /// A command to the iPhone is on its way; another one would be dropped.
-    var isBusy: Bool { isPhone && (selecting != nil || pending != nil || session.isCommandPending) }
+    /// A Play On move is under way. It pauses one device and starts the other over several seconds (the Watch's
+    /// output, the iPhone's answer, the stream), and a Play/Pause sent meanwhile went to whichever device the route
+    /// pointed at then: it paused the iPhone under the move, which then failed, or resumed it after the move had
+    /// paused it, so both played. Nothing else runs until the move ends; the player shows it loading.
+    private(set) var isMoving = false
+
+    /// A command to the iPhone is on its way, or a move; another one would be dropped or race it.
+    var isBusy: Bool { isMoving || isPhone && (selecting != nil || pending != nil || session.isCommandPending) }
 
     /// Without the iPhone, the Watch is still starting an episode; starting it again would restart it.
     var isStartingOnWatch: Bool { !session.isReachable && player.isLoading }
@@ -84,6 +90,7 @@ final class WatchPlaybackProxy {
     // MARK: Projection
 
     var state: CompanionPlaybackState {
+        if isMoving { return .loading }
         guard isPhone else {
             if player.isLoading { return .loading }
             if player.isPlaying { return .playing }
@@ -153,6 +160,7 @@ final class WatchPlaybackProxy {
     /// the iPhone refuses a play, the Watch plays instead; when its answer doesn't come, the iPhone may be
     /// playing, so the Watch doesn't. A failed pause is undone and the error stays visible.
     func togglePlayPause() async {
+        guard !isMoving else { return }
         guard isPhone else { await player.toggle(); return }
         guard !isBusy else { return }
         let id = episodeID
@@ -169,6 +177,7 @@ final class WatchPlaybackProxy {
     }
 
     func skip(_ seconds: TimeInterval) async {
+        guard !isMoving else { return }
         guard isPhone else { await player.skip(seconds); return }
         guard !isBusy else { return }
         // The skip shows at once from the position on screen; the iPhone's reply replaces it.
@@ -184,6 +193,7 @@ final class WatchPlaybackProxy {
     /// nothing started; the iPhone refusing falls back to the Watch, its answer not coming doesn't.
     @discardableResult
     func play(_ id: EpisodeID, present: @MainActor () -> Void) async -> Bool {
+        guard !isMoving else { return false }
         guard isPhone else {
             await player.play(id)
             guard player.error == nil, player.issue == nil else { return false }
@@ -203,6 +213,7 @@ final class WatchPlaybackProxy {
     }
 
     func setRate(_ rate: Double) async {
+        guard !isMoving else { return }
         if isPhone { await session.setRate(rate) } else { await player.setRate(rate) }
     }
 
@@ -319,15 +330,24 @@ final class WatchPlaybackProxy {
         guard !isBusy else { return "Wait for the iPhone to answer, then try again." }
         guard let id = session.remote?.episodeID else { prefersWatch = true; return nil }
         guard library.episode(id: id) != nil else { return "This episode isn't on the Watch yet." }
+        let started = ContinuousClock.now
         let wasPlaying = state.isPlayingOrStarting
+        isMoving = true
+        defer { isMoving = false }
+        Self.logMove("to the Watch: start (iPhone \(wasPlaying ? "playing" : "paused"))", since: started)
         if wasPlaying {
             guard await player.prepareOutput() else {
                 Logger.companion.notice("move to the Watch: no audio output, the iPhone plays on")
                 return "Connect Bluetooth headphones to play on Apple Watch. The iPhone keeps playing."
             }
-            guard await session.togglePlayPause(), session.remote?.isPlaying != true else {
+            Self.logMove("to the Watch: audio output ready", since: started)
+            guard await session.pause(), session.remote?.isPlaying != true else {
+                Self.logMove("to the Watch: the iPhone didn't pause", since: started)
+                // The output it took (Bluetooth headphones the iPhone was using) goes back.
+                player.releaseOutput()
                 return session.commandError ?? "The iPhone didn't pause."
             }
+            Self.logMove("to the Watch: the iPhone paused", since: started)
         }
         await adoptPhoneSession()
         // An iPhone build without the shared session: its episode at the progress the Watch last heard.
@@ -340,6 +360,7 @@ final class WatchPlaybackProxy {
         }
         prefersWatch = true
         if wasPlaying { await player.play(id) }
+        Self.logMove("to the Watch: done", since: started)
         return nil
     }
 
@@ -350,9 +371,17 @@ final class WatchPlaybackProxy {
     /// on success; otherwise why.
     func moveToPhone() async -> String? {
         guard session.canSend else { return "iPhone isn't in reach. Open FeedHouse on iPhone and try again." }
+        guard !isMoving else { return "Wait for the move to finish, then try again." }
+        isMoving = true
+        defer { isMoving = false }
+        let started = ContinuousClock.now
+        Self.logMove("to the iPhone: start (Watch \(player.isPlaying ? "playing" : player.isLoading ? "loading" : "paused"))",
+                     since: started)
         if player.isLoading { await player.pause() }
         guard let id = watchPlayingEpisode else {
             prefersWatch = false
+            Self.logMove("to the iPhone: the Watch wasn't playing, nothing handed over", since: started)
+            leaveToPhone()
             return nil
         }
         // Paused, with its checkpoint, before the iPhone starts: the iPhone's start stays the newer cursor. The
@@ -367,6 +396,8 @@ final class WatchPlaybackProxy {
         guard await session.takeOverIfIdle(id, at: player.livePosition),
               session.remote?.episodeID == id || session.remote?.isPlaying == true else {
             let error = session.commandError ?? "The iPhone didn't take over."
+            Self.logMove("to the iPhone: not taken over (\(session.commandOutcomeUnknown ? "no answer" : "refused"))",
+                         since: started)
             guard !session.commandOutcomeUnknown else {
                 player.finishHandoff()
                 return error
@@ -377,7 +408,12 @@ final class WatchPlaybackProxy {
             return error
         }
         player.finishHandoff()
+        Self.logMove("to the iPhone: done", since: started)
         return nil
+    }
+
+    private static func logMove(_ step: String, since start: ContinuousClock.Instant) {
+        Logger.companion.notice("move \(step, privacy: .public) at \(WatchPlayer.milliseconds(since: start)) ms")
     }
 
     // MARK: Handoff
@@ -412,6 +448,16 @@ final class WatchPlaybackProxy {
             prefersWatch = false
             Logger.companion.notice("the iPhone started playing; the Watch is no longer the chosen route")
         }
+        leaveToPhone()
         if !session.isReachable { startHold(reason: "the iPhone started playing") }
+    }
+
+    /// The iPhone is the route and the Watch isn't playing: its paused stream goes, and its audio output. AVPlayer
+    /// keeps reading a paused stream ahead over the link WatchConnectivity shares; in a device run the iPhone's
+    /// answer to Play sat behind one, the Watch marked the link failed and drew its own paused player for three
+    /// minutes while the iPhone played.
+    private func leaveToPhone() {
+        player.releaseStream()
+        player.releaseOutput()
     }
 }
