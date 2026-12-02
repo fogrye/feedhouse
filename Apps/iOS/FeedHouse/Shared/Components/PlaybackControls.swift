@@ -94,7 +94,7 @@ private struct SkipButton: View, Equatable {
         } label: {
             ZStack {
                 Image(systemName: arrowName)
-                    .rotationEffect(.degrees(turns * (clockwise ? 360 : -360)))
+                    .rotationEffect(.degrees(turns * (clockwise ? 360 : -360)), anchor: Self.ringCentre)
                     // Set here, at the leaf: the player strips animations from its content's transactions.
                     .animation(.smooth(duration: 0.6), value: turns)
                 // The numbered glyph's number only: a disc inside the ring (measured at 24 pt: digits reach 8 pt
@@ -122,6 +122,11 @@ private struct SkipButton: View, Equatable {
         .accessibilityIdentifier(identifier)
         .accessibilityLabel(label)
     }
+
+    /// The ring's centre in the arrow glyph's frame. The arrowhead sticks 2 pt out above the ring, so the frame's
+    /// centre sits 1.1 pt above the ring's (24 pt light, measured on iOS 27); turning around it moved the ring up to
+    /// 2.25 pt through a turn. Around this point it stays within a pixel.
+    private static let ringCentre = UnitPoint(x: 0.5, y: 0.537)
 }
 
 struct PlaybackControlSymbol: View {
