@@ -81,6 +81,22 @@ final class DownloadServiceTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: staged[0]), audio)
     }
 
+    /// AVPlayer opens a local file by its extension, so a download is named after the audio type the server sent
+    /// when its enclosure URL has no audio extension. cdn.pod-rss.top serves `audio/mpeg` from extensionless URLs;
+    /// saved as `.audio`, the file failed with "Cannot Open" (device library, 2 Dec).
+    func testDownloadIsNamedForTheServersAudioTypeWhenTheURLHasNone() throws {
+        let podRSS = try XCTUnwrap(URL(string:
+            "https://cdn.pod-rss.top/episodes/PoJyNSfaA3cuJJHRWcab/ff3d5gru3thSNAC6HTup/1795368316451_87-bromance-full"))
+        XCTAssertEqual(DownloadService.fileExtension(enclosureURL: podRSS, mimeType: "audio/mpeg"), "mp3")
+        XCTAssertEqual(DownloadService.fileExtension(enclosureURL: podRSS, mimeType: "audio/x-m4a"), "m4a")
+        // A URL that names its audio type keeps it, whatever the server says.
+        let anchor = try XCTUnwrap(URL(string: "https://anchor.fm/s/8e1e5620/podcast/play/1/episode.m4a"))
+        XCTAssertEqual(DownloadService.fileExtension(enclosureURL: anchor, mimeType: "application/octet-stream"), "m4a")
+        // A script URL answered with audio is named for the audio.
+        let script = try XCTUnwrap(URL(string: "https://example.com/play.php?id=7"))
+        XCTAssertEqual(DownloadService.fileExtension(enclosureURL: script, mimeType: "audio/mpeg"), "mp3")
+    }
+
     /// The system's background-events handler and the session's finish callback can arrive in either order;
     /// either way the handler runs once, only after the finished file is persisted.
     @MainActor

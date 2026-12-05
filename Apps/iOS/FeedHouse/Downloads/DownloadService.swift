@@ -2,6 +2,7 @@
 import Observation
 import OSLog
 import FeedHouseCore
+import UniformTypeIdentifiers
 // swiftlint:disable file_length type_body_length
 
 @MainActor
@@ -323,10 +324,14 @@ final class DownloadService {
         )
     }
 
-    func receiveFinished(episodeID: EpisodeID, task: URLSessionTask, stagedURL: URL, bytesExpected: Int64) async {
+    /// `mimeType` is the type the server sent with the file, used to name it when the enclosure URL doesn't.
+    func receiveFinished(
+        episodeID: EpisodeID, task: URLSessionTask, stagedURL: URL, bytesExpected: Int64, mimeType: String? = nil
+    ) async {
         await serialize(episodeID) {
             await self.finishFileAndMetadata(
-                episodeID: episodeID, task: task, stagedURL: stagedURL, bytesExpected: bytesExpected
+                episodeID: episodeID, task: task, stagedURL: stagedURL, bytesExpected: bytesExpected,
+                mimeType: mimeType
             )
         }
     }
@@ -335,7 +340,7 @@ final class DownloadService {
     private func finishFixture(episodeID: EpisodeID, stagedURL: URL, bytesExpected: Int64) async {
         await serialize(episodeID) {
             await self.finishFileAndMetadata(episodeID: episodeID, task: nil, stagedURL: stagedURL,
-                                             bytesExpected: bytesExpected)
+                                             bytesExpected: bytesExpected, mimeType: nil)
         }
     }
 #endif
@@ -344,7 +349,8 @@ final class DownloadService {
         episodeID: EpisodeID,
         task: URLSessionTask?,
         stagedURL: URL,
-        bytesExpected: Int64
+        bytesExpected: Int64,
+        mimeType: String?
     ) async {
         if let task, !isCurrent(task, for: episodeID) {
             await Task.detached { [filesystem] in filesystem.discard(stagedURL) }.value
@@ -366,7 +372,7 @@ final class DownloadService {
 
         let previousMetadata = library.downloads[episodeID]
         let committed: (relativePath: String, url: URL, byteCount: Int64)
-        let ext = fileExtension(for: episodeID)
+        let ext = Self.fileExtension(enclosureURL: library.episode(id: episodeID)?.enclosureURL, mimeType: mimeType)
         do {
             committed = try await Task.detached { [filesystem] in
                 try filesystem.commit(stagedURL, fileExtension: ext)
@@ -560,11 +566,18 @@ final class DownloadService {
         unreferencedFiles = filesystem.unreferencedFiles(library.downloads)
     }
 
-    private func fileExtension(for episodeID: EpisodeID) -> String {
-        guard let ext = library.episode(id: episodeID)?.enclosureURL.pathExtension, !ext.isEmpty else {
-            return "audio"
+    /// AVPlayer opens a local file by its extension (a stream gets its type from the server instead), and fails one
+    /// it can't place with "Cannot Open". The enclosure's extension is used when it names an audio or video type;
+    /// otherwise the type the server sent, as for feeds whose URLs have none (`cdn.pod-rss.top` serves `audio/mpeg`
+    /// from `…/87-bromance-full`, which was saved as `.audio` and never played).
+    nonisolated static func fileExtension(enclosureURL: URL?, mimeType: String?) -> String {
+        let ext = enclosureURL?.pathExtension ?? ""
+        if UTType(filenameExtension: ext)?.conforms(to: .audiovisualContent) == true { return ext }
+        if let mimeType, let type = UTType(mimeType: mimeType), type.conforms(to: .audiovisualContent),
+           let typeExtension = type.preferredFilenameExtension {
+            return typeExtension
         }
-        return ext
+        return ext.isEmpty ? "audio" : ext
     }
 
 
@@ -663,12 +676,14 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, URLSe
         }
 
         let bytesExpected = downloadTask.countOfBytesExpectedToReceive
+        let mimeType = downloadTask.response?.mimeType
         dispatchFinished {
             await $0.receiveFinished(
                 episodeID: episodeID,
                 task: downloadTask,
                 stagedURL: stagedURL,
-                bytesExpected: bytesExpected
+                bytesExpected: bytesExpected,
+                mimeType: mimeType
             )
         }
     }
