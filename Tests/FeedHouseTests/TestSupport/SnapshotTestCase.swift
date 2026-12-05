@@ -84,9 +84,16 @@ class SnapshotTestCase: XCTestCase {
             host.view.drawHierarchy(in: CGRect(origin: .zero, size: size), afterScreenUpdates: true)
         }
 
+        // The library only falls back to its perceptual comparison after a byte-exact check of 8-bit sRGB copies fails
+        // (a one-level rounding difference is enough, as on the CI runner's GPU-less simulators). That comparison
+        // measures the in-memory image against the PNG-decoded reference, and the two are not interpreted alike, so
+        // identical-looking images fail. Comparing the decoded PNG of the new image keeps both sides on the same path.
+        let encoded = try XCTUnwrap(image.pngData(), file: file, line: line)
+        let decoded = try XCTUnwrap(UIImage(data: encoded, scale: Self.scale), file: file, line: line)
+
         withSnapshotTesting(record: Self.recordMode) {
             assertSnapshot(
-                of: image,
+                of: decoded,
                 as: .image(precision: 0.99, perceptualPrecision: 0.98, scale: Self.scale),
                 named: name ?? (style == .dark ? "dark" : "light"),
                 file: file, testName: testName, line: line

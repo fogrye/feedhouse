@@ -112,6 +112,11 @@ def run(*args, timeout=900):
     subprocess.run([str(arg) for arg in args], cwd=ROOT, check=True, timeout=timeout)
 
 
+# Snapshot references (Tests/FeedHouseTests/**/__Snapshots__) are recorded on an iPhone 17 Pro; the iPhone 18 Pro
+# has the same 402 x 874 pt screen and Dynamic Island insets.
+SNAPSHOT_REFERENCE_MODELS = {"iPhone 17 Pro", "iPhone 18 Pro"}
+
+
 def destination(platform="iOS"):
     setting = "FEEDHOUSE_WATCH_TEST_DESTINATION" if platform == "watchOS" else "FEEDHOUSE_TEST_DESTINATION"
     configured = os.environ.get(setting)
@@ -125,17 +130,25 @@ def destination(platform="iOS"):
         prefix = f".{platform}-"
         if prefix not in runtime:
             continue
-        # Device-specific runtimes append the model ("iOS-27-2-iPhone19-4"); keep the leading version numbers.
         parts = runtime.split(prefix, 1)[1].split("-")
         version = tuple(int(part) for part in itertools.takewhile(str.isdigit, parts))
         if version < (26,):
             continue
+        # Device-specific runtimes append the model ("iOS-27-2-iPhone19-4"). They exist for form factors such as
+        # the foldable iPhone Duo, whose inset screen lays the app out differently from the phone the snapshot
+        # references were recorded on, so a standard runtime always wins over them.
+        standard = len(parts) == len(version)
         for device in devices:
             if device["name"].startswith("Apple Watch" if platform == "watchOS" else "iPhone"):
-                candidates.append((device["state"] == "Booted", version, device["name"], device["udid"]))
+                # Within a runtime prefer the reference model; a plain name sort would pick "iPhone Air" or "iPhone Duo".
+                reference = device["name"] in SNAPSHOT_REFERENCE_MODELS
+                candidates.append((
+                    device["state"] == "Booted", standard, version, reference, device["name"], device["udid"],
+                ))
     if not candidates:
         sys.exit(f"Install a {platform} 26+ Simulator or set {setting}")
-    booted, _, _, identifier = max(candidates)
+    booted, *_, name, identifier = max(candidates)
+    print(f"Simulator: {name} ({identifier})", flush=True)
     if not booted:
         run("xcrun", "simctl", "boot", identifier)
     run("xcrun", "simctl", "bootstatus", identifier, "-b")
