@@ -129,12 +129,16 @@ private struct SkipButton: View, Equatable {
     private static let ringCentre = UnitPoint(x: 0.5, y: 0.537)
 }
 
+/// The play/pause/retry glyph. The plain Replace transition draws a symbol that supports Draw (iOS 26) along its
+/// path, and `arrow.clockwise` does: going to the failed state the retry arrow traced its circle as if spinning,
+/// beside skip arrows that really spin, and leaving it the ring erased first and left the arrowhead floating. Down-up,
+/// which play and pause got anyway, swaps them all the same way.
 struct PlaybackControlSymbol: View {
     let systemName: String
 
     var body: some View {
         Image(systemName: systemName)
-            .contentTransition(.symbolEffect(.replace, options: .speed(2)))
+            .contentTransition(.symbolEffect(.replace.downUp, options: .speed(2)))
             .animation(.default, value: systemName)
     }
 }
