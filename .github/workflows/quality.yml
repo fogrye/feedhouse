@@ -17,13 +17,66 @@ jobs:
   validate:
     # Hosted Xcode 27 image: https://github.com/actions/runner-images/issues/14404
     runs-on: xcode-27
-    timeout-minutes: 40
+    # A cold run compiles the iPhone app, Watch app, widgets and test bundles twice over (Debug + Release). Builds
+    # get their own long limit inside scripts/validate.py; warm runs reuse the DerivedData cache below and are short.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Full history so file mtimes can be restored from commit times (see "Restore file modification times").
+          fetch-depth: 0
+      - name: Select Xcode version for cache key
+        id: xcode
+        run: echo "version=$(xcodebuild -version | tr '\n' ' ' | tr -c 'A-Za-z0-9.\n' '-')" >> "$GITHUB_OUTPUT"
+      # Each run restores the newest cache for this OS + Xcode and saves its own (keyed by sha) at the end.
+      # Index.noindex (editor index) and Logs are large and never used by builds, so they are left out;
+      # SourcePackages and the build products/intermediates are what make the next build incremental.
+      - name: Restore DerivedData cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            .build/ValidationDerived
+            !.build/ValidationDerived/Index.noindex
+            !.build/ValidationDerived/Logs
+          key: validation-derived-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ github.sha }}
+          restore-keys: |
+            validation-derived-${{ runner.os }}-${{ steps.xcode.outputs.version }}-
+      # actions/checkout stamps every file with the checkout time, so a restored build would see all sources as
+      # modified and recompile everything. Give each tracked file the time of its last commit instead, so only
+      # files changed since the cached build look newer than its products.
+      - name: Restore file modification times
+        run: |
+          python3 - <<'PY'
+          import os, subprocess
+          log = subprocess.run(["git", "-c", "core.quotepath=off", "log", "--format=@%ct", "--name-only", "--no-renames"],
+                               check=True, capture_output=True, text=True).stdout
+          seen, stamp = set(), 0
+          # Newest commit first: a file's first appearance is its last change.
+          for line in log.splitlines():
+              if line.startswith("@") and line[1:].isdigit():
+                  stamp = int(line[1:])
+              elif line and line not in seen:
+                  seen.add(line)
+                  if os.path.isfile(line):
+                      os.utime(line, (stamp, stamp), follow_symlinks=False)
+          PY
+      # A cache restored onto a different volume has different inodes/device IDs; don't treat that as a change.
+      - name: Ignore device and inode changes
+        run: defaults write com.apple.dt.XCBuild IgnoreFileSystemDeviceInodeChanges -bool YES
       - name: Install project tools
         run: brew install xcodegen swiftlint
       - name: Validate
         run: python3 scripts/validate.py
+      # Save even when validation fails: a cold build that got as far as compiling still speeds up the retry.
+      - name: Save DerivedData cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            .build/ValidationDerived
+            !.build/ValidationDerived/Index.noindex
+            !.build/ValidationDerived/Logs
+          key: validation-derived-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ github.sha }}
       - name: Upload validation results
         if: always()
         uses: actions/upload-artifact@v4

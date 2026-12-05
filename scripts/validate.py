@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Run the same safety, unit, UI smoke, and Release checks locally and in CI."""
+"""Run the same safety, unit, UI smoke, and Release checks locally and in CI.
+
+Building and testing have separate time limits: a cold build (fresh CI runner) takes tens of minutes, a test run
+only a few, so tests keep a tight hang guard while compile steps get BUILD_TIMEOUT. CI caches
+.build/ValidationDerived between runs (see .github/workflows/quality.yml)."""
 
 import argparse
 from datetime import datetime, timezone
@@ -96,6 +100,11 @@ def changed_checks(base):
         else:
             every_scope = True
     return checks, None if every_scope else sorted(selected)
+
+
+# Commands that compile get BUILD_TIMEOUT; test-only commands keep the 900 s hang guard. A cold CI runner builds the
+# iPhone app, Watch app, widgets and test bundles from scratch, which takes far longer than any test run.
+BUILD_TIMEOUT = 2700
 
 
 def run(*args, timeout=900):
@@ -206,12 +215,14 @@ def main():
         workers = os.environ.get("FEEDHOUSE_UI_TEST_WORKERS", "3" if options.scope else "1")
         ui_testing = [*testing[:2], "-parallel-testing-enabled", "YES" if workers != "1" else "NO",
                       "-parallel-testing-worker-count", workers, *testing[4:]]
+        # One build serves unit and UI tests. Compiling is bounded by BUILD_TIMEOUT; the tests keep run()'s
+        # shorter hang guard, so a cold CI build can't eat the budget of (or be mistaken for) a stuck test.
+        if checks.intersection({"unit", "ui"}):
+            run("xcodebuild", "build-for-testing", *common, "-destination", target, timeout=BUILD_TIMEOUT)
         if "unit" in checks:
-            run("xcodebuild", "test", *common, *testing, *(f"-only-testing:{test}" for test in unit_tests),
-                "-resultBundlePath", results / "Unit.xcresult")
+            run("xcodebuild", "test-without-building", *common, *testing,
+                *(f"-only-testing:{test}" for test in unit_tests), "-resultBundlePath", results / "Unit.xcresult")
             check_runtime_warnings(results / "Unit.xcresult")
-        elif "ui" in checks:
-            run("xcodebuild", "build-for-testing", *common, "-destination", target)
         if "ui" in checks:
             run("xcodebuild", "test-without-building", *common, *ui_testing,
                 *(f"-only-testing:{test}" for test in ui_tests),
@@ -221,19 +232,20 @@ def main():
             run("xcodebuild", "test", *common[:4], "-derivedDataPath", ROOT / ".build/ValidationTSan",
                 "CODE_SIGNING_ALLOWED=NO", *testing, "-enableThreadSanitizer", "YES",
                 *(f"-only-testing:{test}" for test in unit_tests), "-resultBundlePath", results / "TSan.xcresult",
-                timeout=1800)
+                timeout=BUILD_TIMEOUT)
             check_runtime_warnings(results / "TSan.xcresult")
     if "watch" in checks:
-        run("xcodebuild", "test", "-project", "FeedHouse.xcodeproj", "-scheme", "FeedHouseWatch",
-            "-derivedDataPath", derived, "CODE_SIGNING_ALLOWED=NO",
-            "-destination", destination("watchOS"), "-parallel-testing-enabled", "NO",
+        watch = ["-project", "FeedHouse.xcodeproj", "-scheme", "FeedHouseWatch",
+                 "-derivedDataPath", derived, "CODE_SIGNING_ALLOWED=NO", "-destination", destination("watchOS")]
+        run("xcodebuild", "build-for-testing", *watch, timeout=BUILD_TIMEOUT)
+        run("xcodebuild", "test-without-building", *watch, "-parallel-testing-enabled", "NO",
             "-collect-test-diagnostics", "never", "-test-timeouts-enabled", "YES",
             "-maximum-test-execution-time-allowance", "180",
             "-resultBundlePath", results / "WatchUI.xcresult")
     if "release" in checks:
         run("xcodebuild", "build", *common, "-configuration", "Release",
             "-destination", "generic/platform=iOS Simulator",
-            "-resultBundlePath", results / "Release.xcresult")
+            "-resultBundlePath", results / "Release.xcresult", timeout=BUILD_TIMEOUT)
     print(f"Validation artifacts: {results}", flush=True)
 
 
