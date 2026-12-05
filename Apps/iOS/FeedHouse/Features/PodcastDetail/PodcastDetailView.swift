@@ -139,6 +139,7 @@ struct PodcastDetailView: View {
                 .scrollContentBackground(.hidden)
                 .environment(\.defaultMinListRowHeight, 0)
                 .playbackDockScrollBehavior(onDirection: onPlaybackDockScroll)
+                .refreshable { _ = await feedRefresh.refreshFeedNow(podcast.feedID) }
                 .task {
                     guard scrollToLatestEpisodes, episodeCount > 0 else { return }
                     await Task.yield()

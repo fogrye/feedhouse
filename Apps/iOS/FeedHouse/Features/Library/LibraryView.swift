@@ -20,6 +20,7 @@ struct LibraryView: View {
     @Environment(DiscoveryClients.self) private var discoveryClients
     @Environment(GroupLibrary.self) private var groupLibrary
     @Environment(UpNextPlanner.self) private var planner
+    @Environment(FeedRefreshService.self) private var feedRefresh
 
     @Environment(\.pushNavigationRoute) private var push
 
@@ -165,6 +166,7 @@ struct LibraryView: View {
         .scrollContentBackground(.hidden)
         .environment(\.defaultMinListRowHeight, 0)
         .playbackDockScrollBehavior(onDirection: onPlaybackDockScroll)
+        .refreshable { _ = await feedRefresh.refreshAllFeeds() }
     }
 
     @ViewBuilder

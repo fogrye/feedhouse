@@ -146,6 +146,105 @@ final class FeedRefreshServiceTests: XCTestCase {
         XCTAssertEqual(count, 2)
     }
 
+    @MainActor
+    func testRefreshAllFeedsChecksFeedsThatAreNotDue() async throws {
+        let store = try await LibraryStore.open(storeURL: directory.appendingPathComponent("library.store"))
+        let feeds = [podcast(slug: "one"), podcast(slug: "two")]
+        for feed in feeds { _ = try await store.follow(feed) }
+        let byURL = Dictionary(uniqueKeysWithValues: feeds.map { ($0.effectiveURL, $0) })
+        let recorder = FeedRequestRecorder()
+        let date = self.date
+        let service = FeedRefreshService(libraryStore: store, now: { date }, fetch: { url, validators, _ in
+            await recorder.record(validators, url: url)
+            return .modified(byURL[url]!, FeedResponseMetadata(etag: "v1"))
+        })
+        let scheduled = await service.refreshDueFeeds()
+        XCTAssertEqual(scheduled.succeeded, 2)
+        let notDue = await service.refreshDueFeeds()
+        XCTAssertEqual(notDue.attempted, 0)
+        let pulled = await service.refreshAllFeeds()
+        XCTAssertEqual(pulled.succeeded, 2)
+        let urls = await recorder.urls
+        XCTAssertEqual(urls.count, 4)
+        // The pull revalidates with what the first fetch stored.
+        let etags = await recorder.etags
+        XCTAssertEqual(etags, [nil, nil, "v1", "v1"])
+    }
+
+    @MainActor
+    func testRefreshAllFeedsSkipsAFeedAnotherRefreshIsFetching() async throws {
+        let store = try await LibraryStore.open(storeURL: directory.appendingPathComponent("library.store"))
+        let feed = podcast(episodes: [episode("original")])
+        _ = try await store.follow(feed)
+        let gate = FeedFetchGate()
+        let date = self.date
+        let service = FeedRefreshService(libraryStore: store, now: { date }, fetch: { _, _, _ in
+            await gate.fetchStarted()
+            return .modified(feed, FeedResponseMetadata())
+        })
+        let scheduled = Task { await service.refreshDueFeeds() }
+        await gate.waitForStart()
+        let pulled = await service.refreshAllFeeds()
+        XCTAssertEqual(pulled.attempted, 0)
+        await gate.release()
+        let completed = await scheduled.value
+        let fetchCount = await gate.fetchCount
+        XCTAssertEqual(completed.succeeded, 1)
+        XCTAssertEqual(fetchCount, 1)
+    }
+
+    @MainActor
+    func testRefreshFeedNowFetchesOnlyThatFeedEvenWhenNotDue() async throws {
+        let store = try await LibraryStore.open(storeURL: directory.appendingPathComponent("library.store"))
+        let target = podcast(slug: "target")
+        let other = podcast(slug: "other")
+        let targetID = try await store.followNew(target)
+        _ = try await store.follow(other)
+        let byURL = Dictionary(uniqueKeysWithValues: [target, other].map { ($0.effectiveURL, $0) })
+        let recorder = FeedRequestRecorder()
+        let date = self.date
+        let service = FeedRefreshService(libraryStore: store, now: { date }, fetch: { url, validators, _ in
+            await recorder.record(validators, url: url)
+            return .modified(byURL[url]!, FeedResponseMetadata(etag: "v1"))
+        })
+        _ = await service.refreshDueFeeds()
+        await recorder.reset()
+        let pulled = await service.refreshFeedNow(targetID)
+        XCTAssertEqual(pulled.attempted, 1)
+        let urls = await recorder.urls
+        XCTAssertEqual(urls, [target.effectiveURL])
+    }
+
+    @MainActor
+    func testNotModifiedResponseWritesNoEpisodesAndKeepsValidators() async throws {
+        let store = try await LibraryStore.open(inMemory: true)
+        let feed = podcast(episodes: (0..<40).map { episode("e\($0)") })
+        let feedID = try await store.followNew(feed)
+        let recorder = FeedRequestRecorder()
+        let date = self.date
+        let service = FeedRefreshService(libraryStore: store, now: { date }, fetch: { _, validators, _ in
+            await recorder.record(validators)
+            // A 304 that, as many servers do, repeats none of the validators.
+            return validators.etag == nil
+                ? .modified(feed, FeedResponseMetadata(etag: "v1", lastModified: "Mon, 01 Jan 2024 00:00:00 GMT"))
+                : .notModified(FeedResponseMetadata())
+        })
+        _ = await service.refreshFeedNow(feedID)
+        await store.resetWork()
+        let second = await service.refreshFeedNow(feedID)
+        let third = await service.refreshFeedNow(feedID)
+        XCTAssertEqual(second.succeeded, 1)
+        XCTAssertEqual(third.succeeded, 1)
+        let work = await store.work()
+        XCTAssertEqual(work.savedEpisodeRows, 0)
+        XCTAssertEqual(work.snapshotRebuilds, 0)
+        // Two refreshes, each touching only the podcast row (attempt, then check): never more than 4 saved models.
+        XCTAssertLessThanOrEqual(work.savedModels, 4)
+        let etags = await recorder.etags
+        XCTAssertEqual(etags, [nil, "v1", "v1"])
+        XCTAssertEqual(store.feedSchedules[feedID]?.lastCheckedAt, date)
+    }
+
     private func episode(_ guid: String) -> Episode {
         Episode(guid: guid, title: guid, enclosureURL: URL(string: "https://example.com/\(guid).mp3")!)
     }
@@ -153,12 +252,22 @@ final class FeedRefreshServiceTests: XCTestCase {
     private func podcast(episodes: [Episode]) -> Podcast {
         Podcast(requestedURL: URL(string: "https://example.com/feed.xml")!, effectiveURL: URL(string: "https://example.com/feed.xml")!, title: "Example", episodes: episodes)
     }
+
+    private func podcast(slug: String) -> Podcast {
+        let url = URL(string: "https://example.com/\(slug).xml")!
+        return Podcast(requestedURL: url, effectiveURL: url, title: slug, episodes: [episode("\(slug)-1")])
+    }
 }
 
 private actor FeedRequestRecorder {
     private(set) var etags: [String?] = []
+    private(set) var urls: [URL] = []
     var count: Int { etags.count }
-    func record(_ validators: FeedRequestValidators) { etags.append(validators.etag) }
+    func record(_ validators: FeedRequestValidators, url: URL? = nil) {
+        etags.append(validators.etag)
+        if let url { urls.append(url) }
+    }
+    func reset() { etags = []; urls = [] }
 }
 
 private actor FeedFetchGate {

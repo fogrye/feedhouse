@@ -78,6 +78,18 @@ final class FeedRefreshService {
         await refresh(feedIDs: nil, reason: reason, deadline: deadline)
     }
 
+    /// Pull-to-refresh on the library: every followed feed, due or not, revalidated with its stored ETag and
+    /// Last-Modified. A feed another refresh is already fetching is skipped, never fetched twice. Runs in its own
+    /// task so the gesture ending or its view going away doesn't abandon fetches halfway.
+    func refreshAllFeeds() async -> FeedRefreshSummary {
+        await Task { await refresh(feedIDs: nil, reason: .manual, deadline: nil) }.value
+    }
+
+    /// Pull-to-refresh on one podcast: only that feed, even when it was checked minutes ago.
+    func refreshFeedNow(_ feedID: FeedID) async -> FeedRefreshSummary {
+        await Task { await refresh(feedIDs: [feedID], reason: .manual, deadline: nil) }.value
+    }
+
     private func refresh(feedIDs: Set<FeedID>?, reason: FeedRefreshReason, deadline: Date?) async -> FeedRefreshSummary {
         var summary = FeedRefreshSummary()
         do {

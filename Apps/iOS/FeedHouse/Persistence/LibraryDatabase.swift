@@ -1411,10 +1411,10 @@ actor LibraryDatabase {
         _ record: StoredPodcastRecord,
         metadata: FeedResponseMetadata
     ) {
-        record.etag = metadata.etag
-        record.lastModified = metadata.lastModified
-        record.cacheExpiration = metadata.cacheExpiration
-        record.retryAfter = metadata.retryAfter
+        Self.assign(\.etag, metadata.etag, to: record)
+        Self.assign(\.lastModified, metadata.lastModified, to: record)
+        Self.assign(\.cacheExpiration, metadata.cacheExpiration, to: record)
+        Self.assign(\.retryAfter, metadata.retryAfter, to: record)
     }
 
     private static func syncAccountSnapshot(_ record: StoredSyncAccountRecord) -> SyncAccountSnapshot? {
@@ -2494,7 +2494,7 @@ actor LibraryDatabase {
               record.retryAfter == nil || record.retryAfter! <= date,
               force || record.nextFeedAttemptAt == nil || record.nextFeedAttemptAt! <= date
         else { return false }
-        record.lastFeedAttemptAt = date
+        Self.assign(\.lastFeedAttemptAt, date, to: record)
         try saveAndPublish(publishSnapshot: false)
         return true
     }
@@ -2540,16 +2540,22 @@ actor LibraryDatabase {
             record.retryAfter = retryAfter
         case .notModified(let metadata):
             let hadValidators = record.etag != nil || record.lastModified != nil
-            updateFeedMetadata(record, metadata: metadata)
+            // A 304 often omits the validators the 200 carried; keep ours so the next request stays conditional.
+            updateFeedMetadata(record, metadata: FeedResponseMetadata(
+                etag: metadata.etag ?? record.etag,
+                lastModified: metadata.lastModified ?? record.lastModified,
+                cacheExpiration: metadata.cacheExpiration,
+                retryAfter: metadata.retryAfter
+            ))
             if hadValidators {
-                record.lastFeedCheckedAt = date
-                record.feedFailureCount = 0
-                record.nextFeedAttemptAt = date.addingTimeInterval(3600)
-                record.notificationBaselineReady = true
+                Self.assign(\.lastFeedCheckedAt, date, to: record)
+                Self.assign(\.feedFailureCount, 0, to: record)
+                Self.assign(\.nextFeedAttemptAt, date.addingTimeInterval(3600), to: record)
+                Self.assign(\.notificationBaselineReady, true, to: record)
             } else {
-                record.etag = nil
-                record.lastModified = nil
-                record.nextFeedAttemptAt = date.addingTimeInterval(60)
+                Self.assign(\.etag, nil, to: record)
+                Self.assign(\.lastModified, nil, to: record)
+                Self.assign(\.nextFeedAttemptAt, date.addingTimeInterval(60), to: record)
             }
         case .modified(let podcast, let metadata):
             let refreshedFeedID = record.feedID
