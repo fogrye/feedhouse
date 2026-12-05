@@ -195,7 +195,11 @@ struct PlaybackDock: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(PlayerMorphCoordinator.self) private var morph
-    @State private var draggedTabX: CGFloat?
+    /// Finger position while dragging across the tabs. A `@GestureState` so it clears when the system cancels
+    /// the drag (scene deactivation, another app taking the touch) and `onEnded` never runs. The reset animates
+    /// with the selection spring so the capsule glides from the finger to the selected tab.
+    @GestureState(resetTransaction: Transaction(animation: PlaybackDock.tabSelectionAnimation))
+    private var draggedTabX: CGFloat?
     private static let tabSelectionAnimation = Animation.interactiveSpring(
         response: 0.32,
         dampingFraction: 0.82,
@@ -326,16 +330,15 @@ struct PlaybackDock: View {
             .contentShape(Rectangle())
             .highPriorityGesture(
                 DragGesture(minimumDistance: 8)
-                    .onChanged { value in
+                    .updating($draggedTabX) { value, state, _ in
                         if !isCompact {
-                            draggedTabX = value.location.x
+                            state = value.location.x
                         }
                     }
                     .onEnded { value in
                         if !isCompact {
                             selection = tab(at: value.location.x, width: geometry.size.width)
                         }
-                        draggedTabX = nil
                     }
             )
         }
