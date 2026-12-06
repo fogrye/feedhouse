@@ -66,11 +66,16 @@ final class WatchLocalPlaybackUITests: WatchUITestCase, @unchecked Sendable {
         assertPlaying(true)
         let toggle = app.buttons["watch.player.toggle"]
         let before = toggle.frame
+        // The Crown sets the volume through a system-owned control that isn't in the accessibility tree, so no test
+        // can see that a turn was received. The pauses give a received turn time to (wrongly) move the layout, and
+        // the Crown-scrolls-Home and speed picker tests cover that the Crown reaches the screen it is meant for.
         XCUIDevice.shared.rotateDigitalCrown(delta: -0.5)
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 1))
         XCTAssertEqual(toggle.frame, before)
         XCTAssertTrue(poll(timeout: 2) { app.buttons["watch.player.backward"].isHittableNow })
         XCTAssertTrue(poll(timeout: 2) { app.buttons["watch.player.forward"].isHittableNow })
         XCUIDevice.shared.rotateDigitalCrown(delta: 0.5)
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 1))
         XCTAssertEqual(toggle.frame, before)
         screenshot("Fixed player with Crown volume")
         let title = app.buttons["watch.player.title"]
@@ -143,8 +148,8 @@ final class WatchLocalPlaybackUITests: WatchUITestCase, @unchecked Sendable {
         XCTAssertTrue(picker.appears(within: 5))
         XCTAssertEqual(picker.value as? String, "1×")
         // Speed applies as the Crown turns; Back closes, there is no Done.
-        XCUIDevice.shared.rotateDigitalCrown(delta: 0.15)
-        XCTAssertTrue(picker.satisfies("value != %@", "1×", within: 5))
+        let turned = rotateCrown(delta: 0.15) { picker.value as? String != "1×" }
+        XCTAssertTrue(turned, "The Crown never changed the speed from \(picker.value as? String ?? "nothing")")
         let chosen = picker.value as? String ?? ""
         screenshot("Playback speed picker")
         sleep(1)
@@ -182,10 +187,10 @@ final class WatchLocalPlaybackUITests: WatchUITestCase, @unchecked Sendable {
         let library = app.buttons["watch.library"]
         func crownScrollsHome(_ message: String) {
             let top = library.frame.minY
-            XCUIDevice.shared.rotateDigitalCrown(delta: 1)
-            XCTAssertLessThan(library.frame.minY, top - 10, message)
-            XCUIDevice.shared.rotateDigitalCrown(delta: -1)
-            XCTAssertEqual(library.frame.minY, top, accuracy: 2, message)
+            let turnedAway = rotateCrown(delta: 1) { library.frame.minY < top - 10 }
+            XCTAssertTrue(turnedAway, message)
+            let turnedBack = rotateCrown(delta: -1) { abs(library.frame.minY - top) <= 2 }
+            XCTAssertTrue(turnedBack, message)
         }
         crownScrollsHome("The Crown scrolls Home before the player opens")
         tap("watch.nowPlaying")
@@ -437,8 +442,8 @@ final class WatchPhoneRouteUITests: WatchUITestCase, @unchecked Sendable {
         tap("watch.options.speed")
         let picker = app.descendants(matching: .any)["watch.speed.picker"]
         XCTAssertTrue(picker.appears(within: 5))
-        XCUIDevice.shared.rotateDigitalCrown(delta: -0.15)
-        XCTAssertTrue(picker.satisfies("value != %@", "1×", within: 5))
+        let turned = rotateCrown(delta: -0.15) { picker.value as? String != "1×" }
+        XCTAssertTrue(turned, "The Crown never changed the speed from \(picker.value as? String ?? "nothing")")
         let chosen = picker.value as? String ?? ""
         sleep(1)
         tap("watch.back")

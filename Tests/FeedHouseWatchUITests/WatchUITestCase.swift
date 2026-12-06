@@ -104,6 +104,20 @@ class WatchUITestCase: XCTestCase, @unchecked Sendable {
         }
     }
 
+    /// Turns the Crown by `delta` until `condition` holds. A turn made before the screen has taken Crown focus is
+    /// lost without a sign, so each attempt waits `within` seconds for the effect and a lost turn is made again; the
+    /// effect still has to happen, or the test fails on `condition`. Returns whether it held.
+    @MainActor
+    @discardableResult
+    func rotateCrown(delta: CGFloat, attempts: Int = 3, within timeout: TimeInterval = 1.5,
+                     until condition: () -> Bool) -> Bool {
+        for _ in 0..<attempts {
+            XCUIDevice.shared.rotateDigitalCrown(delta: delta)
+            if poll(timeout: timeout, until: condition) { return true }
+        }
+        return false
+    }
+
     @MainActor
     func assertPlaying(_ playing: Bool, file: StaticString = #filePath, line: UInt = #line) {
         let toggle = app.buttons["watch.player.toggle"]
