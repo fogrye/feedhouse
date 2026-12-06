@@ -104,9 +104,26 @@ def changed_checks(base):
     return checks, None if every_scope else sorted(selected)
 
 
-# Commands that compile get BUILD_TIMEOUT; test-only commands keep the 900 s hang guard. A cold CI runner builds the
-# iPhone app, Watch app, widgets and test bundles from scratch, which takes far longer than any test run.
+# Whole-command guards. Compiling commands get BUILD_TIMEOUT: a cold CI runner builds the iPhone app, Watch app,
+# widgets and test bundles from scratch, which takes far longer than any test run. The test-run guards are sized to
+# the normal CI duration (unit ~6 min, UI smoke ~9 min) with headroom for the hosted runner's slow stretches, when a
+# single UI step can take seconds and one tap 40 s. They only stop a run that is stuck as a whole; the per-test
+# allowance below is the real hang guard.
 BUILD_TIMEOUT = 2700
+UNIT_TEST_TIMEOUT = 1800
+UI_TEST_TIMEOUT = 2700
+WATCH_TEST_TIMEOUT = 2700
+
+
+def test_allowance():
+    """Per-test hang guard in seconds (xcodebuild's default allowance, which a test may raise for itself).
+
+    120 locally. Hosted CI runners are 2-3x slower than a laptop and stall for stretches, so GitHub Actions gets 300.
+    FEEDHOUSE_TEST_ALLOWANCE overrides both."""
+    override = os.environ.get("FEEDHOUSE_TEST_ALLOWANCE")
+    if override:
+        return int(override)
+    return 300 if os.environ.get("GITHUB_ACTIONS") == "true" else 120
 
 
 def run(*args, timeout=900):
@@ -317,28 +334,31 @@ def main():
               "-derivedDataPath", derived, "CODE_SIGNING_ALLOWED=NO"]
     if checks.intersection({"unit", "ui", "tsan"}):
         target = destination()
-        # Two minutes is the default hang guard. It is a default, not a cap (-maximum-…), so a journey that is
+        # The allowance is the per-test hang guard. It is a default, not a cap (-maximum-…), so a journey that is
         # long by design can raise its own `executionTimeAllowance` instead of lifting the limit for every test.
+        allowance = str(test_allowance())
         testing = ["-destination", target, "-parallel-testing-enabled", "NO",
                    "-collect-test-diagnostics", "never", "-test-timeouts-enabled", "YES",
-                   "-default-test-execution-time-allowance", "120"]
+                   "-default-test-execution-time-allowance", allowance]
         # Scoped UI runs use cloned simulators in parallel; each launch resets its own fixture state. The
         # smoke scenarios stay serial: they take minutes anyway, and a loaded machine slows every UI step.
         workers = os.environ.get("FEEDHOUSE_UI_TEST_WORKERS", "3" if options.scope else "1")
         ui_testing = [*testing[:2], "-parallel-testing-enabled", "YES" if workers != "1" else "NO",
                       "-parallel-testing-worker-count", workers, *testing[4:]]
-        # One build serves unit and UI tests. Compiling is bounded by BUILD_TIMEOUT; the tests keep run()'s
-        # shorter hang guard, so a cold CI build can't eat the budget of (or be mistaken for) a stuck test.
+        # One build serves unit and UI tests. Compiling is bounded by BUILD_TIMEOUT; each test run has its own
+        # whole-command timeout, so a cold CI build can't eat the budget of (or be mistaken for) a stuck test.
         if checks.intersection({"unit", "ui"}):
             run("xcodebuild", "build-for-testing", *common, "-destination", target, timeout=BUILD_TIMEOUT)
         restart_phone = lambda: restart_simulator(target)
         if "unit" in checks:
             bundle = run_tests(["xcodebuild", "test-without-building", *common, *testing,
-                                *(f"-only-testing:{test}" for test in unit_tests)], "Unit", results, restart_phone)
+                                *(f"-only-testing:{test}" for test in unit_tests)], "Unit", results, restart_phone,
+                               timeout=UNIT_TEST_TIMEOUT)
             check_runtime_warnings(bundle)
         if "ui" in checks:
             run_tests(["xcodebuild", "test-without-building", *common, *ui_testing,
-                       *(f"-only-testing:{test}" for test in ui_tests)], "UI", results, restart_phone)
+                       *(f"-only-testing:{test}" for test in ui_tests)], "UI", results, restart_phone,
+                      timeout=UI_TEST_TIMEOUT)
         if "tsan" in checks:
             # Instrumented build in its own derived data, so ordinary runs don't rebuild after it.
             bundle = run_tests(["xcodebuild", "test", *common[:4], "-derivedDataPath", ROOT / ".build/ValidationTSan",
@@ -353,8 +373,8 @@ def main():
         run("xcodebuild", "build-for-testing", *watch, timeout=BUILD_TIMEOUT)
         run_tests(["xcodebuild", "test-without-building", *watch, "-parallel-testing-enabled", "NO",
                    "-collect-test-diagnostics", "never", "-test-timeouts-enabled", "YES",
-                   "-maximum-test-execution-time-allowance", "180"],
-                  "WatchUI", results, lambda: restart_watch_simulators(target))
+                   "-default-test-execution-time-allowance", str(test_allowance())],
+                  "WatchUI", results, lambda: restart_watch_simulators(target), timeout=WATCH_TEST_TIMEOUT)
     if "release" in checks:
         run("xcodebuild", "build", *common, "-configuration", "Release",
             "-destination", "generic/platform=iOS Simulator",

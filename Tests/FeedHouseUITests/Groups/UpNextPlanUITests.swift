@@ -4,8 +4,9 @@ final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
     override func setUp() {
         super.setUp()
         // These journeys scroll and tap through a nine-podcast queue; a shared CI runner takes about twice as long as a
-        // laptop, which is more than the suite's default two minutes.
-        executionTimeAllowance = 180
+        // laptop, which is more than the two-minute local default. 300 s is never stricter than the CI default that
+        // scripts/validate.py passes (test_allowance()).
+        executionTimeAllowance = 300
     }
 
     /// Tech News then Interviews on the Up Next bar lay the queue out in that order and fill their sections with what

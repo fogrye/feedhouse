@@ -8,8 +8,9 @@ final class GPodderProtocolUITests: FeedHouseUITestCase, @unchecked Sendable {
     override func setUp() {
         super.setUp()
         // Connecting, browsing, playing and syncing is a long journey; a shared CI runner takes about twice as long
-        // as a laptop, which is more than the suite's default two minutes.
-        executionTimeAllowance = 180
+        // as a laptop, which is more than the two-minute local default. 300 s is never stricter than the CI default
+        // that scripts/validate.py passes (test_allowance()).
+        executionTimeAllowance = 300
     }
 
     @MainActor
