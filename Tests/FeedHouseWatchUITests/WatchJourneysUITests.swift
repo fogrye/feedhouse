@@ -8,7 +8,7 @@ final class WatchLocalPlaybackUITests: WatchUITestCase, @unchecked Sendable {
         launch()
         tap("watch.episode.river-trail")
         tap("watch.download.start")
-        XCTAssertTrue(app.staticTexts["watch.download.ready"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts["watch.download.ready"].appears(within: 20))
         tap("watch.episode.play")
         assertPlaying(true)
         tap("watch.player.forward")
@@ -25,7 +25,7 @@ final class WatchLocalPlaybackUITests: WatchUITestCase, @unchecked Sendable {
         tap("watch.nowPlaying")
         assertLabel("watch.player.title", "Following the river trail")
         assertPlaying(false)
-        XCTAssertEqual(elapsed(), saved, accuracy: 2, "Paused position after the backward seek is restored")
+        waitForElapsed(near: saved, accuracy: 2, "Paused position after the backward seek is restored")
         tap("watch.player.toggle")
         assertPlaying(true)
         waitForElapsed(atLeast: saved + 2)
@@ -49,12 +49,11 @@ final class WatchLocalPlaybackUITests: WatchUITestCase, @unchecked Sendable {
         launch(flags: ["--watch-offline"])
         tap("watch.nowPlaying")
         assertPlaying(false)
-        XCTAssertEqual(elapsed(), 30, accuracy: 1)
+        waitForElapsed(near: 30, accuracy: 1, "The offline session opens paused at its saved position")
         tap("watch.player.toggle")
         assertPlaying(true)
         tap("watch.player.options")
-        XCTAssertTrue(app.buttons["watch.options.route.watch"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["watch.options.route.watch"].isSelected)
+        XCTAssertTrue(app.buttons["watch.options.route.watch"].satisfies("isSelected == true", within: 5))
         XCTAssertFalse(app.descendants(matching: .any)["watch.options.route.phone"].exists)
         screenshot("Local playback without phone")
     }
@@ -69,8 +68,8 @@ final class WatchLocalPlaybackUITests: WatchUITestCase, @unchecked Sendable {
         let before = toggle.frame
         XCUIDevice.shared.rotateDigitalCrown(delta: -0.5)
         XCTAssertEqual(toggle.frame, before)
-        XCTAssertTrue(app.buttons["watch.player.backward"].isHittable)
-        XCTAssertTrue(app.buttons["watch.player.forward"].isHittable)
+        XCTAssertTrue(poll(timeout: 2) { app.buttons["watch.player.backward"].isHittableNow })
+        XCTAssertTrue(poll(timeout: 2) { app.buttons["watch.player.forward"].isHittableNow })
         XCUIDevice.shared.rotateDigitalCrown(delta: 0.5)
         XCTAssertEqual(toggle.frame, before)
         screenshot("Fixed player with Crown volume")
@@ -78,7 +77,7 @@ final class WatchLocalPlaybackUITests: WatchUITestCase, @unchecked Sendable {
         XCTAssertGreaterThanOrEqual(title.frame.minX, app.frame.minX)
         XCTAssertLessThanOrEqual(title.frame.maxX, app.frame.maxX)
         title.tap()
-        XCTAssertTrue(app.buttons["watch.episode.play"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["watch.episode.play"].appears(within: 10))
     }
 
     /// Library stays at the top of Home, above however many new episodes there are.
@@ -86,7 +85,7 @@ final class WatchLocalPlaybackUITests: WatchUITestCase, @unchecked Sendable {
     func testHomeKeepsLibraryAboveEpisodes() {
         launch()
         let episode = app.buttons["watch.episode.forest-remembers"]
-        XCTAssertTrue(episode.waitForExistence(timeout: 10))
+        XCTAssertTrue(episode.appears(within: 10))
         XCTAssertLessThan(app.buttons["watch.library"].frame.minY, episode.frame.minY)
     }
 
@@ -98,7 +97,7 @@ final class WatchLocalPlaybackUITests: WatchUITestCase, @unchecked Sendable {
         tap("watch.player.toggle")
         assertPlaying(true)
         tap("watch.back")
-        XCTAssertTrue(app.buttons["watch.library"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["watch.library"].appears(within: 5))
         XCUIDevice.shared.press(.home)
         sleep(2)
         app.activate()
@@ -127,7 +126,7 @@ final class WatchLocalPlaybackUITests: WatchUITestCase, @unchecked Sendable {
         launch(flags: ["--watch-no-audio-route"])
         tap("watch.nowPlaying")
         tap("watch.player.toggle")
-        XCTAssertTrue(app.staticTexts["Connect headphones"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Connect headphones"].appears(within: 10))
         screenshot("Headphones required")
         tap("watch.issue.chooseDevice")
         assertPlaying(true)
@@ -141,18 +140,16 @@ final class WatchLocalPlaybackUITests: WatchUITestCase, @unchecked Sendable {
         XCTAssertTrue(app.buttons["watch.options.speed"].label.contains("1× · Normal"))
         tap("watch.options.speed")
         let picker = app.descendants(matching: .any)["watch.speed.picker"]
-        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        XCTAssertTrue(picker.appears(within: 5))
         XCTAssertEqual(picker.value as? String, "1×")
         // Speed applies as the Crown turns; Back closes, there is no Done.
         XCUIDevice.shared.rotateDigitalCrown(delta: 0.15)
-        let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value != %@", "1×"), object: picker)
-        XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 5), .completed)
+        XCTAssertTrue(picker.satisfies("value != %@", "1×", within: 5))
         let chosen = picker.value as? String ?? ""
         screenshot("Playback speed picker")
         sleep(1)
         tap("watch.back")
-        XCTAssertTrue(app.buttons["watch.options.speed"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["watch.options.speed"].label.contains(chosen), chosen)
+        XCTAssertTrue(app.buttons["watch.options.speed"].satisfies("label CONTAINS %@", chosen, within: 5), chosen)
 
         launch(reset: false)
         tap("watch.nowPlaying")
@@ -166,16 +163,16 @@ final class WatchLocalPlaybackUITests: WatchUITestCase, @unchecked Sendable {
         launch()
         tap("watch.nowPlaying")
         let toggle = app.buttons["watch.player.toggle"]
-        XCTAssertTrue(toggle.waitForExistence(timeout: 10))
+        XCTAssertTrue(toggle.appears(within: 10))
         tap("watch.player.options")
-        XCTAssertTrue(app.buttons["watch.options.speed"].waitForExistence(timeout: 5))
-        XCTAssertFalse(toggle.isHittable)
+        XCTAssertTrue(app.buttons["watch.options.speed"].appears(within: 5))
+        XCTAssertTrue(poll(timeout: 5) { !toggle.isHittable }, "The options layer covers the player's controls")
         tap("watch.back")
-        XCTAssertTrue(app.buttons["watch.options.speed"].waitForNonExistence(timeout: 5))
-        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
-        XCTAssertTrue(toggle.isHittable)
+        XCTAssertTrue(app.buttons["watch.options.speed"].disappears(within: 5))
+        XCTAssertTrue(toggle.appears(within: 5))
+        XCTAssertTrue(poll(timeout: 5) { toggle.isHittableNow }, "The player's controls come back under Back")
         tap("watch.back")
-        XCTAssertTrue(app.buttons["watch.library"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["watch.library"].appears(within: 5))
     }
 
     /// Closing the player hands the Crown back to Home: it scrolls Home again without touching the screen first.
@@ -192,9 +189,9 @@ final class WatchLocalPlaybackUITests: WatchUITestCase, @unchecked Sendable {
         }
         crownScrollsHome("The Crown scrolls Home before the player opens")
         tap("watch.nowPlaying")
-        XCTAssertTrue(app.buttons["watch.player.toggle"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["watch.player.toggle"].appears(within: 10))
         tap("watch.back")
-        XCTAssertTrue(app.buttons["watch.player.toggle"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["watch.player.toggle"].disappears(within: 5))
         crownScrollsHome("The Crown scrolls Home after the player closes")
     }
 }
@@ -207,21 +204,21 @@ final class WatchDownloadsUITests: WatchUITestCase, @unchecked Sendable {
         tap("watch.episode.forest-remembers")
         tap("watch.download.remove")
         let confirm = app.buttons["Remove Download"].firstMatch
-        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        XCTAssertTrue(confirm.appears(within: 5))
         confirm.tap()
-        XCTAssertTrue(app.buttons["watch.download.start"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["watch.download.start"].appears(within: 10))
         XCTAssertTrue(app.buttons["watch.episode.play"].isEnabled)
 
         launch(reset: false, flags: ["--watch-offline"])
         tap("watch.episode.forest-remembers")
         tap("watch.download.start")
-        XCTAssertTrue(app.staticTexts["watch.download.error"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["watch.download.error"].appears(within: 15))
         tap("watch.episode.play")
-        XCTAssertTrue(app.staticTexts["Not on this Watch"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Not on this Watch"].appears(within: 10))
         screenshot("Offline download recovery")
         tap("watch.issue.showDownloads")
         // On Watch keeps the failed attempt visible so it can be retried.
-        XCTAssertTrue(app.buttons["watch.episode.forest-remembers"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["watch.episode.forest-remembers"].appears(within: 10))
         XCTAssertFalse(app.staticTexts["Not on this Watch"].exists)
     }
 
@@ -230,13 +227,13 @@ final class WatchDownloadsUITests: WatchUITestCase, @unchecked Sendable {
         launch(flags: ["--watch-download-failure"])
         tap("watch.episode.river-trail")
         tap("watch.download.start")
-        XCTAssertTrue(app.staticTexts["watch.download.error"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["watch.download.error"].appears(within: 15))
         XCTAssertTrue(app.buttons["watch.episode.play"].isEnabled)
 
         launch(reset: false)
         tap("watch.episode.river-trail")
         tap("watch.download.start")
-        XCTAssertTrue(app.staticTexts["watch.download.ready"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts["watch.download.ready"].appears(within: 20))
     }
 }
 
@@ -253,13 +250,13 @@ final class WatchPhoneRouteUITests: WatchUITestCase, @unchecked Sendable {
         // The iPhone's clock runs while playing, so skips are measured paused.
         tap("watch.player.toggle")
         assertPlaying(false)
-        let initial = elapsed()
+        let initial = pausedElapsed()
         tap("watch.player.forward")
-        XCTAssertEqual(elapsed(), initial + 30, accuracy: 1)
+        waitForElapsed(near: initial + 30, accuracy: 1, "Forward skips 30 s on the iPhone")
         tap("watch.player.backward")
-        XCTAssertEqual(elapsed(), initial + 15, accuracy: 1)
+        waitForElapsed(near: initial + 15, accuracy: 1, "Back skips 15 s on the iPhone")
         tap("watch.player.options")
-        XCTAssertTrue(app.descendants(matching: .any)["watch.options.route.phone"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["watch.options.route.phone"].appears(within: 5))
         XCTAssertFalse(app.buttons["watch.options.route.watch"].isSelected)
         tap("watch.options.upNext")
         tap("watch.phone.episode.forest-remembers")
@@ -278,13 +275,11 @@ final class WatchPhoneRouteUITests: WatchUITestCase, @unchecked Sendable {
         tap("watch.player.options")
         tap("watch.options.route.watch")
         // The Watch row takes the checkmark once it plays; the iPhone row stays to move back.
-        let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isSelected == true"),
-                                                 object: app.buttons["watch.options.route.watch"])
-        XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 10), .completed)
+        assertSelected(app.buttons["watch.options.route.watch"])
         XCTAssertTrue(app.buttons["watch.options.route.phone"].exists)
         // The Watch continues the iPhone's session, Up Next included.
         tap("watch.options.upNext")
-        XCTAssertTrue(app.buttons["watch.upNext.episode.forest-remembers"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["watch.upNext.episode.forest-remembers"].appears(within: 5))
         XCTAssertFalse(app.buttons["watch.upNext.episode.river-trail"].exists)
         tap("watch.back")
         tap("watch.back")
@@ -297,7 +292,7 @@ final class WatchPhoneRouteUITests: WatchUITestCase, @unchecked Sendable {
         XCTAssertTrue(app.buttons["watch.options.route.watch"].isSelected)
         tap("watch.options.route.phone")
         XCTAssertTrue(app.staticTexts["Plays on iPhone while it's in reach, to save Watch battery."]
-            .waitForExistence(timeout: 10))
+            .appears(within: 10))
         XCTAssertFalse(app.buttons["watch.options.route.watch"].isSelected)
         // Back on the iPhone, the player's controls command the iPhone.
         tap("watch.back")
@@ -318,27 +313,22 @@ final class WatchPhoneRouteUITests: WatchUITestCase, @unchecked Sendable {
         assertPlaying(true)
         tap("watch.player.options")
         tap("watch.options.route.watch")
-        let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isSelected == true"),
-                                                 object: app.buttons["watch.options.route.watch"])
-        XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 10), .completed)
+        assertSelected(app.buttons["watch.options.route.watch"])
         tap("watch.options.upNext")
         let upNext = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'watch.upNext.episode.'"))
-        XCTAssertTrue(upNext.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(upNext.firstMatch.appears(within: 5))
         let next = upNext.firstMatch.identifier
         tap("watch.back")
         tap("watch.back")
         assertPlaying(true)
         // The fixture episode is two minutes long.
         for _ in 0..<4 { tap("watch.player.forward") }
-        let advanced = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "label != %@", "Following the river trail"),
-            object: app.buttons["watch.player.title"]
-        )
-        XCTAssertEqual(XCTWaiter.wait(for: [advanced], timeout: 15), .completed)
+        XCTAssertTrue(app.buttons["watch.player.title"].satisfies("label != %@", "Following the river trail",
+                                                                  within: 15))
         assertPlaying(true)
         tap("watch.player.options")
         tap("watch.options.upNext")
-        XCTAssertFalse(app.buttons[next].waitForExistence(timeout: 2), "\(next) should be playing, not up next")
+        XCTAssertFalse(app.buttons[next].appears(within: 2), "\(next) should be playing, not up next")
     }
 
     /// The iPhone takes playback back but its answer never arrives: the Watch must not start again, or both
@@ -351,16 +341,13 @@ final class WatchPhoneRouteUITests: WatchUITestCase, @unchecked Sendable {
         assertPlaying(true)
         tap("watch.player.options")
         tap("watch.options.route.watch")
-        let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isSelected == true"),
-                                                 object: app.buttons["watch.options.route.watch"])
-        XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 10), .completed)
+        assertSelected(app.buttons["watch.options.route.watch"])
         tap("watch.options.route.phone")
-        XCTAssertTrue(app.staticTexts["iPhone didn't answer."].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["iPhone didn't answer."].appears(within: 10))
         app.buttons["OK"].firstMatch.tap()
         // The iPhone route shows only while the Watch isn't playing itself.
         let phone = app.buttons["watch.options.route.phone"]
-        XCTAssertTrue(phone.waitForExistence(timeout: 5))
-        XCTAssertTrue(phone.isSelected)
+        assertSelected(phone, timeout: 5)
         XCTAssertFalse(app.buttons["watch.options.route.watch"].isSelected)
     }
 
@@ -376,7 +363,7 @@ final class WatchPhoneRouteUITests: WatchUITestCase, @unchecked Sendable {
         tap("watch.player.options")
         tap("watch.options.route.watch")
         XCTAssertTrue(app.staticTexts["Connect Bluetooth headphones to play on Apple Watch. The iPhone keeps playing."]
-            .waitForExistence(timeout: 10))
+            .appears(within: 10))
         app.buttons["OK"].firstMatch.tap()
         XCTAssertTrue(app.buttons["watch.options.route.phone"].isSelected)
         XCTAssertFalse(app.buttons["watch.options.route.watch"].isSelected)
@@ -396,13 +383,11 @@ final class WatchPhoneRouteUITests: WatchUITestCase, @unchecked Sendable {
         tap("watch.player.options")
         tap("watch.options.route.watch")
         let watchRow = app.buttons["watch.options.route.watch"]
-        let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isSelected == true"), object: watchRow)
-        XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 10), .completed)
+        assertSelected(watchRow)
         tap("watch.options.route.phone")
-        XCTAssertTrue(app.staticTexts["iPhone didn't start playing."].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["iPhone didn't start playing."].appears(within: 10))
         app.buttons["OK"].firstMatch.tap()
-        XCTAssertTrue(watchRow.waitForExistence(timeout: 5))
-        XCTAssertTrue(watchRow.isSelected)
+        assertSelected(watchRow, timeout: 5)
         XCTAssertTrue(app.buttons["watch.options.route.phone"].exists)
         tap("watch.back")
         assertLabel("watch.player.title", "Following the river trail")
@@ -423,19 +408,14 @@ final class WatchPhoneRouteUITests: WatchUITestCase, @unchecked Sendable {
         assertPlaying(true)
         tap("watch.player.options")
         tap("watch.options.route.watch")
-        let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isSelected == true"),
-                                                 object: app.buttons["watch.options.route.watch"])
-        XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 10), .completed)
+        assertSelected(app.buttons["watch.options.route.watch"])
         tap("watch.back")
         assertLabel("watch.player.title", "Following the river trail")
         assertPlaying(true)
 
         // From here on nothing is tapped until the player has switched by itself.
-        let switched = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "label == %@", "What the forest remembers"),
-            object: app.buttons["watch.player.title"]
-        )
-        XCTAssertEqual(XCTWaiter.wait(for: [switched], timeout: 25), .completed, "The open player never switched")
+        XCTAssertTrue(app.buttons["watch.player.title"].satisfies("label == %@", "What the forest remembers",
+                                                                  within: 25), "The open player never switched")
         assertPlaying(true)
         // Past the 10 s the Watch holds the route for an iPhone that reads unreachable.
         sleep(12)
@@ -456,15 +436,14 @@ final class WatchPhoneRouteUITests: WatchUITestCase, @unchecked Sendable {
         tap("watch.player.options")
         tap("watch.options.speed")
         let picker = app.descendants(matching: .any)["watch.speed.picker"]
-        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        XCTAssertTrue(picker.appears(within: 5))
         XCUIDevice.shared.rotateDigitalCrown(delta: -0.15)
-        let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value != %@", "1×"), object: picker)
-        XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 5), .completed)
+        XCTAssertTrue(picker.satisfies("value != %@", "1×", within: 5))
         let chosen = picker.value as? String ?? ""
         sleep(1)
         tap("watch.back")
-        XCTAssertTrue(app.buttons["watch.options.speed"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["watch.options.speed"].label.contains(chosen), chosen)
+        XCTAssertTrue(app.buttons["watch.options.speed"].appears(within: 5))
+        XCTAssertTrue(app.buttons["watch.options.speed"].satisfies("label CONTAINS %@", chosen, within: 5), chosen)
     }
 
     /// A command sent while the link is down (as on a wrist raise) shows why it failed, but only until the iPhone is
@@ -474,10 +453,10 @@ final class WatchPhoneRouteUITests: WatchUITestCase, @unchecked Sendable {
         launch(flags: ["--watch-companion-fixture", "--watch-link-down-once"])
         tap("watch.nowPlaying")
         tap("watch.player.forward")
-        XCTAssertTrue(app.staticTexts["watch.phone.error"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["watch.phone.error"].appears(within: 5))
         // Nothing is tapped: the iPhone's next snapshot alone clears it.
-        XCTAssertTrue(app.staticTexts["watch.phone.error"].waitForNonExistence(timeout: 10))
-        XCTAssertTrue(app.buttons["watch.player.title"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["watch.phone.error"].disappears(within: 10))
+        XCTAssertTrue(app.buttons["watch.player.title"].appears(within: 5))
     }
 }
 
