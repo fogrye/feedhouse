@@ -5,6 +5,13 @@ import XCTest
 /// only what needs the running app: connecting from Settings, a playback boundary reaching the server, and the
 /// interface staying responsive while a sync request is held.
 final class GPodderProtocolUITests: FeedHouseUITestCase, @unchecked Sendable {
+    override func setUp() {
+        super.setUp()
+        // Connecting, browsing, playing and syncing is a long journey; a shared CI runner takes about twice as long
+        // as a laptop, which is more than the suite's default two minutes.
+        executionTimeAllowance = 180
+    }
+
     @MainActor
     func testLargeLibraryRelaunchMemory() {
         app.launchArguments.append("--feedhouse-sync-stress")
@@ -46,9 +53,11 @@ final class GPodderProtocolUITests: FeedHouseUITestCase, @unchecked Sendable {
         XCTAssertTrue(playPause.wait(for: \.label, toEqual: "Pause", timeout: 5))
         playPause.tap()
 
-        // Pausing only queues the checkpoint; it uploads with the next exchange.
-        XCTAssertNil(server.waitForAction(timeout: 12), "Pausing must not sync immediately")
-        syncGPodderNow()
+        // Pausing only queues the checkpoint; it uploads with the next exchange. Reaching Sync Now takes several
+        // UI steps, so an upload on pausing would already be at the server: no timed wait for something not to happen.
+        syncGPodderNow {
+            XCTAssertNil(server.waitForAction(timeout: 0), "Pausing must not sync immediately")
+        }
         let actionRequest = try XCTUnwrap(
             server.waitForAction(timeout: 20), "Requests: \(server.requestPaths)"
         )

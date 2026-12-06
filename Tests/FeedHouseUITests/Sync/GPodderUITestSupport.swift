@@ -2,22 +2,27 @@ import XCTest
 
 /// gPodder account setup shared by the sync suites; the defaults match `GPodderTestServer`'s account.
 extension FeedHouseUITestCase {
+    /// Opens the gPodder page from the Settings tab. Switching tabs keeps a pushed gPodder page, so the tab either
+    /// lands on the page or shows the Settings root, whose row opens it. Whichever shows first decides; guessing
+    /// the root row with a short timeout costs a failed wait, its hierarchy capture and a second tap.
     @MainActor
     func openGPodderSettings() {
-        // Switching tabs keeps a pushed gPodder page; reselecting Settings returns to its root.
-        let settings = tab("Settings")
-        settings.tap()
-        let gPodder = app.buttons["settings.sync.gpodder"]
-        if !gPodder.waitForExistence(timeout: 2) {
-            settings.tap()
+        tab("Settings").tap()
+        let row = app.buttons["settings.sync.gpodder"]
+        let page = app.navigationBars["gPodder Server"]
+        let landed = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in row.exists || page.exists }, object: nil
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [landed], timeout: 7), .completed, "Settings showed neither the gPodder row nor its page")
+        if !page.exists {
+            row.tap()
         }
-        XCTAssertTrue(gPodder.waitForExistence(timeout: 5))
-        gPodder.tap()
     }
 
     /// Local changes wait for the scheduled exchange; Sync Now sends them and waits for the account to settle.
+    /// `beforeTap` runs once Sync Now is enabled, right before it is tapped.
     @MainActor
-    func syncGPodderNow() {
+    func syncGPodderNow(beforeTap: () -> Void = {}) {
         openGPodderSettings()
         let syncNow = app.buttons["sync.now"]
         XCTAssertTrue(syncNow.waitForExistence(timeout: 5))
@@ -25,6 +30,7 @@ extension FeedHouseUITestCase {
             predicate: NSPredicate(format: "enabled == true"), object: syncNow
         )
         XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 20), .completed)
+        beforeTap()
         syncNow.tap()
         let configured = app.descendants(matching: .any)["sync.configured"]
         XCTAssertTrue(configured.waitForExistence(timeout: 20), app.descendants(matching: .any)["sync.configured.offline"].label)

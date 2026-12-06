@@ -6,8 +6,9 @@ import XCTest
 /// Architecture, Interviews, Science, Sports) and a nine-episode queue. Flags: `--feedhouse-groups-none`,
 /// `--feedhouse-groups-many`, `--feedhouse-groups-plan`.
 ///
-/// Speed matters (each test has two minutes): frames are read from one snapshot instead of several queries, scrolling
-/// uses default-velocity drags, and whole lists are read from a single snapshot per scroll position.
+/// Speed matters (a test has two minutes unless it sets its own `executionTimeAllowance`, and a CI runner is slower
+/// than a laptop): frames are read from one snapshot instead of several queries, scroll loops stop at the first sighting,
+/// scrolling uses default-velocity drags, and whole lists are read from a single snapshot per scroll position.
 class GroupsUITestCase: FeedHouseUITestCase, @unchecked Sendable {
     static let podcastTitles = [
         "The Vergecast", "Hard Fork", "Decoder", "99% Invisible", "Design Matters", "The Urbanist", "Longform",
@@ -148,18 +149,27 @@ class GroupsUITestCase: FeedHouseUITestCase, @unchecked Sendable {
         frame(of: app.navigationBars.firstMatch)?.maxY ?? 100
     }
 
-    /// Whether `target` sits fully inside the window, between `topInset` and the dock. Judged from frames: asking
-    /// an off-screen element for `isHittable` fails the test.
+    /// Whether `rect` sits fully inside `window`, between `topInset` and the dock.
     @MainActor
-    func isVisible(_ target: XCUIElement, topInset: CGFloat = 0, avoidingDock: Bool = false) -> Bool {
-        guard let rect = frame(of: target) else { return false }
-        let window = app.frame
+    private func fits(_ rect: CGRect, in window: CGRect, topInset: CGFloat, avoidingDock: Bool) -> Bool {
         guard rect.width > 0, rect.height > 0, rect.minX >= window.minX - 1, rect.maxX <= window.maxX + 1 else {
             return false
         }
         let bottom = avoidingDock ? dockTop(window: window) - 4 : window.maxY
         return rect.minY >= topInset && rect.maxY <= bottom
     }
+
+    /// Whether `target` sits fully inside the window, between `topInset` and the dock. Judged from frames: asking
+    /// an off-screen element for `isHittable` fails the test.
+    @MainActor
+    func isVisible(_ target: XCUIElement, topInset: CGFloat = 0, avoidingDock: Bool = false) -> Bool {
+        guard let rect = frame(of: target) else { return false }
+        return fits(rect, in: app.frame, topInset: topInset, avoidingDock: avoidingDock)
+    }
+
+    // The scroll loops below stop at the first sighting and read each screen once per pass. A `for … where`
+    // filter would not stop: it re-reads the screen on every remaining pass, and each read is a snapshot that
+    // takes seconds on a loaded runner.
 
     /// Scrolls `list` until `target` is clear of the navigation bar and the dock. `topInset` defaults to the
     /// navigation bar's bottom edge.
@@ -170,10 +180,12 @@ class GroupsUITestCase: FeedHouseUITestCase, @unchecked Sendable {
     ) {
         XCTAssertTrue(list.waitForExistence(timeout: 5), "Missing list", file: file, line: line)
         let inset = topInset ?? navigationBottom()
-        for _ in 0 ..< maxDrags where !isVisible(target, topInset: inset, avoidingDock: avoidingDock) {
-            let isAbove = frame(of: target).map { $0.minY < inset } ?? false
+        let window = app.frame
+        for _ in 0 ..< maxDrags {
+            let rect = frame(of: target)
+            if let rect, fits(rect, in: window, topInset: inset, avoidingDock: avoidingDock) { break }
             // A third of the list: half-list drags can step over the window between a pinned header and the dock.
-            drag(list, up: !isAbove, fraction: 0.3)
+            drag(list, up: !(rect.map { $0.minY < inset } ?? false), fraction: 0.3)
         }
         XCTAssertTrue(
             isVisible(target, topInset: inset, avoidingDock: avoidingDock),
@@ -185,7 +197,8 @@ class GroupsUITestCase: FeedHouseUITestCase, @unchecked Sendable {
     @MainActor
     func scrollToTop(of list: XCUIElement, until marker: XCUIElement) {
         let inset = navigationBottom()
-        for _ in 0 ..< 6 where !(frame(of: marker).map { $0.minY >= inset } ?? false) {
+        for _ in 0 ..< 6 {
+            if frame(of: marker).map({ $0.minY >= inset }) == true { break }
             list.swipeDown()
         }
     }
@@ -193,11 +206,13 @@ class GroupsUITestCase: FeedHouseUITestCase, @unchecked Sendable {
     /// Flings `list` toward its end until `target` (something at the very bottom) is clear of the dock.
     @MainActor
     func scrollToBottom(of list: XCUIElement, until target: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
-        for _ in 0 ..< 4 where !isVisible(target, topInset: navigationBottom(), avoidingDock: true) {
+        let inset = navigationBottom()
+        for _ in 0 ..< 4 {
+            if isVisible(target, topInset: inset, avoidingDock: true) { break }
             list.swipeUp()
         }
         XCTAssertTrue(
-            isVisible(target, topInset: navigationBottom(), avoidingDock: true),
+            isVisible(target, topInset: inset, avoidingDock: true),
             "Couldn't scroll \(target) into view", file: file, line: line
         )
     }
@@ -217,9 +232,11 @@ class GroupsUITestCase: FeedHouseUITestCase, @unchecked Sendable {
         _ target: XCUIElement, atY y: CGFloat,
         file: StaticString = #filePath, line: UInt = #line
     ) {
-        for _ in 0 ..< 8 where !isVisible(target) {
-            let isLeftOfScreen = frame(of: target).map { $0.midX < app.frame.minX } ?? false
-            dragHorizontally(atY: y, towardsLeading: !isLeftOfScreen)
+        let window = app.frame
+        for _ in 0 ..< 8 {
+            let rect = frame(of: target)
+            if let rect, fits(rect, in: window, topInset: 0, avoidingDock: false) { break }
+            dragHorizontally(atY: y, towardsLeading: !(rect.map { $0.midX < window.minX } ?? false))
         }
         XCTAssertTrue(isVisible(target), "Couldn't scroll \(target) into view", file: file, line: line)
     }
@@ -293,7 +310,8 @@ class GroupsUITestCase: FeedHouseUITestCase, @unchecked Sendable {
     private func scrollLibraryToTop() {
         let list = app.collectionViews.firstMatch
         let shelf = element("library.groups")
-        for _ in 0 ..< 4 where !(frame(of: shelf).map { $0.minY > 200 } ?? false) {
+        for _ in 0 ..< 4 {
+            if frame(of: shelf).map({ $0.minY > 200 }) == true { break }
             list.swipeDown()
         }
     }
@@ -392,7 +410,10 @@ class GroupsUITestCase: FeedHouseUITestCase, @unchecked Sendable {
     func scrollQueueToTop() {
         let list = element("queue.list")
         let subtitle = app.staticTexts["queue.subtitle"]
-        for _ in 0 ..< 5 where !(frame(of: subtitle).map { $0.minY > 140 } ?? false) {
+        for _ in 0 ..< 5 {
+            // Scrolled away, the subtitle isn't built: `exists` says so at once, where a snapshot would retry for
+            // seconds first.
+            if subtitle.exists, frame(of: subtitle).map({ $0.minY > 140 }) == true { break }
             list.swipeDown()
         }
     }

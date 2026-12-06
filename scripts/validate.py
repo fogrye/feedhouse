@@ -219,12 +219,13 @@ def main():
               "-derivedDataPath", derived, "CODE_SIGNING_ALLOWED=NO"]
     if checks.intersection({"unit", "ui", "tsan"}):
         target = destination()
+        # Two minutes is the default hang guard. It is a default, not a cap (-maximum-…), so a journey that is
+        # long by design can raise its own `executionTimeAllowance` instead of lifting the limit for every test.
         testing = ["-destination", target, "-parallel-testing-enabled", "NO",
                    "-collect-test-diagnostics", "never", "-test-timeouts-enabled", "YES",
-                   "-maximum-test-execution-time-allowance", "120"]
+                   "-default-test-execution-time-allowance", "120"]
         # Scoped UI runs use cloned simulators in parallel; each launch resets its own fixture state. The
-        # seven smoke scenarios stay serial: they take minutes anyway, and the sync smoke test's timed upload
-        # is sensitive to a loaded machine.
+        # smoke scenarios stay serial: they take minutes anyway, and a loaded machine slows every UI step.
         workers = os.environ.get("FEEDHOUSE_UI_TEST_WORKERS", "3" if options.scope else "1")
         ui_testing = [*testing[:2], "-parallel-testing-enabled", "YES" if workers != "1" else "NO",
                       "-parallel-testing-worker-count", workers, *testing[4:]]

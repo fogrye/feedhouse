@@ -1,6 +1,13 @@
 import XCTest
 
 final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
+    override func setUp() {
+        super.setUp()
+        // These journeys scroll and tap through a nine-podcast queue; a shared CI runner takes about twice as long as a
+        // laptop, which is more than the suite's default two minutes.
+        executionTimeAllowance = 180
+    }
+
     /// Tech News then Interviews on the Up Next bar lay the queue out in that order and fill their sections with what
     /// their rules admit; the rest is "Not in your plan" until the Then row plays everything else.
     @MainActor
