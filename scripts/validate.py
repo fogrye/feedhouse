@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import threading
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -112,9 +113,43 @@ def run(*args, timeout=900):
     subprocess.run([str(arg) for arg in args], cwd=ROOT, check=True, timeout=timeout)
 
 
+def run_streaming(*args, timeout=900):
+    """Like run(), but returns (exit code, output) instead of raising on failure, so the caller can tell an
+    infrastructure failure from a failing test. Output is still echoed live."""
+    print("+", " ".join(str(arg) for arg in args), flush=True)
+    process = subprocess.Popen([str(arg) for arg in args], cwd=ROOT, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, text=True, errors="replace")
+    timed_out = threading.Event()
+    timer = threading.Timer(timeout, lambda: (timed_out.set(), process.kill()))
+    timer.start()
+    lines = []
+    try:
+        for line in process.stdout:
+            print(line, end="", flush=True)
+            lines.append(line)
+        process.wait()
+    finally:
+        timer.cancel()
+    if timed_out.is_set():
+        raise subprocess.TimeoutExpired(args, timeout)
+    return process.returncode, "".join(lines)
+
+
 # Snapshot references (Tests/FeedHouseTests/**/__Snapshots__) are recorded on an iPhone 17 Pro; the iPhone 18 Pro
 # has the same 402 x 874 pt screen and Dynamic Island insets.
 SNAPSHOT_REFERENCE_MODELS = {"iPhone 17 Pro", "iPhone 18 Pro"}
+
+
+def paired_phones():
+    """Maps each watch simulator's UDID to the UDID of the iPhone simulator it is paired with."""
+    listing = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "pairs", "--json"], text=True))
+    return {pair["watch"]["udid"]: pair["phone"]["udid"] for pair in listing.get("pairs", {}).values()}
+
+
+def boot_simulator(identifier, booted):
+    if not booted:
+        run("xcrun", "simctl", "boot", identifier)
+    run("xcrun", "simctl", "bootstatus", identifier, "-b")
 
 
 def destination(platform="iOS"):
@@ -125,6 +160,8 @@ def destination(platform="iOS"):
     listing = json.loads(subprocess.check_output(
         ["xcrun", "simctl", "list", "devices", "available", "--json"], text=True
     ))
+    available = {device["udid"]: device for devices in listing["devices"].values() for device in devices}
+    phones = paired_phones() if platform == "watchOS" else {}
     candidates = []
     for runtime, devices in listing["devices"].items():
         prefix = f".{platform}-"
@@ -142,17 +179,41 @@ def destination(platform="iOS"):
             if device["name"].startswith("Apple Watch" if platform == "watchOS" else "iPhone"):
                 # Within a runtime prefer the reference model; a plain name sort would pick "iPhone Air" or "iPhone Duo".
                 reference = device["name"] in SNAPSHOT_REFERENCE_MODELS
+                # A watch whose paired iPhone no longer exists (its runtime was removed) can't reach the phone
+                # xcodebuild talks to, so a watch with a usable pair beats one without.
+                paired = phones.get(device["udid"]) in available
                 candidates.append((
-                    device["state"] == "Booted", standard, version, reference, device["name"], device["udid"],
+                    device["state"] == "Booted", paired, standard, version, reference, device["name"], device["udid"],
                 ))
     if not candidates:
         sys.exit(f"Install a {platform} 26+ Simulator or set {setting}")
-    booted, *_, name, identifier = max(candidates)
+    booted, paired, *_, name, identifier = max(candidates)
     print(f"Simulator: {name} ({identifier})", flush=True)
-    if not booted:
-        run("xcrun", "simctl", "boot", identifier)
-    run("xcrun", "simctl", "bootstatus", identifier, "-b")
+    # xcodebuild drives a watch through its paired iPhone (installs the companion app, waits on the phone's
+    # lockdown service), so a shut-down phone makes the run hang until timeout. Bring it up first.
+    if paired:
+        phone = available[phones[identifier]]
+        print(f"Paired iPhone: {phone['name']} ({phone['udid']})", flush=True)
+        boot_simulator(phone["udid"], phone["state"] == "Booted")
+    elif platform == "watchOS":
+        print("Paired iPhone: none (the watch runs unpaired)", flush=True)
+    boot_simulator(identifier, booted)
     return f"platform={platform} Simulator,id={identifier}"
+
+
+def restart_watch_simulators(target):
+    """Shuts down and reboots the watch in `target` and its paired iPhone; False if `target` names no simulator id."""
+    identifier = target.rpartition(",id=")[2] if ",id=" in target else None
+    if not identifier:
+        return False
+    phone = paired_phones().get(identifier)
+    for udid in (identifier, phone):
+        if udid:
+            run("xcrun", "simctl", "shutdown", udid)
+    for udid in (phone, identifier):
+        if udid:
+            boot_simulator(udid, booted=False)
+    return True
 
 
 def check_runtime_warnings(bundle):
@@ -249,13 +310,24 @@ def main():
                 timeout=BUILD_TIMEOUT)
             check_runtime_warnings(results / "TSan.xcresult")
     if "watch" in checks:
+        target = destination("watchOS")
         watch = ["-project", "FeedHouse.xcodeproj", "-scheme", "FeedHouseWatch",
-                 "-derivedDataPath", derived, "CODE_SIGNING_ALLOWED=NO", "-destination", destination("watchOS")]
+                 "-derivedDataPath", derived, "CODE_SIGNING_ALLOWED=NO", "-destination", target]
         run("xcodebuild", "build-for-testing", *watch, timeout=BUILD_TIMEOUT)
-        run("xcodebuild", "test-without-building", *watch, "-parallel-testing-enabled", "NO",
-            "-collect-test-diagnostics", "never", "-test-timeouts-enabled", "YES",
-            "-maximum-test-execution-time-allowance", "180",
-            "-resultBundlePath", results / "WatchUI.xcresult")
+        for attempt in (1, 2):
+            code, output = run_streaming(
+                "xcodebuild", "test-without-building", *watch, "-parallel-testing-enabled", "NO",
+                "-collect-test-diagnostics", "never", "-test-timeouts-enabled", "YES",
+                "-maximum-test-execution-time-allowance", "180",
+                "-resultBundlePath", results / f"WatchUI{attempt}.xcresult")
+            if code == 0:
+                break
+            # The runner never connecting is a simulator infrastructure flake: no test ran. Retry once on freshly
+            # booted simulators; a failing test, or a second hang, fails the run.
+            hung = "test runner hung before establishing connection" in output and "' failed (" not in output
+            if attempt == 2 or not hung or not restart_watch_simulators(target):
+                sys.exit(code or 1)
+            print("Watch test runner never connected; retrying once on restarted simulators", flush=True)
     if "release" in checks:
         run("xcodebuild", "build", *common, "-configuration", "Release",
             "-destination", "generic/platform=iOS Simulator",
