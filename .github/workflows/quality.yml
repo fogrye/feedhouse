@@ -152,7 +152,10 @@ jobs:
       - name: Pack test products
         run: |
           command -v zstd >/dev/null || brew install zstd
-          COPYFILE_DISABLE=1 tar -C .build/ValidationDerived/Build/Products -cf - . | zstd -3 -T0 -q -o .build/ios-products.tar.zst
+          # Via a file, not a pipe, so each tool's own error is visible; the archive is verified before upload.
+          COPYFILE_DISABLE=1 tar -C .build/ValidationDerived/Build/Products -cf .build/ios-products.tar .
+          zstd -3 -T0 -q -f --rm .build/ios-products.tar -o .build/ios-products.tar.zst
+          zstd -t -q .build/ios-products.tar.zst
           ls -lh .build/ios-products.tar.zst
       - name: Upload test products
         uses: actions/upload-artifact@v4
@@ -194,8 +197,17 @@ jobs:
       - name: Unpack test products
         run: |
           command -v zstd >/dev/null || brew install zstd
-          mkdir -p .build/TestProducts
-          zstd -d -c .build/download/ios-products.tar.zst | tar -x -C .build/TestProducts
+          # Decompress to a file, then extract: a pipe hides tar's error behind zstd's "Broken pipe". One retry on a
+          # clean folder covers a flaky runner; the second failure prints disk space and fails the job.
+          unpack() {
+            rm -rf .build/TestProducts .build/ios-products.tar
+            mkdir -p .build/TestProducts
+            zstd -d -q -f .build/download/ios-products.tar.zst -o .build/ios-products.tar &&
+              tar -xf .build/ios-products.tar -C .build/TestProducts &&
+              [ -n "$(find .build/TestProducts -maxdepth 1 -name '*.xctestrun' -print -quit)" ]
+          }
+          unpack || { echo "::warning::Unpack failed; disk state follows, retrying once"; df -h .; unpack; } || { df -h .; ls -la .build/download; exit 1; }
+          rm -f .build/ios-products.tar
       - name: Unit tests
         run: python3 scripts/validate.py --stage unit --xctestrun .build/TestProducts
       - name: Upload validation results
@@ -230,8 +242,17 @@ jobs:
       - name: Unpack test products
         run: |
           command -v zstd >/dev/null || brew install zstd
-          mkdir -p .build/TestProducts
-          zstd -d -c .build/download/ios-products.tar.zst | tar -x -C .build/TestProducts
+          # Decompress to a file, then extract: a pipe hides tar's error behind zstd's "Broken pipe". One retry on a
+          # clean folder covers a flaky runner; the second failure prints disk space and fails the job.
+          unpack() {
+            rm -rf .build/TestProducts .build/ios-products.tar
+            mkdir -p .build/TestProducts
+            zstd -d -q -f .build/download/ios-products.tar.zst -o .build/ios-products.tar &&
+              tar -xf .build/ios-products.tar -C .build/TestProducts &&
+              [ -n "$(find .build/TestProducts -maxdepth 1 -name '*.xctestrun' -print -quit)" ]
+          }
+          unpack || { echo "::warning::Unpack failed; disk state follows, retrying once"; df -h .; unpack; } || { df -h .; ls -la .build/download; exit 1; }
+          rm -f .build/ios-products.tar
       - name: UI smoke scenarios
         run: python3 scripts/validate.py --stage ui --shard ${{ matrix.shard }} --xctestrun .build/TestProducts
       - name: Upload validation results
