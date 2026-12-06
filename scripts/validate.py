@@ -1,6 +1,21 @@
 #!/usr/bin/env python3
 """Run the same safety, unit, UI smoke, and Release checks locally and in CI.
 
+With no arguments everything runs in sequence on this machine. CI (.github/workflows/quality.yml) runs the same
+checks as parallel jobs, each calling one stage:
+
+  --stage quick      lint and the FeedHouseCore package tests
+  --stage build      xcodegen and the iPhone build-for-testing only (no simulator is booted); the resulting
+                     Build/Products folder (apps, test bundles, .xctestrun) is all the test stages need
+  --stage unit       unit tests
+  --stage ui         UI smoke scenarios; --shard K/N runs the K-th of N groups balanced by UI_SCENARIO_SECONDS
+  --stage watch      Watch build and Watch UI tests
+  --stage release    Release build
+  --xctestrun PATH   with unit/ui: run from prebuilt products (a Products folder, or the FeedHouse_*.xctestrun in
+                     it) with test-without-building: no xcodegen, no project, no compile
+  --boot ios|watchos start booting the simulator the tests will pick and return, so the boot overlaps downloads
+  --prepare-cache    make a restored DerivedData or SwiftPM cache usable (file mtimes from git, ignore inodes)
+
 Building and testing have separate time limits: a cold build (fresh CI runner) takes tens of minutes, a test run
 only a few, so tests keep a tight hang guard while compile steps get BUILD_TIMEOUT. CI caches
 .build/ValidationDerived between runs (see .github/workflows/quality.yml). Test runs go through run_tests(), which
@@ -11,6 +26,7 @@ from datetime import datetime, timezone
 import json
 import os
 import itertools
+import plistlib
 from pathlib import Path
 import re
 import shutil
@@ -29,6 +45,44 @@ UI_SCENARIOS = [
     "UpNextPlanUITests/testWhatHappensWhenGroupsAreChosenInOrderOnTheUpNextBar",
     "GPodderProtocolUITests/testNextcloudDetailPullAndQueuedPlaybackPost",
 ]
+
+# Seconds each smoke scenario took on the hosted CI runner (UpNextPlan alone ranges 60-120 s). `--shard K/N` uses
+# them to give every shard about the same total; a test missing here (a --scope run) counts DEFAULT_UI_SECONDS.
+UI_SCENARIO_SECONDS = {
+    "AddPodcastUITests/testFollowingPreviewOpensDetailAndBackRetainsQuery": 53,
+    "AddPodcastUITests/testRSSSearchShowsResultBeforeOpeningPreview": 35,
+    "AppShellUITests/testPlayerAndLibraryNavigationSurviveTabSwitch": 37,
+    "DownloadsUITests/testDownloadsRetryAndStorageRecovery": 53,
+    "PlayerUITests/testExpandedPlayerPlayPauseTransitions": 24,
+    "PlayerUITests/testPlayerChapterPickerSelectsAChapterAndSeeksPlayback": 46,
+    "UpNextPlanUITests/testWhatHappensWhenGroupsAreChosenInOrderOnTheUpNextBar": 90,
+    "GPodderProtocolUITests/testNextcloudDetailPullAndQueuedPlaybackPost": 59,
+}
+DEFAULT_UI_SECONDS = 60
+
+
+def parse_shard(text):
+    match = re.fullmatch(r"(\d+)/(\d+)", text)
+    if not match or not 1 <= int(match[1]) <= int(match[2]):
+        raise argparse.ArgumentTypeError("expected K/N with 1 <= K <= N, e.g. 2/3")
+    return int(match[1]), int(match[2])
+
+
+def shard_tests(tests, shard):
+    """The K-th of N groups of UI `tests` (as `FeedHouseUITests/<test>`) with near-equal total duration, filled
+    longest first; deterministic, so every shard job computes the same split. Keeps the original order."""
+    index, count = shard
+
+    def seconds(test):
+        return UI_SCENARIO_SECONDS.get(test.partition("/")[2], DEFAULT_UI_SECONDS)
+
+    loads, groups = [0] * count, [set() for _ in range(count)]
+    for test in sorted(tests, key=lambda item: (-seconds(item), item)):
+        lightest = loads.index(min(loads))
+        groups[lightest].add(test)
+        loads[lightest] += seconds(test)
+    return [test for test in tests if test in groups[index - 1]]
+
 
 # Test classes are grouped by scope folder (App, Library, Playback, …) in both iPhone test targets.
 SCOPED_TARGETS = ["FeedHouseTests", "FeedHouseUITests"]
@@ -207,16 +261,92 @@ def destination(platform="iOS"):
         sys.exit(f"Install a {platform} 26+ Simulator or set {setting}")
     booted, paired, *_, name, identifier = max(candidates)
     print(f"Simulator: {name} ({identifier})", flush=True)
-    # xcodebuild drives a watch through its paired iPhone (installs the companion app, waits on the phone's
-    # lockdown service), so a shut-down phone makes the run hang until timeout. Bring it up first.
     if paired:
         phone = available[phones[identifier]]
         print(f"Paired iPhone: {phone['name']} ({phone['udid']})", flush=True)
-        boot_simulator(phone["udid"], phone["state"] == "Booted")
     elif platform == "watchOS":
         print("Paired iPhone: none (the watch runs unpaired)", flush=True)
-    boot_simulator(identifier, booted)
     return f"platform={platform} Simulator,id={identifier}"
+
+
+def boot_simulators(target, wait=True):
+    """Boots the simulator in `target`; for a watch, its paired iPhone first, because xcodebuild drives a watch
+    through the phone (installs the companion app, waits on its lockdown service), so a shut-down phone makes the
+    run hang until timeout. With wait=False it returns once booting has started, so the boot overlaps a build or
+    download; a later wait=True call joins it. Does nothing if `target` names no simulator id."""
+    if ",id=" not in target:
+        return
+    identifier = target.rpartition(",id=")[2]
+    listing = json.loads(subprocess.check_output(
+        ["xcrun", "simctl", "list", "devices", "available", "--json"], text=True))
+    states = {device["udid"]: device["state"] for devices in listing["devices"].values() for device in devices}
+    udids = [identifier]
+    if target.startswith("platform=watchOS") and paired_phones().get(identifier) in states:
+        udids.insert(0, paired_phones()[identifier])
+    for udid in udids:
+        if states.get(udid) == "Shutdown":
+            run("xcrun", "simctl", "boot", udid)
+        if wait:
+            run("xcrun", "simctl", "bootstatus", udid, "-b")
+
+
+MAIN_THREAD_CHECKER = "/usr/lib/libMainThreadChecker.dylib"
+
+
+def resolve_xctestrun(path):
+    """The iPhone .xctestrun file for `path`: the file itself, or the one FeedHouse_*.xctestrun in a Products folder."""
+    path = path.resolve()
+    if not path.is_dir():
+        return path
+    found = sorted(path.glob("FeedHouse_*.xctestrun"))
+    if len(found) != 1:
+        sys.exit(f"Expected one FeedHouse_*.xctestrun in {path}, found {len(found)}")
+    return found[0]
+
+
+def simulator_runtime_root(identifier):
+    """The RuntimeRoot folder of the runtime the simulator `identifier` belongs to, or None."""
+    devices = json.loads(subprocess.check_output(
+        ["xcrun", "simctl", "list", "devices", "available", "--json"], text=True))["devices"]
+    runtime = next((name for name, group in devices.items() if any(item["udid"] == identifier for item in group)), None)
+    runtimes = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "runtimes", "--json"], text=True))
+    return next((item["runtimeRoot"] for item in runtimes["runtimes"]
+                 if item["identifier"] == runtime and item.get("runtimeRoot")), None)
+
+
+def portable_xctestrun(xctestrun, target):
+    """Returns an .xctestrun this machine can run. build-for-testing writes the absolute path of the simulator
+    runtime's libMainThreadChecker.dylib into it; runtimes are mounted at a per-machine path, so a file built on
+    another runner points at a folder that doesn't exist here. Such paths are repointed at this machine's runtime in
+    a copy next to the original (its __TESTROOT__ is the folder it sits in); a file that needs no change is used as is."""
+    identifier = target.rpartition(",id=")[2] if ",id=" in target else None
+    root = None
+    changed = False
+
+    def repoint(node):
+        nonlocal root, changed
+        if isinstance(node, dict):
+            return {key: repoint(value) for key, value in node.items()}
+        if isinstance(node, list):
+            return [repoint(value) for value in node]
+        if not isinstance(node, str) or MAIN_THREAD_CHECKER not in node:
+            return node
+        parts = []
+        for part in node.split(":"):
+            if part.endswith(MAIN_THREAD_CHECKER) and not Path(part).exists() and identifier:
+                root = root or simulator_runtime_root(identifier)
+                if root:
+                    part, changed = root + MAIN_THREAD_CHECKER, True
+            parts.append(part)
+        return ":".join(parts)
+
+    plan = repoint(plistlib.loads(xctestrun.read_bytes()))
+    if not changed:
+        return xctestrun
+    local = xctestrun.with_name(f"local-{xctestrun.name}")
+    local.write_bytes(plistlib.dumps(plan))
+    print(f"Repointed the Main Thread Checker path in {xctestrun.name} to {root}", flush=True)
+    return local
 
 
 def restart_watch_simulators(target):
@@ -270,6 +400,13 @@ def run_tests(args, bundle_stem, results, restart, timeout=900):
         print(f"{bundle_stem} test runner never started; retrying once on restarted simulators", flush=True)
 
 
+def is_ours(source_url):
+    """True for a source location in this repository. Unit tests built by another CI job carry that job's checkout
+    path, so the repository's own folders count too."""
+    return str(ROOT) in source_url or bool(re.search(r"/(?:Apps/(?:iOS|Shared)|Packages/FeedHouseCore|Tests/FeedHouse\w*)/",
+                                                     source_url))
+
+
 def check_runtime_warnings(bundle):
     """Fails on Main Thread Checker, SwiftUI and other runtime issues the run recorded. Unit tests run inside the
     app, so its issues land here; UI tests launch the app out of process, which doesn't report them."""
@@ -278,15 +415,47 @@ def check_runtime_warnings(bundle):
     warnings = summary.get("runtimeWarnings") or []
     # Issues raised entirely inside system frames (e.g. CFNetwork's priority inversion behind stub URL protocols)
     # carry no source location; they're printed, but only issues located in this repository fail the run.
-    ours = [warning for warning in warnings if str(ROOT) in warning.get("sourceURL", "")]
+    ours = [warning for warning in warnings if is_ours(warning.get("sourceURL", ""))]
     for warning in warnings:
         print(f"runtime warning: {warning.get('message')} ({warning.get('sourceURL') or 'system frames'})", flush=True)
     if ours:
         sys.exit(f"{len(ours)} runtime warning(s) in this repository's code ({bundle.name})")
 
 
+def prepare_cache():
+    """Makes a restored DerivedData or SwiftPM cache usable. actions/checkout stamps every file with the checkout
+    time, so a restored build would see all sources as modified and recompile everything; each tracked file gets the
+    time of its last commit instead, so only files changed since the cached build look newer than its products. A
+    cache restored onto a different volume has different inodes/device IDs; don't treat that as a change."""
+    log = subprocess.run(["git", "-c", "core.quotepath=off", "log", "--format=@%ct", "--name-only", "--no-renames"],
+                         cwd=ROOT, check=True, capture_output=True, text=True).stdout
+    seen, stamp = set(), 0
+    # Newest commit first: a file's first appearance is its last change.
+    for line in log.splitlines():
+        if line.startswith("@") and line[1:].isdigit():
+            stamp = int(line[1:])
+        elif line and line not in seen:
+            seen.add(line)
+            if (ROOT / line).is_file():
+                os.utime(ROOT / line, (stamp, stamp), follow_symlinks=False)
+    run("defaults", "write", "com.apple.dt.XCBuild", "IgnoreFileSystemDeviceInodeChanges", "-bool", "YES")
+
+
+def ci_build_settings():
+    """Extra build flags on GitHub Actions: a one-shot build never reads the index store, and nobody can approve
+    package plugins or macros interactively."""
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return []
+    return ["COMPILER_INDEX_STORE_ENABLE=NO", "-skipPackagePluginValidation", "-skipMacroValidation"]
+
+
+# What each --stage runs; "build" is the iPhone build-for-testing alone.
+STAGES = {"quick": ["lint", "core"], "build": [], "unit": ["unit"], "ui": ["ui"], "watch": ["watch"],
+          "release": ["release"]}
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--checks", nargs="+", choices=["lint", "core", "unit", "ui", "watch", "release", "tsan"],
                         default=["lint", "core", "unit", "ui", "watch", "release"])
     parser.add_argument("--scope", nargs="+", choices=scopes(), type=lambda name: name[:1].upper() + name[1:],
@@ -296,16 +465,42 @@ def main():
     parser.add_argument("--changed", nargs="?", const="origin/main", metavar="BASE",
                         help="pick checks and scopes from files changed since BASE (default origin/main), "
                              "including uncommitted ones")
+    parser.add_argument("--stage", choices=STAGES, help="run one CI stage instead of --checks")
+    parser.add_argument("--shard", type=parse_shard, metavar="K/N",
+                        help="with the ui check: only the K-th of N groups of UI tests, balanced by duration")
+    parser.add_argument("--xctestrun", type=Path, metavar="PATH",
+                        help="with unit/ui: run prebuilt products (a Products folder or its FeedHouse_*.xctestrun) "
+                             "without xcodegen or a build")
+    parser.add_argument("--boot", choices=["ios", "watchos"],
+                        help="start booting the simulator the tests will use, then exit")
+    parser.add_argument("--prepare-cache", action="store_true",
+                        help="restore file mtimes from git and ignore inode changes, for a restored build cache")
     options = parser.parse_args()
+    if options.prepare_cache:
+        prepare_cache()
+        return
+    if options.boot:
+        boot_simulators(destination("watchOS" if options.boot == "watchos" else "iOS"), wait=False)
+        return
+    if options.stage:
+        if "--checks" in sys.argv or options.changed:
+            parser.error("--stage replaces --checks and --changed")
+        options.checks = STAGES[options.stage]
     if options.changed:
         options.checks, changed_scopes = changed_checks(options.changed)
         options.scope = options.scope or changed_scopes
         print(f"Changed files select checks {sorted(options.checks)}, scopes {options.scope or 'all'}", flush=True)
         if options.scope is None and "ui" in options.checks:
             options.scope = scopes()
-    if options.scope and "--checks" not in sys.argv and not options.changed:
+    if options.scope and "--checks" not in sys.argv and not options.changed and not options.stage:
         options.checks = ["unit", "ui"]
     checks = set(options.checks)
+    build_only = options.stage == "build"
+    prebuilt = options.xctestrun is not None
+    if prebuilt and (checks - {"unit", "ui"} or build_only):
+        parser.error("--xctestrun only runs the unit and ui checks (use --stage unit or --stage ui)")
+    if options.shard and "ui" not in checks:
+        parser.error("--shard splits the ui check")
     unit_tests = ["FeedHouseTests"]
     ui_tests = [f"FeedHouseUITests/{scenario}" for scenario in UI_SCENARIOS]
     if options.scope:
@@ -315,24 +510,30 @@ def main():
             checks.discard("unit")
         if not ui_tests:
             checks.discard("ui")
+    if options.shard:
+        ui_tests = shard_tests(ui_tests, options.shard)
+        print(f"UI shard {options.shard[0]}/{options.shard[1]}: {', '.join(ui_tests) or 'nothing'}", flush=True)
+        if not ui_tests:
+            checks.discard("ui")
     if "lint" in checks:
         run("swiftlint", "lint", "--strict", "--config", ROOT / ".swiftlint.yml")
     if "core" in checks:
         run("swift", "test", "--package-path", "Packages/FeedHouseCore")
-    if not checks.intersection({"unit", "ui", "watch", "release", "tsan"}):
+    if not (checks.intersection({"unit", "ui", "watch", "release", "tsan"}) or build_only):
         return
 
-    signing = ROOT / "Config/Signing.xcconfig"
-    if not signing.exists():
-        shutil.copyfile(ROOT / "Config/Signing.xcconfig.example", signing)
-    run("xcodegen", "generate")
+    if not prebuilt:
+        signing = ROOT / "Config/Signing.xcconfig"
+        if not signing.exists():
+            shutil.copyfile(ROOT / "Config/Signing.xcconfig.example", signing)
+        run("xcodegen", "generate")
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
     results = ROOT / ".build/Validation" / stamp
     results.mkdir(parents=True)
     derived = ROOT / ".build/ValidationDerived"
     common = ["-project", "FeedHouse.xcodeproj", "-scheme", "FeedHouse",
-              "-derivedDataPath", derived, "CODE_SIGNING_ALLOWED=NO"]
-    if checks.intersection({"unit", "ui", "tsan"}):
+              "-derivedDataPath", derived, "CODE_SIGNING_ALLOWED=NO", *ci_build_settings()]
+    if build_only or checks.intersection({"unit", "ui", "tsan"}):
         target = destination()
         # The allowance is the per-test hang guard. It is a default, not a cap (-maximum-…), so a journey that is
         # long by design can raise its own `executionTimeAllowance` instead of lifting the limit for every test.
@@ -347,18 +548,24 @@ def main():
                       "-parallel-testing-worker-count", workers, *testing[4:]]
         # One build serves unit and UI tests. Compiling is bounded by BUILD_TIMEOUT; each test run has its own
         # whole-command timeout, so a cold CI build can't eat the budget of (or be mistaken for) a stuck test.
-        if checks.intersection({"unit", "ui"}):
+        # The simulator boots while the build compiles; a build-only stage never needs it.
+        if not prebuilt and checks.intersection({"unit", "ui"}):
+            boot_simulators(target, wait=False)
+        if not prebuilt:
             run("xcodebuild", "build-for-testing", *common, "-destination", target, timeout=BUILD_TIMEOUT)
+        if checks.intersection({"unit", "ui", "tsan"}):
+            boot_simulators(target, wait=True)
+        test_base = ["xcodebuild", "test-without-building",
+                     *(["-xctestrun", portable_xctestrun(resolve_xctestrun(options.xctestrun), target)]
+                       if prebuilt else common)]
         restart_phone = lambda: restart_simulator(target)
         if "unit" in checks:
-            bundle = run_tests(["xcodebuild", "test-without-building", *common, *testing,
-                                *(f"-only-testing:{test}" for test in unit_tests)], "Unit", results, restart_phone,
-                               timeout=UNIT_TEST_TIMEOUT)
+            bundle = run_tests([*test_base, *testing, *(f"-only-testing:{test}" for test in unit_tests)],
+                               "Unit", results, restart_phone, timeout=UNIT_TEST_TIMEOUT)
             check_runtime_warnings(bundle)
         if "ui" in checks:
-            run_tests(["xcodebuild", "test-without-building", *common, *ui_testing,
-                       *(f"-only-testing:{test}" for test in ui_tests)], "UI", results, restart_phone,
-                      timeout=UI_TEST_TIMEOUT)
+            run_tests([*test_base, *ui_testing, *(f"-only-testing:{test}" for test in ui_tests)],
+                      "UI", results, restart_phone, timeout=UI_TEST_TIMEOUT)
         if "tsan" in checks:
             # Instrumented build in its own derived data, so ordinary runs don't rebuild after it.
             bundle = run_tests(["xcodebuild", "test", *common[:4], "-derivedDataPath", ROOT / ".build/ValidationTSan",
@@ -369,8 +576,10 @@ def main():
     if "watch" in checks:
         target = destination("watchOS")
         watch = ["-project", "FeedHouse.xcodeproj", "-scheme", "FeedHouseWatch",
-                 "-derivedDataPath", derived, "CODE_SIGNING_ALLOWED=NO", "-destination", target]
+                 "-derivedDataPath", derived, "CODE_SIGNING_ALLOWED=NO", *ci_build_settings(), "-destination", target]
+        boot_simulators(target, wait=False)
         run("xcodebuild", "build-for-testing", *watch, timeout=BUILD_TIMEOUT)
+        boot_simulators(target, wait=True)
         run_tests(["xcodebuild", "test-without-building", *watch, "-parallel-testing-enabled", "NO",
                    "-collect-test-diagnostics", "never", "-test-timeouts-enabled", "YES",
                    "-default-test-execution-time-allowance", str(test_allowance())],

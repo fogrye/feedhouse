@@ -1,5 +1,17 @@
 name: Code quality
 
+# One required status: `ci-ok`. The checks run as parallel jobs (every stage is `python3 scripts/validate.py --stage …`):
+#
+#   changes ─┬─ quick      lint + FeedHouseCore tests                       (~2 min, fails first)
+#            ├─ build-ios ─┬─ unit     unit tests from the prebuilt products
+#            │             └─ ui ×3    UI smoke scenarios, 3 balanced shards from the same products
+#            ├─ watch      Watch build + Watch UI tests
+#            └─ release    Release build
+#   ci-ok       always runs; fails if any job failed or was cancelled
+#
+# `changes` skips the macOS jobs when a push or pull request touches only docs (`docs/**`, `*.md`). That is done here
+# rather than with `on.*.paths-ignore` because a workflow skipped by paths-ignore never reports the required check.
+
 on:
   pull_request:
   push:
@@ -13,24 +25,110 @@ concurrency:
   group: quality-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # brew's auto-update and cleanup cost a minute or more per job and change nothing the build uses.
+  HOMEBREW_NO_AUTO_UPDATE: "1"
+  HOMEBREW_NO_INSTALL_CLEANUP: "1"
+  HOMEBREW_NO_ENV_HINTS: "1"
+
+defaults:
+  run:
+    # bash -eo pipefail, so a failing stage in a pipe (tar | zstd) fails the step.
+    shell: bash
+
 jobs:
-  validate:
+  changes:
+    name: Changed files
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      # `code` is true unless the change is positively known to touch only docs (any lookup failure means "code").
+      - name: Detect docs-only changes
+        id: diff
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PULL_REQUEST: ${{ github.event.pull_request.number }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          files=""
+          if [ "$EVENT" = pull_request ]; then
+            files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PULL_REQUEST/files?per_page=100" \
+              --jq '.[] | .filename, (.previous_filename // empty)') || files=""
+          elif [ "$EVENT" = push ] && [ "${BEFORE//0/}" != "" ]; then
+            files=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$AFTER" \
+              --jq '.files[] | .filename, (.previous_filename // empty)') || files=""
+          fi
+          code=true
+          # The compare API lists at most 300 files; a list that long is never trusted as complete.
+          if [ -n "$files" ] && [ "$(printf '%s\n' "$files" | wc -l)" -lt 300 ] \
+              && ! grep -qvE '^docs/|\.md$' <<< "$files"; then
+            code=false
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "Changed files need CI: $code"
+
+  quick:
+    name: Lint and core tests
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     # Hosted Xcode 27 image: https://github.com/actions/runner-images/issues/14404
     runs-on: xcode-27
-    # A cold run compiles the iPhone app, Watch app, widgets and test bundles twice over (Debug + Release). Builds
-    # get their own long limit inside scripts/validate.py; warm runs reuse the DerivedData cache below and are short.
-    timeout-minutes: 90
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
-          # Full history so file mtimes can be restored from commit times (see "Restore file modification times").
+          # Full history so file mtimes can be restored from commit times (`--prepare-cache`).
+          fetch-depth: 0
+      - name: Select Xcode version for cache key
+        id: xcode
+        run: echo "version=$(xcodebuild -version | tr '\n' ' ' | tr -c 'A-Za-z0-9.\n' '-')" >> "$GITHUB_OUTPUT"
+      # The core package has no dependencies; its debug build is small and compiles in about a minute cold.
+      - name: Restore core package build cache
+        uses: actions/cache/restore@v4
+        with:
+          path: Packages/FeedHouseCore/.build
+          key: core-build-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ github.sha }}
+          restore-keys: |
+            core-build-${{ runner.os }}-${{ steps.xcode.outputs.version }}-
+      - name: Restore file modification times
+        run: python3 scripts/validate.py --prepare-cache
+      - name: Install swiftlint
+        run: command -v swiftlint >/dev/null || brew install swiftlint || (brew update && brew install swiftlint)
+      - name: Lint and core tests
+        run: python3 scripts/validate.py --stage quick
+      - name: Save core package build cache
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@v4
+        with:
+          path: Packages/FeedHouseCore/.build
+          key: core-build-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ github.sha }}
+
+  build-ios:
+    name: Build iPhone app and tests
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: xcode-27
+    # A cold run compiles the iPhone app, Watch app, widgets and test bundles; the build gets its own long limit inside
+    # scripts/validate.py (BUILD_TIMEOUT). Warm runs reuse the DerivedData cache below and take a few minutes.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
           fetch-depth: 0
       - name: Select Xcode version for cache key
         id: xcode
         run: echo "version=$(xcodebuild -version | tr '\n' ' ' | tr -c 'A-Za-z0-9.\n' '-')" >> "$GITHUB_OUTPUT"
       # Each run restores the newest cache for this OS + Xcode and saves its own (keyed by sha) at the end.
-      # Index.noindex (editor index) and Logs are large and never used by builds, so they are left out;
-      # SourcePackages and the build products/intermediates are what make the next build incremental.
+      # Index.noindex (editor index), Logs and TestResults are large and never used by builds; SourcePackages and the
+      # build products/intermediates are what make the next build incremental. The last restore key is the cache the
+      # previous single-job workflow saved, so the first run of this layout isn't fully cold.
       - name: Restore DerivedData cache
         uses: actions/cache/restore@v4
         with:
@@ -38,49 +136,233 @@ jobs:
             .build/ValidationDerived
             !.build/ValidationDerived/Index.noindex
             !.build/ValidationDerived/Logs
-          key: validation-derived-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ github.sha }}
+            !.build/ValidationDerived/TestResults
+          key: validation-derived-ios-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ github.sha }}
           restore-keys: |
+            validation-derived-ios-${{ runner.os }}-${{ steps.xcode.outputs.version }}-
             validation-derived-${{ runner.os }}-${{ steps.xcode.outputs.version }}-
-      # actions/checkout stamps every file with the checkout time, so a restored build would see all sources as
-      # modified and recompile everything. Give each tracked file the time of its last commit instead, so only
-      # files changed since the cached build look newer than its products.
       - name: Restore file modification times
+        run: python3 scripts/validate.py --prepare-cache
+      - name: Install xcodegen
+        run: command -v xcodegen >/dev/null || brew install xcodegen || (brew update && brew install xcodegen)
+      - name: Build for testing
+        run: python3 scripts/validate.py --stage build
+      # Everything the test jobs run from: apps, test bundles and the .xctestrun, whose paths are relative to its
+      # folder. One zstd tarball instead of many files: upload-artifact's zip drops executable bits and symlinks.
+      - name: Pack test products
         run: |
-          python3 - <<'PY'
-          import os, subprocess
-          log = subprocess.run(["git", "-c", "core.quotepath=off", "log", "--format=@%ct", "--name-only", "--no-renames"],
-                               check=True, capture_output=True, text=True).stdout
-          seen, stamp = set(), 0
-          # Newest commit first: a file's first appearance is its last change.
-          for line in log.splitlines():
-              if line.startswith("@") and line[1:].isdigit():
-                  stamp = int(line[1:])
-              elif line and line not in seen:
-                  seen.add(line)
-                  if os.path.isfile(line):
-                      os.utime(line, (stamp, stamp), follow_symlinks=False)
-          PY
-      # A cache restored onto a different volume has different inodes/device IDs; don't treat that as a change.
-      - name: Ignore device and inode changes
-        run: defaults write com.apple.dt.XCBuild IgnoreFileSystemDeviceInodeChanges -bool YES
-      - name: Install project tools
-        run: brew install xcodegen swiftlint
-      - name: Validate
-        run: python3 scripts/validate.py
-      # Save even when validation fails: a cold build that got as far as compiling still speeds up the retry.
+          command -v zstd >/dev/null || brew install zstd
+          COPYFILE_DISABLE=1 tar -C .build/ValidationDerived/Build/Products -cf - . | zstd -3 -T0 -q -o .build/ios-products.tar.zst
+          ls -lh .build/ios-products.tar.zst
+      - name: Upload test products
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-products
+          path: .build/ios-products.tar.zst
+          retention-days: 1
+          # Already zstd-compressed.
+          compression-level: 0
+          if-no-files-found: error
+      # Saved last: the test jobs start when this job ends, so the artifact must not wait behind the cache upload.
       - name: Save DerivedData cache
-        if: always()
+        if: ${{ !cancelled() }}
         uses: actions/cache/save@v4
         with:
           path: |
             .build/ValidationDerived
             !.build/ValidationDerived/Index.noindex
             !.build/ValidationDerived/Logs
-          key: validation-derived-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ github.sha }}
+            !.build/ValidationDerived/TestResults
+          key: validation-derived-ios-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ github.sha }}
+
+  unit:
+    name: Unit tests
+    needs: build-ios
+    runs-on: xcode-27
+    timeout-minutes: 40
+    steps:
+      # The tests read snapshot references and fixtures from the checkout (paths compiled into the test bundle).
+      - uses: actions/checkout@v4
+      # Booting overlaps the artifact download; validate.py waits for it before testing.
+      - name: Start simulator
+        run: python3 scripts/validate.py --boot ios
+      - name: Download test products
+        uses: actions/download-artifact@v4
+        with:
+          name: ios-products
+          path: .build/download
+      - name: Unpack test products
+        run: |
+          command -v zstd >/dev/null || brew install zstd
+          mkdir -p .build/TestProducts
+          zstd -d -c .build/download/ios-products.tar.zst | tar -x -C .build/TestProducts
+      - name: Unit tests
+        run: python3 scripts/validate.py --stage unit --xctestrun .build/TestProducts
       - name: Upload validation results
-        if: always()
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: validation-results
+          name: validation-results-unit
           path: .build/Validation/
+          retention-days: 14
           if-no-files-found: ignore
+
+  ui:
+    name: UI smoke (${{ matrix.shard }})
+    needs: build-ios
+    runs-on: xcode-27
+    timeout-minutes: 60
+    strategy:
+      # One failing shard cancels the rest: the run is red either way, and the runners free up sooner.
+      fail-fast: true
+      matrix:
+        # K/N for `--shard`; the split is balanced by scenario duration (UI_SCENARIO_SECONDS in validate.py).
+        shard: ["1/3", "2/3", "3/3"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start simulator
+        run: python3 scripts/validate.py --boot ios
+      - name: Download test products
+        uses: actions/download-artifact@v4
+        with:
+          name: ios-products
+          path: .build/download
+      - name: Unpack test products
+        run: |
+          command -v zstd >/dev/null || brew install zstd
+          mkdir -p .build/TestProducts
+          zstd -d -c .build/download/ios-products.tar.zst | tar -x -C .build/TestProducts
+      - name: UI smoke scenarios
+        run: python3 scripts/validate.py --stage ui --shard ${{ matrix.shard }} --xctestrun .build/TestProducts
+      - name: Upload validation results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: validation-results-ui-${{ strategy.job-index }}
+          path: .build/Validation/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  watch:
+    name: Watch build and UI tests
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: xcode-27
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Select Xcode version for cache key
+        id: xcode
+        run: echo "version=$(xcodebuild -version | tr '\n' ' ' | tr -c 'A-Za-z0-9.\n' '-')" >> "$GITHUB_OUTPUT"
+      - name: Restore DerivedData cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            .build/ValidationDerived
+            !.build/ValidationDerived/Index.noindex
+            !.build/ValidationDerived/Logs
+            !.build/ValidationDerived/TestResults
+          key: validation-derived-watch-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ github.sha }}
+          restore-keys: |
+            validation-derived-watch-${{ runner.os }}-${{ steps.xcode.outputs.version }}-
+            validation-derived-${{ runner.os }}-${{ steps.xcode.outputs.version }}-
+      - name: Restore file modification times
+        run: python3 scripts/validate.py --prepare-cache
+      - name: Install xcodegen
+        run: command -v xcodegen >/dev/null || brew install xcodegen || (brew update && brew install xcodegen)
+      # Boots the watch and its paired iPhone while the build compiles, then runs the Watch UI tests.
+      - name: Watch build and UI tests
+        run: python3 scripts/validate.py --stage watch
+      - name: Save DerivedData cache
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            .build/ValidationDerived
+            !.build/ValidationDerived/Index.noindex
+            !.build/ValidationDerived/Logs
+            !.build/ValidationDerived/TestResults
+          key: validation-derived-watch-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ github.sha }}
+      - name: Upload validation results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: validation-results-watch
+          path: .build/Validation/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  release:
+    name: Release build
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Select Xcode version for cache key
+        id: xcode
+        run: echo "version=$(xcodebuild -version | tr '\n' ' ' | tr -c 'A-Za-z0-9.\n' '-')" >> "$GITHUB_OUTPUT"
+      - name: Restore DerivedData cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            .build/ValidationDerived
+            !.build/ValidationDerived/Index.noindex
+            !.build/ValidationDerived/Logs
+            !.build/ValidationDerived/TestResults
+          key: validation-derived-release-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ github.sha }}
+          restore-keys: |
+            validation-derived-release-${{ runner.os }}-${{ steps.xcode.outputs.version }}-
+            validation-derived-${{ runner.os }}-${{ steps.xcode.outputs.version }}-
+      - name: Restore file modification times
+        run: python3 scripts/validate.py --prepare-cache
+      - name: Install xcodegen
+        run: command -v xcodegen >/dev/null || brew install xcodegen || (brew update && brew install xcodegen)
+      - name: Release build
+        run: python3 scripts/validate.py --stage release
+      - name: Save DerivedData cache
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            .build/ValidationDerived
+            !.build/ValidationDerived/Index.noindex
+            !.build/ValidationDerived/Logs
+            !.build/ValidationDerived/TestResults
+          key: validation-derived-release-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ github.sha }}
+      - name: Upload validation results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: validation-results-release
+          path: .build/Validation/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  # The single status to require. Runs even when a job fails or is skipped; a docs-only change skips every other
+  # job and still passes here, so the required check always reports.
+  ci-ok:
+    name: ci-ok
+    if: ${{ always() }}
+    needs: [changes, quick, build-ios, unit, ui, watch, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check every job
+        env:
+          CODE: ${{ needs.changes.outputs.code }}
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Changed files need CI: $CODE; job results: $RESULTS"
+          for result in $RESULTS; do
+            case "$result" in
+              success) ;;
+              skipped) [ "$CODE" = false ] || { echo "A job was skipped although the change needs CI"; exit 1; } ;;
+              *) echo "A job finished as $result"; exit 1 ;;
+            esac
+          done
