@@ -16,7 +16,9 @@ checks as parallel jobs, each calling one stage:
   --stage release    Release build
   --xctestrun PATH   with unit/ui/watch: run prebuilt products (a Products folder, or the FeedHouse_*.xctestrun /
                      FeedHouseWatch_*.xctestrun in it) with test-without-building: no xcodegen, no project, no compile
-  --boot ios|watchos start booting the simulator the tests will pick and return, so the boot overlaps downloads
+  --boot ios|watchos start booting the simulator the tests will use, then exit, so the boot overlaps downloads; on CI
+                     the watch is unpaired from its iPhone first, because a paired watch uninstalls the Watch app
+  --collect-crashes  after a failed test step: copy crash reports and simulator state into .build/Validation/crashes
   --prepare-cache    make a restored DerivedData or SwiftPM cache usable (file mtimes from git, ignore inodes)
 
 Building and testing have separate time limits: a cold build (fresh CI runner) takes tens of minutes, a test run
@@ -298,6 +300,74 @@ def run_streaming(*args, timeout=900, heartbeat=HEARTBEAT_SECONDS):
     return process.returncode, "".join(lines)
 
 
+# A crash leaves its report in this Mac's DiagnosticReports folder, and a watchOS simulator also writes into its own
+# data folder. CI finds either after a failing run; the failure report lists what appeared since this process started.
+STARTED_AT = time.time()
+HOST_CRASH_FOLDER = Path.home() / "Library/Logs/DiagnosticReports"
+SIMULATOR_DEVICES = Path.home() / "Library/Developer/CoreSimulator/Devices"
+COLLECTED_CRASHES = ROOT / ".build/Validation/crashes"
+
+
+def crash_reports(since=0.0):
+    """(source label, path) of every crash report written at or after `since` (a time.time() value): the files
+    directly in this Mac's DiagnosticReports and in each simulator's CrashReporter folder (not their Retired folders)."""
+    folders = [("host", HOST_CRASH_FOLDER)]
+    if SIMULATOR_DEVICES.is_dir():
+        folders += [(f"simulator-{device.name}", device / "data/Library/Logs/CrashReporter")
+                    for device in sorted(SIMULATOR_DEVICES.iterdir())]
+    return [(label, path) for label, folder in folders if folder.is_dir()
+            for path in sorted(folder.iterdir()) if path.is_file() and path.stat().st_mtime >= since]
+
+
+def report_crashes():
+    """Prints the names of the crash reports written since this run started, so a failure that killed the app under
+    test says so in the log (the reports themselves are in the collected artifacts)."""
+    found = crash_reports(STARTED_AT)
+    print(f"Crash reports since this run started: {len(found)}"
+          + "".join(f"\n  {label}: {path.name}" for label, path in found), flush=True)
+
+
+def simulator_output(*args, timeout=120):
+    """Stdout of an `xcrun simctl` command for the diagnostics, or the reason it gave none."""
+    try:
+        done = subprocess.run(["xcrun", "simctl", *args], cwd=ROOT, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return f"xcrun simctl {' '.join(args)} did not answer within {timeout} s\n"
+    if done.returncode == 0:
+        return done.stdout
+    return f"xcrun simctl {' '.join(args)} exited {done.returncode}: {done.stderr}"
+
+
+def collect_crashes(destination):
+    """Copies every crash report on this machine into `destination`, one folder per source, and beside them what
+    explains an app that vanished from a simulator: the simulator and pairing state, which FeedHouse apps each booted
+    simulator still has installed, and its log lines about FeedHouse from the daemons that start, stop, install and
+    remove apps (how a process exited, and who uninstalled it). CI runs this after a failed test step, so nothing
+    here may fail the step."""
+    destination.mkdir(parents=True, exist_ok=True)
+    reports = crash_reports()
+    for label, path in reports:
+        (destination / label).mkdir(exist_ok=True)
+        shutil.copy2(path, destination / label / path.name)
+    state = [simulator_output("list", "devices", "booted"), simulator_output("list", "pairs")]
+    try:
+        listing = json.loads(simulator_output("list", "devices", "booted", "--json"))["devices"]
+    except (ValueError, KeyError):
+        listing = {}
+    booted = [device["udid"] for devices in listing.values() for device in devices]
+    for udid in booted:
+        installed = [line.strip() for line in simulator_output("listapps", udid).splitlines()
+                     if "CFBundleIdentifier" in line and "xyz.kuvshynov.FeedHouse" in line]
+        state.append(f"FeedHouse apps installed on {udid}: {installed or 'none'}\n")
+        (destination / f"log-{udid}.txt").write_text(simulator_output(
+            "spawn", udid, "log", "show", "--last", "60m", "--style", "compact", "--predicate",
+            'eventMessage CONTAINS "xyz.kuvshynov.FeedHouse" AND process IN '
+            '{"runningboardd", "Carousel", "SpringBoard", "appconduitd", "installcoordinationd"}', timeout=300))
+    (destination / "simulators.txt").write_text("\n".join(state))
+    print(f"Collected {len(reports)} crash report(s) and the state of {len(booted)} booted simulator(s) into "
+          f"{destination}", flush=True)
+
+
 # Snapshot references (Tests/FeedHouseTests/**/__Snapshots__) are recorded on an iPhone 17 Pro; the iPhone 18 Pro
 # has the same 402 x 874 pt screen and Dynamic Island insets.
 SNAPSHOT_REFERENCE_MODELS = {"iPhone 17 Pro", "iPhone 18 Pro"}
@@ -307,6 +377,29 @@ def paired_phones():
     """Maps each watch simulator's UDID to the UDID of the iPhone simulator it is paired with."""
     listing = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "pairs", "--json"], text=True))
     return {pair["watch"]["udid"]: pair["phone"]["udid"] for pair in listing.get("pairs", {}).values()}
+
+
+def unpair_watch(identifier):
+    """Removes the pair the watch simulator `identifier` belongs to and reports whether it ends up unpaired.
+
+    A paired watch asks its iPhone which apps to keep. FeedHouseWatch is a dependent Watch app
+    (WKRunsIndependentlyOfCompanionApp is false) and the iPhone simulator has no FeedHouse, so once the first sync
+    lands, shortly after both have booted (minutes on a hosted runner), the iPhone's AppConduit sends a deletion
+    list ("ACXGizmoSyncConnection handleDeletionListMessage: Uninstalling xyz.kuvshynov.FeedHouse.watchkitapp" in
+    the watch's log) and the watch uninstalls the app under test: the running test fails with "Application ... is
+    not running" and the next launch with "FBSApplicationLibrary returned nil". An unpaired watch has no phone to
+    ask and keeps the app, as the unpaired watch on a developer's Mac does."""
+    listing = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "pairs", "--json"], text=True))
+    for pair, devices in listing.get("pairs", {}).items():
+        if devices["watch"]["udid"] == identifier:
+            done = subprocess.run(["xcrun", "simctl", "unpair", pair], cwd=ROOT, capture_output=True, text=True,
+                                  timeout=120)
+            if done.returncode != 0:
+                print(f"::warning::Could not unpair the watch {identifier} from its iPhone: {done.stderr.strip()}",
+                      flush=True)
+                return False
+            print(f"Unpaired the watch {identifier} from its iPhone {devices['phone']['udid']}", flush=True)
+    return True
 
 
 def boot_simulator(identifier, booted):
@@ -361,10 +454,11 @@ def destination(platform="iOS"):
 
 
 def boot_simulators(target, wait=True):
-    """Boots the simulator in `target`; for a watch, its paired iPhone first, because xcodebuild drives a watch
-    through the phone (installs the companion app, waits on its lockdown service), so a shut-down phone makes the
-    run hang until timeout. With wait=False it returns once booting has started, so the boot overlaps a build or
-    download; a later wait=True call joins it. Does nothing if `target` names no simulator id."""
+    """Boots the simulator in `target`. On CI a watch is unpaired from its iPhone first (see unpair_watch) and runs
+    alone. Elsewhere a paired watch keeps its pair, and its iPhone boots first, because xcodebuild drives a paired
+    watch through the phone (installs the companion app, waits on its lockdown service), so a shut-down phone makes
+    the run hang until timeout. With wait=False it returns once booting has started, so the boot overlaps a build
+    or download; a later wait=True call joins it. Does nothing if `target` names no simulator id."""
     if ",id=" not in target:
         return
     identifier = target.rpartition(",id=")[2]
@@ -372,8 +466,11 @@ def boot_simulators(target, wait=True):
         ["xcrun", "simctl", "list", "devices", "available", "--json"], text=True))
     states = {device["udid"]: device["state"] for devices in listing["devices"].values() for device in devices}
     udids = [identifier]
-    if target.startswith("platform=watchOS") and paired_phones().get(identifier) in states:
-        udids.insert(0, paired_phones()[identifier])
+    if target.startswith("platform=watchOS"):
+        alone = os.environ.get("GITHUB_ACTIONS") == "true" and unpair_watch(identifier)
+        phone = paired_phones().get(identifier)
+        if not alone and phone in states:
+            udids.insert(0, phone)
     for udid in udids:
         if states.get(udid) == "Shutdown":
             run("xcrun", "simctl", "boot", udid)
@@ -488,6 +585,7 @@ def report_hang(bundle, output):
                              text=True, timeout=60).stdout, flush=True)
     except subprocess.TimeoutExpired:
         print("simctl list devices booted did not answer within 60 s", flush=True)
+    report_crashes()
     cases = re.findall(r"^Test [Cc]ase '(.*)' (started|passed|failed)", output or "", re.MULTILINE)
     finished = {name: result for name, result in cases if result != "started"}
     unfinished = [name for name, result in cases if result == "started" and name not in finished]
@@ -528,6 +626,8 @@ def run_tests(args, bundle_stem, results, restart, timeout=900):
         if code == 0:
             return bundle
         if attempt == 2 or not runner_never_started(output) or not restart():
+            print(f"::error::The test command failed with exit code {code}", flush=True)
+            report_crashes()
             sys.exit(code or 1)
         print(f"{bundle_stem} test runner never started; retrying once on restarted simulators", flush=True)
 
@@ -608,9 +708,15 @@ def main():
                         help="start booting the simulator the tests will use, then exit")
     parser.add_argument("--prepare-cache", action="store_true",
                         help="restore file mtimes from git and ignore inode changes, for a restored build cache")
+    parser.add_argument("--collect-crashes", action="store_true",
+                        help="copy this Mac's and every simulator's crash reports, plus simulator and installed-app "
+                             "state, into .build/Validation/crashes, then exit (CI runs it after a failed test step)")
     options = parser.parse_args()
     if options.prepare_cache:
         prepare_cache()
+        return
+    if options.collect_crashes:
+        collect_crashes(COLLECTED_CRASHES)
         return
     if options.boot:
         boot_simulators(destination("watchOS" if options.boot == "watchos" else "iOS"), wait=False)

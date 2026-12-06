@@ -215,6 +215,10 @@ jobs:
         # step fails with validate.py's report and the results upload below still runs.
         timeout-minutes: 35
         run: python3 scripts/validate.py --stage unit --xctestrun .build/TestProducts
+      # After a failure only: crash reports and simulator state go into the results the next step uploads.
+      - name: Collect crash reports
+        if: failure()
+        run: python3 scripts/validate.py --collect-crashes
       - name: Upload validation results
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
@@ -262,6 +266,10 @@ jobs:
         # A shard takes ~3-4 min; see the Unit tests step for how the limit relates to validate.py's timeouts.
         timeout-minutes: 35
         run: python3 scripts/validate.py --stage ui --shard ${{ matrix.shard }} --xctestrun .build/TestProducts
+      # After a failure only: crash reports and simulator state go into the results the next step uploads.
+      - name: Collect crash reports
+        if: failure()
+        run: python3 scripts/validate.py --collect-crashes
       - name: Upload validation results
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
@@ -355,7 +363,8 @@ jobs:
         shard: ["1/2", "2/2"]
     steps:
       - uses: actions/checkout@v4
-      # Boots the paired iPhone, then the watch, while the products download; validate.py waits for both before testing.
+      # Unpairs the watch from its iPhone (a paired watch uninstalls FeedHouseWatch mid-run, because the iPhone simulator
+      # has no FeedHouse), then boots it while the products download; validate.py waits for it before testing.
       - name: Start simulators
         run: python3 scripts/validate.py --boot watchos
       - name: Download test products
@@ -381,6 +390,10 @@ jobs:
         # A shard takes ~8 min; see the Unit tests step for how the limit relates to validate.py's timeouts.
         timeout-minutes: 35
         run: python3 scripts/validate.py --stage watch --shard ${{ matrix.shard }} --xctestrun .build/WatchProducts
+      # After a failure only: crash reports and simulator state go into the results the next step uploads.
+      - name: Collect crash reports
+        if: failure()
+        run: python3 scripts/validate.py --collect-crashes
       - name: Upload validation results
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
