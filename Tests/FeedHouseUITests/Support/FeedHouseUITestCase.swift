@@ -21,7 +21,13 @@ class FeedHouseUITestCase: XCTestCase, @unchecked Sendable {
             "FEEDHOUSE_UI_TESTING": "1",
             "FEEDHOUSE_SCENARIO": scenario,
             // Animations only slow the idle waits; tests that assert on timing pass "1" in `environment`.
-            "FEEDHOUSE_ANIMATION_SPEED": "10"
+            "FEEDHOUSE_ANIMATION_SPEED": "10",
+            // Xcode launches the app with OS_ACTIVITY_DT_MODE=YES, which copies every os_log line to its console
+            // synchronously on the calling thread. XCTest answers each element query inside the app, on the main
+            // thread, and logs every accessibility attribute it reads: about 10 MB of console text in the first half
+            // minute of a Groups journey, and 40% of the main thread's CPU time (a Time Profiler trace of the whole
+            // test). "NO" makes Xcode leave the variable out; the logs still reach the unified log.
+            "OS_ACTIVITY_DT_MODE": "NO"
         ]
         app.launchEnvironment.merge(environment) { _, new in new }
         if resetState {

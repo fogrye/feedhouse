@@ -34,6 +34,14 @@ class GroupsUITestCase: FeedHouseUITestCase, @unchecked Sendable {
         (try? target.snapshot())?.frame
     }
 
+    /// The element's frame, `nil` when it doesn't exist; for rows and headers a lazy list builds only near the screen.
+    /// `exists` looks once. A snapshot of a missing element waits for idle and scans the whole tree three times first,
+    /// about 5 s a miss on a laptop and 10 s or more on a CI runner, in a loop that expects misses until it has scrolled.
+    @MainActor
+    func frameIfBuilt(of target: XCUIElement) -> CGRect? {
+        target.exists ? frame(of: target) : nil
+    }
+
     @MainActor
     func waitUntil(
         _ message: @autoclosure () -> String, timeout: TimeInterval = 5,
@@ -163,7 +171,7 @@ class GroupsUITestCase: FeedHouseUITestCase, @unchecked Sendable {
     /// an off-screen element for `isHittable` fails the test.
     @MainActor
     func isVisible(_ target: XCUIElement, topInset: CGFloat = 0, avoidingDock: Bool = false) -> Bool {
-        guard let rect = frame(of: target) else { return false }
+        guard let rect = frameIfBuilt(of: target) else { return false }
         return fits(rect, in: app.frame, topInset: topInset, avoidingDock: avoidingDock)
     }
 
@@ -182,7 +190,7 @@ class GroupsUITestCase: FeedHouseUITestCase, @unchecked Sendable {
         let inset = topInset ?? navigationBottom()
         let window = app.frame
         for _ in 0 ..< maxDrags {
-            let rect = frame(of: target)
+            let rect = frameIfBuilt(of: target)
             if let rect, fits(rect, in: window, topInset: inset, avoidingDock: avoidingDock) { break }
             // A third of the list: half-list drags can step over the window between a pinned header and the dock.
             drag(list, up: !(rect.map { $0.minY < inset } ?? false), fraction: 0.3)
@@ -198,7 +206,7 @@ class GroupsUITestCase: FeedHouseUITestCase, @unchecked Sendable {
     func scrollToTop(of list: XCUIElement, until marker: XCUIElement) {
         let inset = navigationBottom()
         for _ in 0 ..< 6 {
-            if frame(of: marker).map({ $0.minY >= inset }) == true { break }
+            if frameIfBuilt(of: marker).map({ $0.minY >= inset }) == true { break }
             list.swipeDown()
         }
     }
