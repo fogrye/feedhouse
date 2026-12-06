@@ -3,7 +3,8 @@
 
 Building and testing have separate time limits: a cold build (fresh CI runner) takes tens of minutes, a test run
 only a few, so tests keep a tight hang guard while compile steps get BUILD_TIMEOUT. CI caches
-.build/ValidationDerived between runs (see .github/workflows/quality.yml)."""
+.build/ValidationDerived between runs (see .github/workflows/quality.yml). Test runs go through run_tests(), which
+retries once on rebooted simulators when the runner never started a test (a hosted-simulator flake)."""
 
 import argparse
 from datetime import datetime, timezone
@@ -216,6 +217,42 @@ def restart_watch_simulators(target):
     return True
 
 
+def restart_simulator(target):
+    """Shuts down and reboots the iPhone simulator in `target`; False if `target` names no simulator id."""
+    identifier = target.rpartition(",id=")[2] if ",id=" in target else None
+    if not identifier:
+        return False
+    run("xcrun", "simctl", "shutdown", identifier)
+    boot_simulator(identifier, booted=False)
+    return True
+
+
+# Messages xcodebuild prints when the test runner dies or stalls before running anything (hosted-simulator flakes).
+RUNNER_START_FAILURES = ("hung before establishing connection", "never finished bootstrapping",
+                         "crashed while preparing to run tests")
+
+
+def runner_never_started(output):
+    """True if no test case started (XCTest "Test Case '…' started", Swift Testing "Test case '…' started") and the
+    output carries a known runner-start failure message, i.e. the failure is infrastructure, not a test."""
+    started = re.search(r"^Test [Cc]ase '.*' started", output, re.MULTILINE)
+    return not started and any(message in output for message in RUNNER_START_FAILURES)
+
+
+def run_tests(args, bundle_stem, results, restart, timeout=900):
+    """Runs an xcodebuild test command and returns the result bundle of the run that passed. If the runner never
+    started any test, `restart()` reboots the simulators and the command is retried once on a fresh bundle
+    (`<stem>1`, `<stem>2`). A failing test, or a second runner failure, exits with xcodebuild's exit code."""
+    for attempt in (1, 2):
+        bundle = results / f"{bundle_stem}{attempt}.xcresult"
+        code, output = run_streaming(*args, "-resultBundlePath", bundle, timeout=timeout)
+        if code == 0:
+            return bundle
+        if attempt == 2 or not runner_never_started(output) or not restart():
+            sys.exit(code or 1)
+        print(f"{bundle_stem} test runner never started; retrying once on restarted simulators", flush=True)
+
+
 def check_runtime_warnings(bundle):
     """Fails on Main Thread Checker, SwiftUI and other runtime issues the run recorded. Unit tests run inside the
     app, so its issues land here; UI tests launch the app out of process, which doesn't report them."""
@@ -294,40 +331,30 @@ def main():
         # shorter hang guard, so a cold CI build can't eat the budget of (or be mistaken for) a stuck test.
         if checks.intersection({"unit", "ui"}):
             run("xcodebuild", "build-for-testing", *common, "-destination", target, timeout=BUILD_TIMEOUT)
+        restart_phone = lambda: restart_simulator(target)
         if "unit" in checks:
-            run("xcodebuild", "test-without-building", *common, *testing,
-                *(f"-only-testing:{test}" for test in unit_tests), "-resultBundlePath", results / "Unit.xcresult")
-            check_runtime_warnings(results / "Unit.xcresult")
+            bundle = run_tests(["xcodebuild", "test-without-building", *common, *testing,
+                                *(f"-only-testing:{test}" for test in unit_tests)], "Unit", results, restart_phone)
+            check_runtime_warnings(bundle)
         if "ui" in checks:
-            run("xcodebuild", "test-without-building", *common, *ui_testing,
-                *(f"-only-testing:{test}" for test in ui_tests),
-                "-resultBundlePath", results / "UI.xcresult")
+            run_tests(["xcodebuild", "test-without-building", *common, *ui_testing,
+                       *(f"-only-testing:{test}" for test in ui_tests)], "UI", results, restart_phone)
         if "tsan" in checks:
             # Instrumented build in its own derived data, so ordinary runs don't rebuild after it.
-            run("xcodebuild", "test", *common[:4], "-derivedDataPath", ROOT / ".build/ValidationTSan",
-                "CODE_SIGNING_ALLOWED=NO", *testing, "-enableThreadSanitizer", "YES",
-                *(f"-only-testing:{test}" for test in unit_tests), "-resultBundlePath", results / "TSan.xcresult",
-                timeout=BUILD_TIMEOUT)
-            check_runtime_warnings(results / "TSan.xcresult")
+            bundle = run_tests(["xcodebuild", "test", *common[:4], "-derivedDataPath", ROOT / ".build/ValidationTSan",
+                                "CODE_SIGNING_ALLOWED=NO", *testing, "-enableThreadSanitizer", "YES",
+                                *(f"-only-testing:{test}" for test in unit_tests)],
+                               "TSan", results, restart_phone, timeout=BUILD_TIMEOUT)
+            check_runtime_warnings(bundle)
     if "watch" in checks:
         target = destination("watchOS")
         watch = ["-project", "FeedHouse.xcodeproj", "-scheme", "FeedHouseWatch",
                  "-derivedDataPath", derived, "CODE_SIGNING_ALLOWED=NO", "-destination", target]
         run("xcodebuild", "build-for-testing", *watch, timeout=BUILD_TIMEOUT)
-        for attempt in (1, 2):
-            code, output = run_streaming(
-                "xcodebuild", "test-without-building", *watch, "-parallel-testing-enabled", "NO",
-                "-collect-test-diagnostics", "never", "-test-timeouts-enabled", "YES",
-                "-maximum-test-execution-time-allowance", "180",
-                "-resultBundlePath", results / f"WatchUI{attempt}.xcresult")
-            if code == 0:
-                break
-            # The runner never connecting is a simulator infrastructure flake: no test ran. Retry once on freshly
-            # booted simulators; a failing test, or a second hang, fails the run.
-            hung = "test runner hung before establishing connection" in output and "' failed (" not in output
-            if attempt == 2 or not hung or not restart_watch_simulators(target):
-                sys.exit(code or 1)
-            print("Watch test runner never connected; retrying once on restarted simulators", flush=True)
+        run_tests(["xcodebuild", "test-without-building", *watch, "-parallel-testing-enabled", "NO",
+                   "-collect-test-diagnostics", "never", "-test-timeouts-enabled", "YES",
+                   "-maximum-test-execution-time-allowance", "180"],
+                  "WatchUI", results, lambda: restart_watch_simulators(target))
     if "release" in checks:
         run("xcodebuild", "build", *common, "-configuration", "Release",
             "-destination", "generic/platform=iOS Simulator",
