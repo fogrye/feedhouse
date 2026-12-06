@@ -5,7 +5,7 @@ name: Code quality
 #   changes ─┬─ quick      lint + FeedHouseCore tests                       (~2 min, fails first)
 #            ├─ build-ios ─┬─ unit     unit tests from the prebuilt products
 #            │             └─ ui ×3    UI smoke scenarios, 3 balanced shards from the same products
-#            ├─ watch      Watch build + Watch UI tests
+#            ├─ build-watch ─ watch ×2   Watch build once, then Watch UI tests in 2 balanced shards from its products
 #            └─ release    Release build
 #   ci-ok       always runs; fails if any job failed or was cancelled
 #
@@ -146,6 +146,8 @@ jobs:
       - name: Install xcodegen
         run: command -v xcodegen >/dev/null || brew install xcodegen || (brew update && brew install xcodegen)
       - name: Build for testing
+        # Python's BUILD_TIMEOUT (45 min) fires first; a cold build is the only run that comes near it.
+        timeout-minutes: 50
         run: python3 scripts/validate.py --stage build
       # Everything the test jobs run from: apps, test bundles and the .xctestrun, whose paths are relative to its
       # folder. One zstd tarball instead of many files: upload-artifact's zip drops executable bits and symlinks.
@@ -182,7 +184,7 @@ jobs:
     name: Unit tests
     needs: build-ios
     runs-on: xcode-27
-    timeout-minutes: 40
+    timeout-minutes: 50
     steps:
       # The tests read snapshot references and fixtures from the checkout (paths compiled into the test bundle).
       - uses: actions/checkout@v4
@@ -209,6 +211,9 @@ jobs:
           unpack || { echo "::warning::Unpack failed; disk state follows, retrying once"; df -h .; unpack; } || { df -h .; ls -la .build/download; exit 1; }
           rm -f .build/ios-products.tar
       - name: Unit tests
+        # ~9 min. Boot (10 min at most) plus validate.py's UNIT_TEST_TIMEOUT (20 min) fit in this limit, so on a hang the
+        # step fails with validate.py's report and the results upload below still runs.
+        timeout-minutes: 35
         run: python3 scripts/validate.py --stage unit --xctestrun .build/TestProducts
       - name: Upload validation results
         if: ${{ !cancelled() }}
@@ -254,6 +259,8 @@ jobs:
           unpack || { echo "::warning::Unpack failed; disk state follows, retrying once"; df -h .; unpack; } || { df -h .; ls -la .build/download; exit 1; }
           rm -f .build/ios-products.tar
       - name: UI smoke scenarios
+        # A shard takes ~3-4 min; see the Unit tests step for how the limit relates to validate.py's timeouts.
+        timeout-minutes: 35
         run: python3 scripts/validate.py --stage ui --shard ${{ matrix.shard }} --xctestrun .build/TestProducts
       - name: Upload validation results
         if: ${{ !cancelled() }}
@@ -264,12 +271,12 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
-  watch:
-    name: Watch build and UI tests
+  build-watch:
+    name: Build Watch app and tests
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: xcode-27
-    timeout-minutes: 75
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -293,9 +300,37 @@ jobs:
         run: python3 scripts/validate.py --prepare-cache
       - name: Install xcodegen
         run: command -v xcodegen >/dev/null || brew install xcodegen || (brew update && brew install xcodegen)
-      # Boots the watch and its paired iPhone while the build compiles, then runs the Watch UI tests.
-      - name: Watch build and UI tests
-        run: python3 scripts/validate.py --stage watch
+      # No simulator is booted here: the test jobs boot their own.
+      - name: Build for testing
+        # Warm ~3-5 min. validate.py's WATCH_BUILD_TIMEOUT (25 min) fires first; the cache is saved even when it does.
+        timeout-minutes: 30
+        run: python3 scripts/validate.py --stage watch-build
+      # Only what the Watch tests run from: the Watch app, widgets, UI test runner and the .xctestrun, whose paths are
+      # relative to its folder. The Watch app is installed straight from here; no iPhone build is involved.
+      - name: Pack test products
+        run: |
+          command -v zstd >/dev/null || brew install zstd
+          # Via a file, not a pipe, so each tool's own error is visible; the archive is verified before upload.
+          products="$PWD/.build/ValidationDerived/Build/Products"
+          archive="$PWD/.build/watch-products.tar"
+          cd "$products"
+          set -- FeedHouseWatch_*.xctestrun
+          [ "$#" -eq 1 ] && [ -e "$1" ] || { echo "Expected one FeedHouseWatch_*.xctestrun in $products, found: $*"; exit 1; }
+          COPYFILE_DISABLE=1 tar -cf "$archive" Debug-watchsimulator "$1"
+          cd - >/dev/null
+          zstd -3 -T0 -q -f --rm .build/watch-products.tar -o .build/watch-products.tar.zst
+          zstd -t -q .build/watch-products.tar.zst
+          ls -lh .build/watch-products.tar.zst
+      - name: Upload test products
+        uses: actions/upload-artifact@v4
+        with:
+          name: watch-products
+          path: .build/watch-products.tar.zst
+          retention-days: 1
+          # Already zstd-compressed.
+          compression-level: 0
+          if-no-files-found: error
+      # Saved last: the test jobs start when this job ends, so the artifact must not wait behind the cache upload.
       - name: Save DerivedData cache
         if: ${{ !cancelled() }}
         uses: actions/cache/save@v4
@@ -306,11 +341,51 @@ jobs:
             !.build/ValidationDerived/Logs
             !.build/ValidationDerived/TestResults
           key: validation-derived-watch-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ github.sha }}
+
+  watch:
+    name: Watch UI (${{ matrix.shard }})
+    needs: build-watch
+    runs-on: xcode-27
+    timeout-minutes: 50
+    strategy:
+      # One failing shard cancels the other: the run is red either way, and the runner frees up sooner.
+      fail-fast: true
+      matrix:
+        # K/N for `--shard`; Watch UI test classes are split by their duration (WATCH_CLASS_SECONDS in validate.py).
+        shard: ["1/2", "2/2"]
+    steps:
+      - uses: actions/checkout@v4
+      # Boots the paired iPhone, then the watch, while the products download; validate.py waits for both before testing.
+      - name: Start simulators
+        run: python3 scripts/validate.py --boot watchos
+      - name: Download test products
+        uses: actions/download-artifact@v4
+        with:
+          name: watch-products
+          path: .build/download
+      - name: Unpack test products
+        run: |
+          command -v zstd >/dev/null || brew install zstd
+          # Decompress to a file, then extract: a pipe hides tar's error behind zstd's "Broken pipe". One retry on a
+          # clean folder covers a flaky runner; the second failure prints disk space and fails the job.
+          unpack() {
+            rm -rf .build/WatchProducts .build/watch-products.tar
+            mkdir -p .build/WatchProducts
+            zstd -d -q -f .build/download/watch-products.tar.zst -o .build/watch-products.tar &&
+              tar -xf .build/watch-products.tar -C .build/WatchProducts &&
+              [ -n "$(find .build/WatchProducts -maxdepth 1 -name 'FeedHouseWatch_*.xctestrun' -print -quit)" ]
+          }
+          unpack || { echo "::warning::Unpack failed; disk state follows, retrying once"; df -h .; unpack; } || { df -h .; ls -la .build/download; exit 1; }
+          rm -f .build/watch-products.tar
+      - name: Watch UI tests
+        # A shard takes ~8 min; see the Unit tests step for how the limit relates to validate.py's timeouts.
+        timeout-minutes: 35
+        run: python3 scripts/validate.py --stage watch --shard ${{ matrix.shard }} --xctestrun .build/WatchProducts
       - name: Upload validation results
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: validation-results-watch
+          name: validation-results-watch-${{ strategy.job-index }}
           path: .build/Validation/
           retention-days: 14
           if-no-files-found: ignore
@@ -370,7 +445,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: ${{ always() }}
-    needs: [changes, quick, build-ios, unit, ui, watch, release]
+    needs: [changes, quick, build-ios, unit, ui, build-watch, watch, release]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

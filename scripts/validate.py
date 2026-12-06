@@ -9,10 +9,13 @@ checks as parallel jobs, each calling one stage:
                      Build/Products folder (apps, test bundles, .xctestrun) is all the test stages need
   --stage unit       unit tests
   --stage ui         UI smoke scenarios; --shard K/N runs the K-th of N groups balanced by UI_SCENARIO_SECONDS
-  --stage watch      Watch build and Watch UI tests
+  --stage watch-build xcodegen and the Watch build-for-testing only (no simulator is booted); the Debug-watchsimulator
+                     folder and FeedHouseWatch_*.xctestrun in Build/Products are all the Watch test stage needs
+  --stage watch      Watch UI tests (building them first unless --xctestrun is given); --shard K/N runs the K-th of N
+                     groups of Watch UI test classes balanced by WATCH_CLASS_SECONDS
   --stage release    Release build
-  --xctestrun PATH   with unit/ui: run from prebuilt products (a Products folder, or the FeedHouse_*.xctestrun in
-                     it) with test-without-building: no xcodegen, no project, no compile
+  --xctestrun PATH   with unit/ui/watch: run prebuilt products (a Products folder, or the FeedHouse_*.xctestrun /
+                     FeedHouseWatch_*.xctestrun in it) with test-without-building: no xcodegen, no project, no compile
   --boot ios|watchos start booting the simulator the tests will pick and return, so the boot overlaps downloads
   --prepare-cache    make a restored DerivedData or SwiftPM cache usable (file mtimes from git, ignore inodes)
 
@@ -30,8 +33,10 @@ import plistlib
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import threading
+import time
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -68,13 +73,16 @@ def parse_shard(text):
     return int(match[1]), int(match[2])
 
 
-def shard_tests(tests, shard):
-    """The K-th of N groups of UI `tests` (as `FeedHouseUITests/<test>`) with near-equal total duration, filled
-    longest first; deterministic, so every shard job computes the same split. Keeps the original order."""
+def shard_tests(tests, shard, durations=None, default=None):
+    """The K-th of N groups of `tests` (as `<target>/<name>`, a UI scenario or a Watch test class) with near-equal
+    total duration, filled longest first; deterministic, so every shard job computes the same split. Keeps the
+    original order. Durations default to the UI smoke scenarios'."""
     index, count = shard
+    durations = UI_SCENARIO_SECONDS if durations is None else durations
+    default = DEFAULT_UI_SECONDS if default is None else default
 
     def seconds(test):
-        return UI_SCENARIO_SECONDS.get(test.partition("/")[2], DEFAULT_UI_SECONDS)
+        return durations.get(test.partition("/")[2], default)
 
     loads, groups = [0] * count, [set() for _ in range(count)]
     for test in sorted(tests, key=lambda item: (-seconds(item), item)):
@@ -101,6 +109,42 @@ def scoped_classes(target, names):
         for source in sorted((ROOT / "Tests" / target / name).glob("*.swift")):
             classes += re.findall(r"^(?:@MainActor\s+)?(?:final\s+)?class\s+(\w+Tests)\s*:", source.read_text(), re.M)
     return [name for name in classes if name not in OPT_IN_UI_CLASSES]
+
+
+# Watch UI test classes (Tests/FeedHouseWatchUITests) all derive from this base class.
+WATCH_UI_TARGET = "FeedHouseWatchUITests"
+WATCH_TEST_BASE = "WatchUITestCase"
+# Run on request: needs FeedHouse running on the paired iPhone simulator.
+OPT_IN_WATCH_CLASSES = {"WatchPairedPlayOnUITests"}
+# Seconds each Watch UI class took on the hosted CI runner, for `--shard K/N` (the Downloads and Empty-state classes
+# were measured together, about 108 s). A class missing here counts DEFAULT_WATCH_SECONDS.
+WATCH_CLASS_SECONDS = {
+    "WatchPhoneRouteUITests": 463,
+    "WatchLocalPlaybackUITests": 347,
+    "WatchDownloadsUITests": 70,
+    "WatchEmptyStateUITests": 38,
+}
+DEFAULT_WATCH_SECONDS = 120
+
+
+def watch_ui_tests():
+    """`FeedHouseWatchUITests/<Class>` for every Watch UI test class in the sources except the opt-in ones. The list
+    is read from the sources, so a new class is run without editing this script; a class this can't classify
+    fails loudly rather than going untested."""
+    tests = []
+    for source in sorted((ROOT / "Tests" / WATCH_UI_TARGET).glob("*.swift")):
+        declarations = re.findall(r"^(?:@MainActor\s+)?(?:final\s+)?class\s+(\w+)\s*:\s*(\w+)", source.read_text(), re.M)
+        for name, base in declarations:
+            if name == WATCH_TEST_BASE or name in OPT_IN_WATCH_CLASSES:
+                continue
+            if base != WATCH_TEST_BASE:
+                sys.exit(f"{source.name}: class {name} doesn't derive from {WATCH_TEST_BASE}; "
+                         "scripts/validate.py can't tell whether it is a Watch UI test")
+            tests.append(f"{WATCH_UI_TARGET}/{name}")
+    if not tests:
+        sys.exit(f"No Watch UI test classes found in Tests/{WATCH_UI_TARGET}")
+    return tests
+
 
 # Source folders → the test scope that exercises them. Anything unmatched (shared components, project
 # files, test support) runs every scope.
@@ -160,13 +204,21 @@ def changed_checks(base):
 
 # Whole-command guards. Compiling commands get BUILD_TIMEOUT: a cold CI runner builds the iPhone app, Watch app,
 # widgets and test bundles from scratch, which takes far longer than any test run. The test-run guards are sized to
-# the normal CI duration (unit ~6 min, UI smoke ~9 min) with headroom for the hosted runner's slow stretches, when a
-# single UI step can take seconds and one tap 40 s. They only stop a run that is stuck as a whole; the per-test
-# allowance below is the real hang guard.
+# the normal CI duration (unit ~9 min, UI smoke ~9 min in all, a Watch UI shard ~8 min) with headroom for the hosted
+# runner's slow stretches, when a single UI step can take seconds and one tap 40 s. They only stop a run that is stuck
+# as a whole; the per-test allowance below is the real hang guard. Each is shorter than the `timeout-minutes` of the
+# workflow step running it (.github/workflows/quality.yml), which also has to fit the simulator boot (BOOT_TIMEOUT):
+# Python then kills xcodebuild first, reports where it stood and leaves the step time to upload the partial results.
 BUILD_TIMEOUT = 2700
-UNIT_TEST_TIMEOUT = 1800
-UI_TEST_TIMEOUT = 2700
-WATCH_TEST_TIMEOUT = 2700
+WATCH_BUILD_TIMEOUT = 1500
+UNIT_TEST_TIMEOUT = 1200
+UI_TEST_TIMEOUT = 1200
+WATCH_TEST_TIMEOUT = 1200
+BOOT_TIMEOUT = 600
+# A running test command prints a progress line this often, and gets this long to finish writing its result bundle
+# after the interrupt that follows a timeout, before it is killed.
+HEARTBEAT_SECONDS = 60
+INTERRUPT_GRACE_SECONDS = 30
 
 
 def test_allowance():
@@ -185,25 +237,64 @@ def run(*args, timeout=900):
     subprocess.run([str(arg) for arg in args], cwd=ROOT, check=True, timeout=timeout)
 
 
-def run_streaming(*args, timeout=900):
+TEST_CASE_LINE = re.compile(r"^Test [Cc]ase '.*' (?:started|passed|failed)")
+
+
+def run_streaming(*args, timeout=900, heartbeat=HEARTBEAT_SECONDS):
     """Like run(), but returns (exit code, output) instead of raising on failure, so the caller can tell an
-    infrastructure failure from a failing test. Output is still echoed live."""
+    infrastructure failure from a failing test. Output is still echoed live, and every `heartbeat` seconds a line
+    says how long the command has run and what it printed last, so a log that is cut off still shows where it was.
+    After `timeout` seconds the command is interrupted (so xcodebuild can finish its result bundle), then killed;
+    TimeoutExpired carries the output so far."""
     print("+", " ".join(str(arg) for arg in args), flush=True)
+    # Its own process group: on a timeout the whole tree (xcodebuild's runners and simulator helpers too) is signalled,
+    # because a grandchild that keeps the output pipe open would otherwise leave this function reading until it exits.
     process = subprocess.Popen([str(arg) for arg in args], cwd=ROOT, stdout=subprocess.PIPE,
-                               stderr=subprocess.STDOUT, text=True, errors="replace")
-    timed_out = threading.Event()
-    timer = threading.Timer(timeout, lambda: (timed_out.set(), process.kill()))
+                               stderr=subprocess.STDOUT, text=True, errors="replace", start_new_session=True)
+    started = time.monotonic()
+    seen = {"at": started, "line": "", "test": ""}
+    timed_out, finished = threading.Event(), threading.Event()
+
+    def signal_group(number):
+        try:
+            os.killpg(process.pid, number)
+        except ProcessLookupError:
+            pass
+
+    def expire():
+        timed_out.set()
+        signal_group(signal.SIGINT)
+        try:
+            process.wait(INTERRUPT_GRACE_SECONDS)
+        except subprocess.TimeoutExpired:
+            pass
+        signal_group(signal.SIGKILL)
+
+    def beat():
+        while not finished.wait(heartbeat):
+            now = time.monotonic()
+            print(f"[heartbeat {now - started:.0f}s] last test event: {seen['test'] or 'none yet'}; "
+                  f"last output {now - seen['at']:.0f}s ago: {seen['line'] or 'none'}", flush=True)
+
+    timer = threading.Timer(timeout, expire)
     timer.start()
+    threading.Thread(target=beat, daemon=True).start()
     lines = []
     try:
         for line in process.stdout:
             print(line, end="", flush=True)
             lines.append(line)
+            seen["at"], seen["line"] = time.monotonic(), line.strip()[:200]
+            if TEST_CASE_LINE.match(line):
+                seen["test"] = seen["line"]
         process.wait()
     finally:
         timer.cancel()
+        finished.set()
+        if process.poll() is None:
+            signal_group(signal.SIGKILL)
     if timed_out.is_set():
-        raise subprocess.TimeoutExpired(args, timeout)
+        raise subprocess.TimeoutExpired(args, timeout, output="".join(lines))
     return process.returncode, "".join(lines)
 
 
@@ -221,7 +312,7 @@ def paired_phones():
 def boot_simulator(identifier, booted):
     if not booted:
         run("xcrun", "simctl", "boot", identifier)
-    run("xcrun", "simctl", "bootstatus", identifier, "-b")
+    run("xcrun", "simctl", "bootstatus", identifier, "-b", timeout=BOOT_TIMEOUT)
 
 
 def destination(platform="iOS"):
@@ -287,20 +378,21 @@ def boot_simulators(target, wait=True):
         if states.get(udid) == "Shutdown":
             run("xcrun", "simctl", "boot", udid)
         if wait:
-            run("xcrun", "simctl", "bootstatus", udid, "-b")
+            run("xcrun", "simctl", "bootstatus", udid, "-b", timeout=BOOT_TIMEOUT)
 
 
 MAIN_THREAD_CHECKER = "/usr/lib/libMainThreadChecker.dylib"
 
 
-def resolve_xctestrun(path):
-    """The iPhone .xctestrun file for `path`: the file itself, or the one FeedHouse_*.xctestrun in a Products folder."""
+def resolve_xctestrun(path, pattern="FeedHouse_*.xctestrun"):
+    """The .xctestrun file for `path`: the file itself, or the one file matching `pattern` in a Products folder
+    (`FeedHouse_*` is the iPhone scheme's, `FeedHouseWatch_*` the Watch scheme's)."""
     path = path.resolve()
     if not path.is_dir():
         return path
-    found = sorted(path.glob("FeedHouse_*.xctestrun"))
+    found = sorted(path.glob(pattern))
     if len(found) != 1:
-        sys.exit(f"Expected one FeedHouse_*.xctestrun in {path}, found {len(found)}")
+        sys.exit(f"Expected one {pattern} in {path}, found {len(found)}")
     return found[0]
 
 
@@ -386,13 +478,53 @@ def runner_never_started(output):
     return not started and any(message in output for message in RUNNER_START_FAILURES)
 
 
+def report_hang(bundle, output):
+    """After a test command timed out: which simulators are booted, how far the tests got, and what the (partial)
+    result bundle says, so a run whose log tail is lost still explains itself."""
+    print(f"::error::The test command timed out; state follows ({bundle.name})", flush=True)
+    print("+ xcrun simctl list devices booted", flush=True)
+    try:
+        print(subprocess.run(["xcrun", "simctl", "list", "devices", "booted"], cwd=ROOT, capture_output=True,
+                             text=True, timeout=60).stdout, flush=True)
+    except subprocess.TimeoutExpired:
+        print("simctl list devices booted did not answer within 60 s", flush=True)
+    cases = re.findall(r"^Test [Cc]ase '(.*)' (started|passed|failed)", output or "", re.MULTILINE)
+    finished = {name: result for name, result in cases if result != "started"}
+    unfinished = [name for name, result in cases if result == "started" and name not in finished]
+    failed = [name for name, result in finished.items() if result == "failed"]
+    print(f"Tests finished before the timeout: {len(finished)} ({len(failed)} failed: {', '.join(failed) or 'none'}); "
+          f"still running: {', '.join(unfinished) or 'none'}", flush=True)
+    if not bundle.exists():
+        print(f"No result bundle at {bundle}", flush=True)
+        return
+    try:
+        probe = subprocess.run(["xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(bundle)],
+                               cwd=ROOT, capture_output=True, text=True, timeout=120)
+        summary = json.loads(probe.stdout)
+    except subprocess.TimeoutExpired:
+        print("The partial result bundle could not be summarized within 120 s", flush=True)
+        return
+    except ValueError:
+        print(f"The partial result bundle can't be summarized: {(probe.stderr or probe.stdout).strip()[:300]}", flush=True)
+        return
+    print("Result bundle: " + ", ".join(f"{key} {summary[key]}" for key in
+                                         ("result", "totalTestCount", "passedTests", "failedTests", "skippedTests")
+                                         if key in summary), flush=True)
+
+
 def run_tests(args, bundle_stem, results, restart, timeout=900):
     """Runs an xcodebuild test command and returns the result bundle of the run that passed. If the runner never
     started any test, `restart()` reboots the simulators and the command is retried once on a fresh bundle
-    (`<stem>1`, `<stem>2`). A failing test, or a second runner failure, exits with xcodebuild's exit code."""
+    (`<stem>1`, `<stem>2`). A failing test, or a second runner failure, exits with xcodebuild's exit code. `timeout`
+    bounds both attempts together; a timeout is reported with report_hang() and raised."""
+    deadline = time.monotonic() + timeout
     for attempt in (1, 2):
         bundle = results / f"{bundle_stem}{attempt}.xcresult"
-        code, output = run_streaming(*args, "-resultBundlePath", bundle, timeout=timeout)
+        try:
+            code, output = run_streaming(*args, "-resultBundlePath", bundle, timeout=max(1, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired as error:
+            report_hang(bundle, error.output)
+            raise
         if code == 0:
             return bundle
         if attempt == 2 or not runner_never_started(output) or not restart():
@@ -449,9 +581,9 @@ def ci_build_settings():
     return ["COMPILER_INDEX_STORE_ENABLE=NO", "-skipPackagePluginValidation", "-skipMacroValidation"]
 
 
-# What each --stage runs; "build" is the iPhone build-for-testing alone.
-STAGES = {"quick": ["lint", "core"], "build": [], "unit": ["unit"], "ui": ["ui"], "watch": ["watch"],
-          "release": ["release"]}
+# What each --stage runs; "build" is the iPhone build-for-testing alone, "watch-build" the Watch one.
+STAGES = {"quick": ["lint", "core"], "build": [], "unit": ["unit"], "ui": ["ui"], "watch-build": ["watch-build"],
+          "watch": ["watch"], "release": ["release"]}
 
 
 def main():
@@ -467,10 +599,11 @@ def main():
                              "including uncommitted ones")
     parser.add_argument("--stage", choices=STAGES, help="run one CI stage instead of --checks")
     parser.add_argument("--shard", type=parse_shard, metavar="K/N",
-                        help="with the ui check: only the K-th of N groups of UI tests, balanced by duration")
+                        help="with the ui or watch check: only the K-th of N groups of UI tests or Watch UI test "
+                             "classes, balanced by duration")
     parser.add_argument("--xctestrun", type=Path, metavar="PATH",
-                        help="with unit/ui: run prebuilt products (a Products folder or its FeedHouse_*.xctestrun) "
-                             "without xcodegen or a build")
+                        help="with unit/ui/watch: run prebuilt products (a Products folder or its "
+                             "FeedHouse_*.xctestrun / FeedHouseWatch_*.xctestrun) without xcodegen or a build")
     parser.add_argument("--boot", choices=["ios", "watchos"],
                         help="start booting the simulator the tests will use, then exit")
     parser.add_argument("--prepare-cache", action="store_true",
@@ -497,10 +630,10 @@ def main():
     checks = set(options.checks)
     build_only = options.stage == "build"
     prebuilt = options.xctestrun is not None
-    if prebuilt and (checks - {"unit", "ui"} or build_only):
-        parser.error("--xctestrun only runs the unit and ui checks (use --stage unit or --stage ui)")
-    if options.shard and "ui" not in checks:
-        parser.error("--shard splits the ui check")
+    if prebuilt and (checks - {"unit", "ui", "watch"} or build_only):
+        parser.error("--xctestrun only runs the unit, ui and watch checks (use --stage unit, ui or watch)")
+    if options.shard and len(checks & {"ui", "watch"}) != 1:
+        parser.error("--shard splits the ui check or the watch check, one at a time")
     unit_tests = ["FeedHouseTests"]
     ui_tests = [f"FeedHouseUITests/{scenario}" for scenario in UI_SCENARIOS]
     if options.scope:
@@ -510,16 +643,25 @@ def main():
             checks.discard("unit")
         if not ui_tests:
             checks.discard("ui")
-    if options.shard:
+    watch_tests = watch_ui_tests() if "watch" in checks else []
+    if options.shard and "ui" in checks:
         ui_tests = shard_tests(ui_tests, options.shard)
         print(f"UI shard {options.shard[0]}/{options.shard[1]}: {', '.join(ui_tests) or 'nothing'}", flush=True)
         if not ui_tests:
             checks.discard("ui")
+    if options.shard and "watch" in checks:
+        unmeasured = [test for test in watch_tests if test.partition("/")[2] not in WATCH_CLASS_SECONDS]
+        if unmeasured:
+            print(f"No measured duration (counted as {DEFAULT_WATCH_SECONDS} s): {', '.join(unmeasured)}", flush=True)
+        watch_tests = shard_tests(watch_tests, options.shard, WATCH_CLASS_SECONDS, DEFAULT_WATCH_SECONDS)
+        print(f"Watch shard {options.shard[0]}/{options.shard[1]}: {', '.join(watch_tests) or 'nothing'}", flush=True)
+        if not watch_tests:
+            checks.discard("watch")
     if "lint" in checks:
         run("swiftlint", "lint", "--strict", "--config", ROOT / ".swiftlint.yml")
     if "core" in checks:
         run("swift", "test", "--package-path", "Packages/FeedHouseCore")
-    if not (checks.intersection({"unit", "ui", "watch", "release", "tsan"}) or build_only):
+    if not (checks.intersection({"unit", "ui", "watch", "watch-build", "release", "tsan"}) or build_only):
         return
 
     if not prebuilt:
@@ -573,17 +715,24 @@ def main():
                                 *(f"-only-testing:{test}" for test in unit_tests)],
                                "TSan", results, restart_phone, timeout=BUILD_TIMEOUT)
             check_runtime_warnings(bundle)
-    if "watch" in checks:
+    if checks.intersection({"watch", "watch-build"}):
         target = destination("watchOS")
         watch = ["-project", "FeedHouse.xcodeproj", "-scheme", "FeedHouseWatch",
                  "-derivedDataPath", derived, "CODE_SIGNING_ALLOWED=NO", *ci_build_settings(), "-destination", target]
-        boot_simulators(target, wait=False)
-        run("xcodebuild", "build-for-testing", *watch, timeout=BUILD_TIMEOUT)
-        boot_simulators(target, wait=True)
-        run_tests(["xcodebuild", "test-without-building", *watch, "-parallel-testing-enabled", "NO",
-                   "-collect-test-diagnostics", "never", "-test-timeouts-enabled", "YES",
-                   "-default-test-execution-time-allowance", str(test_allowance())],
-                  "WatchUI", results, lambda: restart_watch_simulators(target), timeout=WATCH_TEST_TIMEOUT)
+        if "watch" in checks and not prebuilt:
+            boot_simulators(target, wait=False)
+        if not prebuilt:
+            run("xcodebuild", "build-for-testing", *watch, timeout=WATCH_BUILD_TIMEOUT)
+        if "watch" in checks:
+            boot_simulators(target, wait=True)
+            xctestrun = resolve_xctestrun(options.xctestrun, "FeedHouseWatch_*.xctestrun") if prebuilt else None
+            watch_base = ["xcodebuild", "test-without-building",
+                          *(["-xctestrun", portable_xctestrun(xctestrun, target), "-destination", target]
+                            if prebuilt else watch)]
+            run_tests([*watch_base, "-parallel-testing-enabled", "NO", "-collect-test-diagnostics", "never",
+                       "-test-timeouts-enabled", "YES", "-default-test-execution-time-allowance", str(test_allowance()),
+                       *(f"-only-testing:{test}" for test in watch_tests)],
+                      "WatchUI", results, lambda: restart_watch_simulators(target), timeout=WATCH_TEST_TIMEOUT)
     if "release" in checks:
         run("xcodebuild", "build", *common, "-configuration", "Release",
             "-destination", "generic/platform=iOS Simulator",
