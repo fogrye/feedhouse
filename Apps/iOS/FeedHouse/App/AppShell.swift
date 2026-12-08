@@ -9,6 +9,7 @@ struct AppShell: View {
     @Environment(LibraryStore.self) private var libraryStore
     @Environment(EpisodeNotificationService.self) private var notifications
     @Environment(EpisodeActions.self) private var episodeActions
+    @Environment(PodcastSpeeds.self) private var podcastSpeeds
     @State private var viewModel = AppShellViewModel()
     @State private var playerMorph = PlayerMorphCoordinator()
     @State private var libraryViewModel = LibraryViewModel()
@@ -60,6 +61,13 @@ struct AppShell: View {
             .environment(\.pushNavigationRoute, PushNavigationRouteAction(viewModel: viewModel))
         }
         .overlay(alignment: .bottom) {
+            // Under the dock, which draws next. The player carries its own toast while it's on screen.
+            if viewModel.playerPresentation.renderSnapshot == nil {
+                PodcastSpeedNoticeToast(edge: .bottom)
+                    .padding(.bottom, isDockHidden ? 8 : reservedDockHeight + 12)
+            }
+        }
+        .overlay(alignment: .bottom) {
             PlaybackDock(
                 player: player,
                 selection: Binding(get: { viewModel.selection }, set: viewModel.selectDockTab),
@@ -93,6 +101,7 @@ struct AppShell: View {
                     .environment(artworkStore)
                     .environment(episodeActions)
                     .environment(playerMorph)
+                    .environment(podcastSpeeds)
                     .tint(AppTheme.glyphAccent)
                 }
             }

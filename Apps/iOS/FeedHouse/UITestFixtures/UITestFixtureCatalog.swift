@@ -208,6 +208,8 @@ enum UITestFixtureCatalog {
                 DownloadPreferences.handledKey, DownloadPreferences.excludedPodcastsKey,
                 NotificationPreferences.enabledPodcastsKey,
                 PlaybackPreferences.headphoneControlsKey,
+                PlaybackPreferences.podcastRatesKey, PlaybackPreferences.learnsPodcastRatesKey,
+                PlaybackPreferences.podcastRateChoicesKey,
                 GroupPreferences.groupsKey, GroupPreferences.dismissedSuggestionsKey,
                 GroupPreferences.dismissedBannersKey, GroupPreferences.planKey
             ] + CloudModelPreferences.keys {

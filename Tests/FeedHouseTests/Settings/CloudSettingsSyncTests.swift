@@ -110,6 +110,10 @@ final class CloudSettingsSyncTests: XCTestCase {
         XCTAssertTrue(SyncedSettings.keys.contains(NotificationPreferences.enabledPodcastsKey))
         XCTAssertTrue(SyncedSettings.keys.contains(DownloadPreferences.excludedPodcastsKey))
         XCTAssertTrue(SyncedSettings.keys.contains(PlaybackPreferences.defaultRateKey))
+        XCTAssertTrue(SyncedSettings.keys.contains(PlaybackPreferences.podcastRatesKey))
+        XCTAssertTrue(SyncedSettings.keys.contains(PlaybackPreferences.learnsPodcastRatesKey))
+        // What the app has learned so far is per device.
+        XCTAssertFalse(SyncedSettings.keys.contains(PlaybackPreferences.podcastRateChoicesKey))
     }
 }
 

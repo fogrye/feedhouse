@@ -27,6 +27,11 @@ struct SettingsView: View {
                 .tint(AppTheme.labelAccent)
                 .accessibilityIdentifier("settings.rate")
 
+                NavigationLink(value: SettingsRoute.podcastSpeeds) {
+                    Text("Podcast Speeds")
+                }
+                .accessibilityIdentifier("settings.podcastSpeeds.link")
+
                 Picker("Headphone Controls", selection: $headphoneControls) {
                     ForEach(HeadphoneControls.allCases) { controls in
                         Text(controls.label).tag(controls)
@@ -115,6 +120,7 @@ struct SettingsView: View {
             case .downloadSettings: DownloadSettingsView(onPlaybackDockScroll: onPlaybackDockScroll)
             case .diagnostics: DiagnosticsView()
             case .statistics: ListeningStatisticsView(onPlaybackDockScroll: onPlaybackDockScroll)
+            case .podcastSpeeds: PodcastSpeedsView(onPlaybackDockScroll: onPlaybackDockScroll)
             case .cloudModel: CloudModelSettingsView()
             }
         }
@@ -150,6 +156,7 @@ enum SettingsRoute: Hashable {
     case diagnostics
     case cloudModel
     case statistics
+    case podcastSpeeds
 }
 
 #if DEBUG

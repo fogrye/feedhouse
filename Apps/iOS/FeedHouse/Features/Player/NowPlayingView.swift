@@ -127,6 +127,11 @@ private extension NowPlayingView {
             .opacity(morph.chromeVisible ? 1 : 0)
             .transaction { $0.animation = nil }
         }
+        .overlay(alignment: .top) {
+            PodcastSpeedNoticeToast(edge: .top)
+                .padding(.top, safeArea.top + Self.grabberHeight + 8)
+                .opacity(morph.chromeVisible ? 1 : 0)
+        }
         .overlay(alignment: .bottomLeading) {
             PlaybackSpeedOverlay(
                 rate: $dialRate,

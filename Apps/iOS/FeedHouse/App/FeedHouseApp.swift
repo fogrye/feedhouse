@@ -81,6 +81,7 @@ struct FeedHouseApp: App {
         .environment(runtime.discoveryClients)
         .environment(runtime.backupService)
         .environment(runtime.transcriptService)
+        .environment(runtime.podcastSpeeds)
         .task {
             appDelegate.connect(runtime)
             guard !didStartRuntime else { return }
@@ -102,6 +103,7 @@ struct FeedHouseApp: App {
             }
             runtime.maintenance.scenePhaseChanged(phase)
             if phase == .active {
+                runtime.podcastSpeeds.sceneBecameActive()
                 // A "past week" window may have moved on while the app was away; Up Next's sources and order catch up.
                 runtime.upNextPlanner.reconcile()
                 runtime.upNextPlanner.refresh()

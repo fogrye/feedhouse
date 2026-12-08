@@ -67,6 +67,15 @@ enum PlaybackSpeedRates {
         if rate == rate.rounded() { return "\(Int(rate))×" }
         return "\(rate.formatted(fractionalFormat))×"
     }
+
+    /// The speeds a podcast's picker offers: the presets plus the default speed and the podcast's own.
+    static func podcastOptions(podcastRate: Double?, defaultRate: Double) -> [Double] {
+        var options = presets
+        for extra in [defaultRate, podcastRate].compactMap({ $0 }) where !options.contains(extra) {
+            options.append(extra)
+        }
+        return options.sorted()
+    }
 }
 
 /// Grows from the left-middle: right, up, and down share one spring progress.

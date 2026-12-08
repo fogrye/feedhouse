@@ -9,10 +9,42 @@ enum PlaybackPreferences {
     static let showTotalDurationKey = "playback.showTotalDuration"
     /// What the headphones' next and previous controls do; a `HeadphoneControls` raw value.
     static let headphoneControlsKey = "playback.headphoneControls"
+    /// Each podcast's own starting speed: JSON `[podcastGUID: Double]`. A podcast without an entry starts at the
+    /// default speed. Synced, since podcasts are named by `PodcastGUID`.
+    static let podcastRatesKey = "playback.podcastRates"
+    /// Whether the app learns a podcast's speed from the speeds the listener picks. Defaults to on.
+    static let learnsPodcastRatesKey = "playback.learnsPodcastRates"
+    /// The speeds recently settled on per podcast while learning: JSON `[podcastGUID: [PodcastSpeedChoice]]`.
+    /// Stays on this device.
+    static let podcastRateChoicesKey = "playback.podcastRateChoices"
 
     static func defaultRate(in defaults: UserDefaults = .standard) -> Double {
         let rate = defaults.double(forKey: defaultRateKey)
         return rate.isFinite && rate > 0 ? rate : 1
+    }
+
+    static func podcastRates(from data: Data?) -> [String: Double] {
+        guard let data, let rates = try? JSONDecoder().decode([String: Double].self, from: data) else { return [:] }
+        return rates.filter { $0.value.isFinite && $0.value > 0 }
+    }
+
+    static func podcastRates(in defaults: UserDefaults = .standard) -> [String: Double] {
+        podcastRates(from: defaults.data(forKey: podcastRatesKey))
+    }
+
+    static func setPodcastRates(_ rates: [String: Double], in defaults: UserDefaults = .standard) {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        defaults.set(try? encoder.encode(rates), forKey: podcastRatesKey)
+    }
+
+    /// The speed an episode of this podcast starts at: the podcast's own, else the default.
+    static func startRate(forPodcast podcastGUID: String?, in defaults: UserDefaults = .standard) -> Double {
+        podcastGUID.flatMap { podcastRates(in: defaults)[$0] } ?? defaultRate(in: defaults)
+    }
+
+    static func learnsPodcastRates(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: learnsPodcastRatesKey) as? Bool ?? true
     }
 
     static func headphoneControls(in defaults: UserDefaults = .standard) -> HeadphoneControls {
@@ -58,6 +90,8 @@ enum SyncedSettings {
         PlaybackPreferences.customRateKey,
         PlaybackPreferences.showTotalDurationKey,
         PlaybackPreferences.headphoneControlsKey,
+        PlaybackPreferences.podcastRatesKey,
+        PlaybackPreferences.learnsPodcastRatesKey,
         NotificationPreferences.enabledPodcastsKey,
     ]).union(DownloadPreferences.syncedKeys).union(GroupPreferences.syncedKeys)
 
@@ -83,6 +117,13 @@ enum SyncedSettings {
             }
             if moved { defaults.setSortedJSON(podcasts, forKey: key) }
         }
+        let rates = PlaybackPreferences.podcastRates(in: defaults)
+        var movedRates = rates
+        for (old, new) in changes {
+            guard let rate = movedRates.removeValue(forKey: old) else { continue }
+            if movedRates[new] == nil { movedRates[new] = rate }
+        }
+        if movedRates != rates { PlaybackPreferences.setPodcastRates(movedRates, in: defaults) }
         movePodcastsInGroups(changes, in: defaults)
     }
 

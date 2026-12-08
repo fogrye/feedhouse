@@ -30,6 +30,7 @@ final class PreviewContext {
     let discoverDirectory: DiscoverDirectory
     let backup: ICloudBackupService
     let transcripts: TranscriptService
+    let podcastSpeeds: PodcastSpeeds
     let morph: PlayerMorphCoordinator
     let podcast: StoredPodcast
     let episode: StoredEpisode
@@ -96,6 +97,7 @@ final class PreviewContext {
         self.library = library
         self.player = player
         self.groups = groups
+        podcastSpeeds = PodcastSpeeds(library: library, player: player, defaults: resources.defaults, isActive: { true })
         self.planner = planner
         self.downloads = downloads
         mediaCache = try MediaCache(
@@ -157,6 +159,7 @@ extension View {
             .environment(context.discoverDirectory)
             .environment(context.backup)
             .environment(context.transcripts)
+            .environment(context.podcastSpeeds)
             .environment(context.morph)
             .defaultAppStorage(context.defaults)
             .tint(AppTheme.primary)

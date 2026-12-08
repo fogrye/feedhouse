@@ -1166,7 +1166,7 @@ final class PlaybackControllerTests: XCTestCase {
         let fixture = try await makeFixture()
         let engine = ManualPlaybackEngine()
         var defaultRate = 1.5
-        let controller = PlaybackController(library: fixture.store, engine: engine, defaultRate: { defaultRate })
+        let controller = PlaybackController(library: fixture.store, engine: engine, defaultRate: { _ in defaultRate })
 
         controller.playEpisode(fixture.firstEpisode)
         XCTAssertEqual(controller.projection.playback.rate, 1.5)
@@ -1180,8 +1180,31 @@ final class PlaybackControllerTests: XCTestCase {
         XCTAssertEqual(controller.projection.playback.rate, 1.25)
         try await controller.flushPersistence()
 
-        let relaunched = PlaybackController(library: fixture.store, engine: ManualPlaybackEngine(), defaultRate: { 1 })
+        let relaunched = PlaybackController(library: fixture.store, engine: ManualPlaybackEngine(), defaultRate: { _ in 1 })
         XCTAssertEqual(relaunched.projection.playback.rate, 1.25, "a restored session keeps its speed")
+    }
+
+    @MainActor
+    func testNewEpisodeStartsAtItsPodcastSpeedAndReportsOnlyListenerChanges() async throws {
+        let fixture = try await makeFixture()
+        let controller = PlaybackController(
+            library: fixture.store, engine: ManualPlaybackEngine(),
+            defaultRate: { $0 == fixture.secondEpisode ? 1.5 : 1 }
+        )
+        var reports: [EpisodeID: [Double]] = [:]
+        controller.onRateChosen = { reports[$0, default: []].append($1) }
+
+        controller.playEpisode(fixture.firstEpisode)
+        XCTAssertEqual(controller.projection.playback.rate, 1)
+        controller.playEpisode(fixture.secondEpisode)
+        XCTAssertEqual(controller.projection.playback.rate, 1.5)
+        XCTAssertTrue(reports.isEmpty, "starting an episode isn't a listener's choice")
+
+        controller.setRate(2)
+        controller.setRate(2)
+        controller.setRate(0)
+
+        XCTAssertEqual(reports, [fixture.secondEpisode: [2]])
     }
 
     @MainActor

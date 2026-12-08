@@ -63,6 +63,7 @@ final class PodcastGUIDSettingsTests: XCTestCase {
         let group = PodcastGroup(name: "Mix", podcastGUIDs: ["old", "keep", "new"])
         defaults.set(GroupPreferences.encode([group]), forKey: GroupPreferences.groupsKey)
         defaults.set(GroupPreferences.encode(["old", "other"]), forKey: GroupPreferences.dismissedBannersKey)
+        PlaybackPreferences.setPodcastRates(["old": 1.5, "other": 2], in: defaults)
 
         SyncedSettings.movePodcastSettings(["old": "new"], in: defaults)
 
@@ -72,6 +73,7 @@ final class PodcastGUIDSettingsTests: XCTestCase {
             GroupPreferences.decodeStrings(defaults.data(forKey: GroupPreferences.dismissedBannersKey)),
             ["new", "other"]
         )
+        XCTAssertEqual(PlaybackPreferences.podcastRates(in: defaults), ["new": 1.5, "other": 2])
     }
 
     private func podcast(declaredGUID: String?) -> Podcast {

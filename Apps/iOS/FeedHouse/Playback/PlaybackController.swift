@@ -12,7 +12,7 @@ final class PlaybackController {
     private let mediaCache: MediaCache?
     private let engine: any PlaybackEngine
     let listeningStatistics: ListeningStatistics
-    private let defaultRate: () -> Double
+    private let defaultRate: (EpisodeID) -> Double
     private let now: () -> Date
     private weak var proxy: PlayerProxy?
     private weak var systemAudioBridge: SystemAudioBridge?
@@ -81,6 +81,8 @@ final class PlaybackController {
     private let persistence = PlaybackPersistence()
     private var errorRevision: UInt64 = 0
     var onCompanionClock: (() -> Void)?
+    /// The listener changed the speed while an episode was current; never called for start or restore.
+    var onRateChosen: ((EpisodeID, Double) -> Void)?
 
     private(set) var projection = PlayerControllerProjection(
         prepared: nil,
@@ -98,7 +100,7 @@ final class PlaybackController {
         mediaCache: MediaCache? = nil,
         engine: any PlaybackEngine,
         statistics: ListeningStatistics = ListeningStatistics(),
-        defaultRate: @escaping () -> Double = { 1 },
+        defaultRate: @escaping (EpisodeID) -> Double = { _ in 1 },
         now: @escaping () -> Date = Date.init
     ) {
         self.library = library
@@ -281,10 +283,12 @@ final class PlaybackController {
             return
         }
         statisticsCheckpoint()
+        let changed = rate != self.rate
         self.rate = rate
         engine.setRate(rate)
         persist()
         publish()
+        if changed, let current { onRateChosen?(current.episodeID, rate) }
     }
 
     func setSleepDuration(_ duration: TimeInterval) {
@@ -544,9 +548,10 @@ final class PlaybackController {
             if let enginePosition = engine.currentPosition() { updatePosition(enginePosition) }
             persistCheckpoint(.switchEpisode)
         }
-        // Speed belongs to the playback session: another episode starts at the default speed,
+        // Speed belongs to the playback session: another episode starts at its podcast's speed,
         // while retrying, replaying or restoring the same one keeps the speed chosen for it.
-        if !restoring, previous?.episodeID != source.episodeID, let defaultRate = Self.validRate(defaultRate()) {
+        if !restoring, previous?.episodeID != source.episodeID,
+           let defaultRate = Self.validRate(defaultRate(source.episodeID)) {
             rate = defaultRate
         }
         let interruptedCompleted = previous != nil

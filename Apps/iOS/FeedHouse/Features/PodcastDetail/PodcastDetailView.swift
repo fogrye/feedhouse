@@ -397,6 +397,10 @@ struct FollowingMenu: View {
             .accessibilityValue(notifies ? "On" : "Off")
             .accessibilityIdentifier("podcast.notifications.toggle")
             PodcastAutoDownloadToggle(podcastGUID: podcastGUID)
+            PodcastSpeedPicker(
+                podcastGUID: podcastGUID, title: "Playback Speed", accessibilityIdentifier: "podcast.playbackSpeed"
+            )
+            .tint(.primary)
             Divider()
             Button("Unfollow", systemImage: "minus.circle", role: .destructive) {
                 viewModel.unfollow(feedID, library: libraryStore,

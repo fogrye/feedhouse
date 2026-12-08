@@ -18,6 +18,7 @@ final class AppRuntime {
     let feedRefreshService: FeedRefreshService
     let notificationService: EpisodeNotificationService
     let maintenance: AppMaintenanceCoordinator
+    let podcastSpeeds: PodcastSpeeds
     let episodeActions: EpisodeActions
     let discoveryClients: DiscoveryClients
     let studioDirectory: StudioDirectory
@@ -40,6 +41,7 @@ final class AppRuntime {
         feedRefreshService: FeedRefreshService,
         notificationService: EpisodeNotificationService,
         maintenance: AppMaintenanceCoordinator,
+        podcastSpeeds: PodcastSpeeds,
         discoveryClients: DiscoveryClients,
         backupService: ICloudBackupService,
         transcriptService: TranscriptService,
@@ -73,6 +75,7 @@ final class AppRuntime {
         self.feedRefreshService = feedRefreshService
         self.notificationService = notificationService
         self.maintenance = maintenance
+        self.podcastSpeeds = podcastSpeeds
         self.discoveryClients = discoveryClients
         self.episodeActions = EpisodeActions(library: libraryStore, player: playerProxy)
         self.studioDirectory = StudioDirectory(client: discoveryClients.directory)
@@ -158,9 +161,13 @@ final class AppRuntime {
         let playbackController = PlaybackController(
             library: libraryStore, downloads: downloadService, mediaCache: playbackCache, engine: engine,
             statistics: statistics,
-            defaultRate: { PlaybackPreferences.defaultRate() }
+            defaultRate: { [libraryStore] episodeID in
+                PlaybackPreferences.startRate(forPodcast: libraryStore.podcast(feedID: episodeID.feedID)?.podcastGUID)
+            }
         )
         let playerProxy = PlayerProxy(controller: playbackController, artworkStore: artworkStore)
+        let podcastSpeeds = PodcastSpeeds(library: libraryStore, player: playerProxy)
+        playbackController.onRateChosen = { [weak podcastSpeeds] in podcastSpeeds?.rateChosen($1, in: $0) }
         // After the store opened and fixtures seeded: fixtures write groups into user defaults.
         let groupLibrary = GroupLibrary()
         let upNextPlanner = UpNextPlanner(groups: groupLibrary, library: libraryStore)
@@ -234,7 +241,7 @@ final class AppRuntime {
             groupLibrary: groupLibrary, upNextPlanner: upNextPlanner,
             playerProxy: playerProxy, systemAudioBridge: systemAudioBridge,
             feedRefreshService: feedRefreshService, notificationService: notificationService,
-            maintenance: maintenance, discoveryClients: discoveryClients,
+            maintenance: maintenance, podcastSpeeds: podcastSpeeds, discoveryClients: discoveryClients,
             backupService: backupService,
             transcriptService: TranscriptService(
                 store: TranscriptStore(
