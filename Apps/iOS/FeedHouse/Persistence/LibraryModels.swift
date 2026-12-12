@@ -261,6 +261,8 @@ struct PlaybackSessionState: Equatable, Sendable {
 /// screen only redraws for the slice it reads.
 struct LibrarySnapshot: Equatable, Sendable {
     let podcasts: [StoredPodcast]
+    /// Podcasts stored but not followed, by feed: what plays from them still shows their title and artwork.
+    let unfollowedPodcasts: [FeedID: StoredPodcast]
     let feedSchedules: [FeedID: FeedSchedule]
     let episodes: [StoredEpisode]
     let downloads: [EpisodeID: DownloadMetadata]
@@ -271,12 +273,14 @@ struct LibrarySnapshot: Equatable, Sendable {
     /// Derives the recent pool; build snapshots with this on the database actor. With `previousRecent` and
     /// `changedFeeds`, only those feeds' summaries are recomputed.
     init(
-        podcasts: [StoredPodcast], feedSchedules: [FeedID: FeedSchedule], episodes: [StoredEpisode],
+        podcasts: [StoredPodcast], unfollowedPodcasts: [FeedID: StoredPodcast] = [:],
+        feedSchedules: [FeedID: FeedSchedule], episodes: [StoredEpisode],
         downloads: [EpisodeID: DownloadMetadata], session: PlaybackSessionState,
         previousRecent: RecentEpisodes? = nil, changedFeeds: Set<FeedID>? = nil
     ) {
         self.init(
-            podcasts: podcasts, feedSchedules: feedSchedules, episodes: episodes, downloads: downloads,
+            podcasts: podcasts, unfollowedPodcasts: unfollowedPodcasts, feedSchedules: feedSchedules,
+            episodes: episodes, downloads: downloads,
             session: session, recent: RecentEpisodes(
                 podcasts: podcasts, episodes: episodes, session: session,
                 previous: previousRecent, changedFeeds: changedFeeds
@@ -286,10 +290,12 @@ struct LibrarySnapshot: Equatable, Sendable {
 
     /// Reassembles a snapshot from published slices without deriving the pool again.
     init(
-        podcasts: [StoredPodcast], feedSchedules: [FeedID: FeedSchedule], episodes: [StoredEpisode],
+        podcasts: [StoredPodcast], unfollowedPodcasts: [FeedID: StoredPodcast] = [:],
+        feedSchedules: [FeedID: FeedSchedule], episodes: [StoredEpisode],
         downloads: [EpisodeID: DownloadMetadata], session: PlaybackSessionState, recent: RecentEpisodes
     ) {
         self.podcasts = podcasts
+        self.unfollowedPodcasts = unfollowedPodcasts
         self.feedSchedules = feedSchedules
         self.episodes = episodes
         self.downloads = downloads
@@ -315,6 +321,7 @@ struct LibrarySnapshot: Equatable, Sendable {
 /// The slices of a snapshot that differ from the last published one; nil means unchanged.
 struct LibrarySnapshotChanges: Sendable {
     var podcasts: [StoredPodcast]?
+    var unfollowedPodcasts: [FeedID: StoredPodcast]?
     var feedSchedules: [FeedID: FeedSchedule]?
     var episodes: [StoredEpisode]?
     /// With `episodes`: the episodes that are new or differ, and those that are gone, so the store notifies only
@@ -326,7 +333,8 @@ struct LibrarySnapshotChanges: Sendable {
     var recent: RecentEpisodes?
 
     var isEmpty: Bool {
-        podcasts == nil && feedSchedules == nil && episodes == nil && downloads == nil && session == nil
+        podcasts == nil && unfollowedPodcasts == nil && feedSchedules == nil && episodes == nil && downloads == nil
+            && session == nil
             && recent == nil
     }
 
@@ -334,6 +342,7 @@ struct LibrarySnapshotChanges: Sendable {
     /// compared instead of the whole list.
     init(from old: LibrarySnapshot, to new: LibrarySnapshot, editedPositions: [Int]? = nil) {
         podcasts = new.podcasts == old.podcasts ? nil : new.podcasts
+        unfollowedPodcasts = new.unfollowedPodcasts == old.unfollowedPodcasts ? nil : new.unfollowedPodcasts
         feedSchedules = new.feedSchedules == old.feedSchedules ? nil : new.feedSchedules
         if let editedPositions, old.episodes.count == new.episodes.count {
             changedEpisodes = editedPositions

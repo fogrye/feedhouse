@@ -100,7 +100,7 @@ final class UpNextPlannerTests: XCTestCase {
     }
 
     @MainActor
-    func testTogglingAGroupOutTakesBackWhatItBroughtAndKeepsTheListenersEpisodes() async throws {
+    func testTogglingAGroupOutKeepsWhatItBroughtAsTheListeners() async throws {
         let app = try await Harness.make(self)
         let group = app.groups.createGroup(name: "Morning", podcastGUIDs: [app.tech.guid, app.news.guid])!
         // The listener's own: older than Tech's newest listened episode, so no group brings it.
@@ -112,11 +112,12 @@ final class UpNextPlannerTests: XCTestCase {
 
         app.planner.togglePlan(group.id)
         XCTAssertNil(app.planner.planPosition(of: group.id))
-        XCTAssertEqual(app.queue, [app.tech[4]])
+        XCTAssertEqual(app.queue, [app.tech[1], app.news[1], app.tech[2], app.tech[4]])
+        XCTAssertTrue(app.groups.plan.automaticEpisodeIDs.isEmpty)
     }
 
     @MainActor
-    func testClearingThePlanKeepsTheThenChoiceAndTakesBackTheGroupsEpisodes() async throws {
+    func testClearingThePlanKeepsTheThenChoiceAndTheGroupsEpisodes() async throws {
         let app = try await Harness.make(self)
         let group = app.groups.createGroup(name: "Morning", podcastGUIDs: [app.tech.guid, app.news.guid])!
         app.planner.addToPlan(group.id)
@@ -128,9 +129,9 @@ final class UpNextPlannerTests: XCTestCase {
         app.planner.clearPlan()
 
         XCTAssertEqual(app.groups.plan, UpNextPlan())
-        XCTAssertTrue(app.queue.isEmpty)
+        XCTAssertEqual(app.queue, [app.tech[1], app.news[1], app.tech[2]])
 
-        // Playing everything else, the same episodes stay: they are Everything else's now, below the row.
+        // Playing everything else, clearing keeps the Then choice and what Everything else brought.
         app.planner.addToPlan(group.id)
         app.planner.setAfterPlan(.playEverythingElse)
         app.planner.clearPlan()
@@ -154,7 +155,7 @@ final class UpNextPlannerTests: XCTestCase {
 
         let cleared = try XCTUnwrap(app.planner.clearPlan())
         XCTAssertNil(app.planner.clearPlan(), "With no plan there is nothing to undo")
-        XCTAssertEqual(app.queue, [app.extra[1]], "Only the listener's own episode stays")
+        XCTAssertEqual(app.queue, order, "Every episode stays, in its order")
 
         app.planner.restorePlan(cleared)
 
@@ -165,7 +166,7 @@ final class UpNextPlannerTests: XCTestCase {
     }
 
     @MainActor
-    func testRemovingTheOnlyGroupTakesBackItsEpisodes() async throws {
+    func testRemovingTheOnlyGroupKeepsItsEpisodes() async throws {
         let app = try await Harness.make(self)
         let group = app.groups.createGroup(name: "Morning", podcastGUIDs: [app.tech.guid, app.news.guid])!
         app.planner.addToPlan(group.id)
@@ -173,7 +174,7 @@ final class UpNextPlannerTests: XCTestCase {
         app.planner.removeFromPlan(group.id)
 
         XCTAssertTrue(app.groups.plan.groupIDs.isEmpty)
-        XCTAssertTrue(app.queue.isEmpty)
+        XCTAssertEqual(app.queue, [app.tech[1], app.news[1], app.tech[2]])
     }
 
     @MainActor

@@ -92,8 +92,8 @@ final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
         }
     }
 
-    /// The plan, including Stop after it, survives a relaunch; ✕ clears it with Undo, and ⋯ Clear Play Order takes the
-    /// groups' own episodes back out of Up Next, keeping the listener's.
+    /// The plan, including Stop after it, survives a relaunch; ✕ and ⋯ Clear Play Order deselect the groups and keep
+    /// every episode in Up Next, and ✕ offers Undo.
     @MainActor
     func testWhatHappensToThePlanAfterARelaunchAndWhenItIsCleared() {
         launchGroups("--feedhouse-groups-plan")
@@ -121,7 +121,7 @@ final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
             XCTAssertTrue(clearPlanButton.exists)
         }
 
-        step("✕ clears the plan, and Undo puts it back with Stop after it") {
+        step("✕ clears the plan and keeps its episodes, and Undo puts it back with Stop after it") {
             revealHorizontally(clearPlanButton, atY: groupsBarMidY)
             clearPlanButton.tap()
             let toast = element("queue.plan.undoToast")
@@ -129,6 +129,8 @@ final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
             XCTAssertTrue(app.staticTexts["Play order cleared"].exists)
             XCTAssertTrue(clearPlanButton.waitForNonExistence(timeout: 5), "✕ leaves with the plan")
             XCTAssertFalse(chip("Tech News").isSelected)
+            // Stop after the plan left the listener's three out of the count; without a plan every episode counts.
+            waitForLabel(app.staticTexts["queue.subtitle"], equalTo: "11 episodes · 8 h 24 m")
             element("queue.plan.undoToast.undo").tap()
             waitForLabel(app.staticTexts["queue.subtitle"], equalTo: "8 episodes · 6 h 13 m")
             waitForSelection(chip("Tech News"), true)
@@ -136,21 +138,16 @@ final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
             XCTAssertTrue(clearPlanButton.waitForExistence(timeout: 5))
         }
 
-        step("Clear Play Order in ⋯ clears the plan and takes the groups' episodes back, keeping the listener's") {
-            // Stopping after the plan left only the listener's entries under Not in your plan.
-            let before = queueSequence()
-            let listeners = Set(before.drop { $0 != "section:notInPlan" }.filter { $0.hasPrefix("row:") })
-            XCTAssertEqual(listeners.count, 3, "\(before)")
+        step("Clear Play Order in ⋯ clears the plan and keeps every episode in Up Next") {
             app.buttons["queue.more"].tap()
             let clear = app.buttons["queue.clearPlan"]
             XCTAssertTrue(clear.waitForExistence(timeout: 5), "Missing Clear Play Order")
             clear.tap()
             XCTAssertTrue(clearPlanButton.waitForNonExistence(timeout: 5), "✕ leaves with the plan")
             XCTAssertFalse(chip("Tech News").isSelected)
-            waitForLabel(app.staticTexts["queue.subtitle"], equalTo: "3 episodes · 2 h 11 m")
+            waitForLabel(app.staticTexts["queue.subtitle"], equalTo: "11 episodes · 8 h 24 m")
             let sequence = queueSequence()
             XCTAssertTrue(sequence.filter { $0.hasPrefix("section:") }.isEmpty, "\(sequence)")
-            XCTAssertEqual(Set(sequence.filter { $0.hasPrefix("row:") }), listeners)
         }
 
         step("Clearing Up Next leaves an empty Up Next without the groups bar") {

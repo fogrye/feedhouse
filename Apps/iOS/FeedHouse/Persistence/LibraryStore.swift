@@ -25,6 +25,7 @@ final class LibraryStore {
     // ignored by the macro and notified by hand: the database already decided what changed, so the macro's
     // own equality check on every assignment would only repeat that work on the main actor.
     @ObservationIgnored private var podcastsStorage: [StoredPodcast]
+    @ObservationIgnored private var unfollowedPodcastsStorage: [FeedID: StoredPodcast]
     @ObservationIgnored private var feedSchedulesStorage: [FeedID: FeedSchedule]
     @ObservationIgnored private var episodesStorage: [StoredEpisode]
     @ObservationIgnored private var downloadsStorage: [EpisodeID: DownloadMetadata]
@@ -98,8 +99,8 @@ final class LibraryStore {
     /// The whole library. Reading it observes every slice, so screens should read the slices they need.
     var snapshot: LibrarySnapshot {
         LibrarySnapshot(
-            podcasts: podcasts, feedSchedules: feedSchedules, episodes: allEpisodes,
-            downloads: downloads, session: session, recent: recent
+            podcasts: podcasts, unfollowedPodcasts: unfollowedPodcasts, feedSchedules: feedSchedules,
+            episodes: allEpisodes, downloads: downloads, session: session, recent: recent
         )
     }
     /// Bumps with every published change, so screens can cache what they derive from the library.
@@ -120,6 +121,7 @@ final class LibraryStore {
         self.reader = reader
         self.storeURL = storeURL
         podcastsStorage = snapshot.podcasts
+        unfollowedPodcastsStorage = snapshot.unfollowedPodcasts
         feedSchedulesStorage = snapshot.feedSchedules
         episodesStorage = snapshot.episodes
         downloadsStorage = snapshot.downloads
@@ -181,6 +183,9 @@ final class LibraryStore {
         if let podcasts = changes.podcasts {
             guidChanges = Self.podcastGUIDChanges(from: podcastsStorage, to: podcasts)
             withMutation(keyPath: \.podcasts) { podcastsStorage = podcasts }
+        }
+        if let unfollowed = changes.unfollowedPodcasts {
+            withMutation(keyPath: \.unfollowedPodcasts) { unfollowedPodcastsStorage = unfollowed }
         }
         if let feedSchedules = changes.feedSchedules {
             withMutation(keyPath: \.feedSchedules) { feedSchedulesStorage = feedSchedules }
@@ -250,6 +255,17 @@ final class LibraryStore {
 
     func podcast(feedID: FeedID) -> StoredPodcast? {
         podcasts.first { $0.feedID == feedID }
+    }
+
+    /// Podcasts stored but not followed (unfollowed, or previewed and played), by feed.
+    var unfollowedPodcasts: [FeedID: StoredPodcast] {
+        access(keyPath: \.unfollowedPodcasts)
+        return unfollowedPodcastsStorage
+    }
+
+    /// The podcast an episode belongs to, followed or not: for showing what plays, not for deciding what's followed.
+    func storedPodcast(feedID: FeedID) -> StoredPodcast? {
+        podcast(feedID: feedID) ?? unfollowedPodcasts[feedID]
     }
 
     func podcast(url: URL) -> StoredPodcast? {
@@ -338,6 +354,11 @@ final class LibraryStore {
 
     func follow(_ podcast: Podcast) async throws -> FollowOutcome {
         try await submit { try $0.follow(podcast) }.value
+    }
+
+    /// Stores a previewed podcast without following it, so its episodes can play; returns its feed ID.
+    func storePreview(_ podcast: Podcast) async throws -> FeedID {
+        try await submit { try $0.storePreview(podcast) }.value
     }
 
 

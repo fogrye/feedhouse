@@ -291,19 +291,23 @@ struct PodcastDetailView: View {
                                            description: Text("This podcast has no episodes yet."))
                 } else {
                     ForEach(viewModel.previewEpisodes(podcast), id: \.guid) { episode in
-                        NavigationLink {
-                            PodcastPreviewEpisodeDetailView(podcast: podcast, episode: episode)
-                        } label: {
-                            EpisodeRow(
-                                title: episode.title,
-                                subtitle: previewEpisodeMetadata(episode),
-                                artworkURL: episode.artworkURL ?? podcast.artworkURL,
-                                state: .available,
-                                showsAction: false
-                            )
+                        HStack(spacing: 0) {
+                            NavigationLink {
+                                PodcastPreviewEpisodeDetailView(podcast: podcast, episode: episode, viewModel: viewModel)
+                            } label: {
+                                EpisodeRow(
+                                    title: episode.title,
+                                    subtitle: previewEpisodeMetadata(episode),
+                                    artworkURL: episode.artworkURL ?? podcast.artworkURL,
+                                    state: .available,
+                                    showsAction: false
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("podcast.preview.episode")
+                            PreviewEpisodePlayButton(podcast: podcast, episode: episode, viewModel: viewModel)
+                                .padding(.trailing, 8)
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("podcast.preview.episode")
                         Divider().padding(.leading, 88)
                     }
                 }
@@ -317,6 +321,11 @@ struct PodcastDetailView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text("Try again before leaving this preview.")
+        }
+        .alert("Couldn’t Play Episode", isPresented: $viewModel.previewPlaybackFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Try again.")
         }
     }
 
@@ -646,9 +655,34 @@ private func previewEpisodeMetadata(_ episode: Episode) -> String? {
     return parts.isEmpty ? nil : parts.joined(separator: " · ")
 }
 
-private struct PodcastPreviewEpisodeDetailView: View {
+/// Plays or pauses an episode of a podcast that isn't followed. Reads the player on its own, so playback changes
+/// redraw only the button.
+private struct PreviewEpisodePlayButton: View {
+    @Environment(LibraryStore.self) private var libraryStore
+    @Environment(PlayerProxy.self) private var player
     let podcast: Podcast
     let episode: Episode
+    let viewModel: PodcastDetailViewModel
+
+    var body: some View {
+        let state: EpisodeRowState = viewModel.isPlayingPreview(episode, player: player) ? .playing(progress: 0) : .available
+        Button {
+            viewModel.playPreview(episode, of: podcast, library: libraryStore, player: player)
+        } label: {
+            EpisodeRowActionLabel(state: state)
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel("\(state.actionLabel) \(episode.title)")
+        .accessibilityIdentifier("podcast.preview.episode.play")
+    }
+}
+
+private struct PodcastPreviewEpisodeDetailView: View {
+    @Environment(LibraryStore.self) private var libraryStore
+    @Environment(PlayerProxy.self) private var player
+    let podcast: Podcast
+    let episode: Episode
+    let viewModel: PodcastDetailViewModel
     @AppStorage(DurationDisplayStyle.storageKey)
     private var durationDisplayStyleRawValue = DurationDisplayStyle.hoursMinutesSeconds.rawValue
 
@@ -678,6 +712,19 @@ private struct PodcastPreviewEpisodeDetailView: View {
                     }
                 }
 
+                Button {
+                    viewModel.playPreview(episode, of: podcast, library: libraryStore, player: player)
+                } label: {
+                    Text(viewModel.isPlayingPreview(episode, player: player) ? "Pause" : "Play")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 48)
+                        .background(Color.accentColor, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 18)
+                .accessibilityIdentifier("podcast.preview.episode.detail.play")
                 if let notes = episode.description, !notes.isEmpty {
                     EpisodeAboutSection(notes: notes)
                         .padding(.top, 22)

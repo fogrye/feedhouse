@@ -63,6 +63,30 @@ final class AddPodcastUITests: FeedHouseUITestCase, @unchecked Sendable {
         XCTAssertEqual(search.value as? String, "Atlas")
     }
 
+    /// An episode of a podcast that isn't followed plays from its row, and the podcast stays unfollowed.
+    @MainActor
+    func testUnfollowedPodcastsEpisodePlaysWithoutFollowing() {
+        launch(scenario: "directorySearch")
+        let search = openFindPodcasts()
+        search.tap()
+        search.typeText("Atlas\n")
+        let result = app.buttons["directory.result.atlas"]
+        XCTAssertTrue(result.waitForExistence(timeout: 5))
+        result.tap()
+
+        let play = app.buttons["podcast.preview.episode.play"]
+        XCTAssertTrue(play.waitForExistence(timeout: 5))
+        XCTAssertEqual(play.label, "Play First Coordinates")
+        play.tap()
+
+        XCTAssertTrue(app.buttons["player.mini"].wait(
+            for: \.label, toEqual: "First Coordinates, Atlas Signals", timeout: 5
+        ))
+        XCTAssertTrue(play.wait(for: \.label, toEqual: "Pause First Coordinates", timeout: 5))
+        XCTAssertTrue(app.buttons["podcast.follow"].exists, "Playing doesn't follow the podcast")
+        attachScreenshot(named: "Unfollowed episode playing")
+    }
+
     @MainActor
     func testFollowingPreviewOpensDetailAndBackRetainsQuery() {
         launch(scenario: "directorySearch")

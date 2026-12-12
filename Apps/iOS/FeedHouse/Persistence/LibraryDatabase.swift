@@ -130,6 +130,7 @@ actor LibraryDatabase {
                 account.needsFullRepair = true
                 changed = true
             }
+            // A previewed podcast (revision -1) was never followed here, so it isn't an unfollow.
             for podcast in podcasts where !podcast.isSubscribed && podcast.localSubscriptionRevision == 0 {
                 podcast.localSubscriptionRevision = 1
                 podcast.localSubscriptionChangedAt = markers.first {
@@ -434,7 +435,9 @@ actor LibraryDatabase {
                 && $0.domainRaw == GPodderSyncDomain.subscriptions.rawValue
                 && $0.entityID == record.feedID }
         if pending.isEmpty {
-            if previous != incoming && !(previous == nil && !record.isSubscribed) {
+            // A podcast only previewed here (revision -1) takes the server's word, as one never stored would.
+            if previous != incoming
+                && !(previous == nil && !record.isSubscribed && record.localSubscriptionRevision >= 0) {
                 record.isSubscribed = incoming
                 if incoming { record.notificationBaselineReady = false }
                 else { try suppressNotifications(feedID: record.feedID) }
@@ -498,7 +501,7 @@ actor LibraryDatabase {
         for podcast in podcasts {
             let onServer = serverURLs.contains(podcast.requestedURL)
                 || serverURLs.contains(podcast.effectiveURL)
-            if !podcast.isSubscribed && podcast.localSubscriptionRevision == 0 && onServer {
+            if !podcast.isSubscribed && podcast.localSubscriptionRevision <= 0 && onServer {
                 podcast.isSubscribed = true
                 podcast.notificationBaselineReady = false
             }
@@ -733,6 +736,8 @@ actor LibraryDatabase {
                 )
             }
             existing.isSubscribed = true
+            // A previewed podcast's first follow counts from zero, like a podcast never stored.
+            if existing.localSubscriptionRevision < 0 { existing.localSubscriptionRevision = 0 }
             existing.podcastGUID = podcast.guid
             existing.notificationBaselineReady = false
             existing.nextFeedAttemptAt = nil
@@ -764,40 +769,17 @@ actor LibraryDatabase {
     /// `feedID` keeps the iPhone's ID for a podcast the watch follows from its catalog. `appending` adds an
     /// older page of episodes after those already stored instead of reordering the feed around it.
     func follow(_ podcast: Podcast, feedID: String? = nil, appending: Bool = false) throws -> FollowOutcome {
-        guard let requestedURL = FeedURLNormalizer.normalize(podcast.requestedURL),
-              let effectiveURL = FeedURLNormalizer.normalize(podcast.effectiveURL)
-        else {
-            throw LibraryStoreError.invalidFeedURL
-        }
-
-        let aliases = Set([requestedURL.absoluteString, effectiveURL.absoluteString])
-        let addresses = Array(aliases)
-        // Fetched by predicate: the alias table holds one row per episode as well.
-        let known = try fetch(FetchDescriptor<SchemaV6.StoredURLAliasRecord>(
-            predicate: #Predicate { $0.kindRaw == "feed" && addresses.contains($0.normalizedURL) }
-        ), in: context)
-        let aliasTargets = Set(known.map(\.targetID))
-        let podcasts = try fetch(FetchDescriptor<StoredPodcastRecord>(), in: context)
+        let target = try feedTarget(for: podcast)
         let follow = followRecord(
             for: podcast,
-            requestedURL: requestedURL,
-            effectiveURL: effectiveURL,
-            matching: aliases.union(podcasts.filter { aliasTargets.contains($0.feedID) }
-                .map(\.requestedURL)),
-            in: podcasts,
+            requestedURL: target.requestedURL,
+            effectiveURL: target.effectiveURL,
+            matching: target.aliases,
+            in: target.podcasts,
             feedID: feedID
         )
         let record = follow.record
-        Self.assign(\.title, podcast.title, to: record)
-        Self.assign(\.author, podcast.author, to: record)
-        Self.assign(\.podcastDescription, podcast.description, to: record)
-        Self.assign(\.artworkURL, podcast.artworkURL?.absoluteString, to: record)
-        Self.assign(\.websiteURL, podcast.websiteURL?.absoluteString, to: record)
-        Self.assign(\.categoriesData, try JSONEncoder().encode(podcast.categories), to: record)
-        Self.assign(\.copyright, podcast.copyright, to: record)
-        try insertAlias(kind: "feed", url: requestedURL, feedID: nil, target: record.feedID)
-        try insertAlias(kind: "feed", url: effectiveURL, feedID: nil, target: record.feedID)
-        try upsert(podcast.episodes, feedID: record.feedID, language: podcast.language, appending: appending)
+        try writeFeed(podcast, to: record, target: target, appending: appending)
         let syncNeeded: Bool
         if case .followed = follow.outcome {
             syncNeeded = try upsertSyncMarker(domain: .subscriptions, entityID: record.feedID)
@@ -809,6 +791,83 @@ actor LibraryDatabase {
             syncRequests.append(LibrarySyncRequest(domain: .subscriptions))
         }
         return follow.outcome
+    }
+
+    /// Stores a podcast the listener previews without following it, so its episodes can play: an unfollowed record
+    /// (revision -1: never followed here, so sync doesn't take it for an unfollow) with the feed's episodes, or the
+    /// podcast's existing record. Following it later keeps the record, so the listening carries over.
+    func storePreview(_ podcast: Podcast) throws -> FeedID {
+        let target = try feedTarget(for: podcast)
+        let record: StoredPodcastRecord
+        if let existing = target.podcasts.first(where: {
+            target.aliases.contains($0.requestedURL) || target.aliases.contains($0.effectiveURL)
+        }) {
+            if existing.isSubscribed { return FeedID(rawValue: existing.feedID) }
+            record = existing
+        } else {
+            record = StoredPodcastRecord(
+                feedID: UUID().uuidString.lowercased(),
+                requestedURL: target.requestedURL.absoluteString,
+                effectiveURL: target.effectiveURL.absoluteString,
+                title: podcast.title,
+                author: podcast.author,
+                podcastDescription: podcast.description,
+                artworkURL: podcast.artworkURL?.absoluteString,
+                followedOrder: (target.podcasts.map(\.followedOrder).max() ?? -1) + 1,
+                isSubscribed: false
+            )
+            record.localSubscriptionRevision = -1
+            record.podcastGUID = podcast.guid
+            context.insert(record)
+        }
+        try writeFeed(podcast, to: record, target: target, appending: false)
+        try saveAndPublish()
+        return FeedID(rawValue: record.feedID)
+    }
+
+    private struct FeedTarget {
+        let requestedURL: URL
+        let effectiveURL: URL
+        /// The feed's addresses and those of records an alias points to: a record matching any is this podcast's.
+        let aliases: Set<String>
+        let podcasts: [StoredPodcastRecord]
+    }
+
+    private func feedTarget(for podcast: Podcast) throws -> FeedTarget {
+        guard let requestedURL = FeedURLNormalizer.normalize(podcast.requestedURL),
+              let effectiveURL = FeedURLNormalizer.normalize(podcast.effectiveURL)
+        else {
+            throw LibraryStoreError.invalidFeedURL
+        }
+        let aliases = Set([requestedURL.absoluteString, effectiveURL.absoluteString])
+        let addresses = Array(aliases)
+        // Fetched by predicate: the alias table holds one row per episode as well.
+        let known = try fetch(FetchDescriptor<SchemaV6.StoredURLAliasRecord>(
+            predicate: #Predicate { $0.kindRaw == "feed" && addresses.contains($0.normalizedURL) }
+        ), in: context)
+        let aliasTargets = Set(known.map(\.targetID))
+        let podcasts = try fetch(FetchDescriptor<StoredPodcastRecord>(), in: context)
+        return FeedTarget(
+            requestedURL: requestedURL, effectiveURL: effectiveURL,
+            aliases: aliases.union(podcasts.filter { aliasTargets.contains($0.feedID) }.map(\.requestedURL)),
+            podcasts: podcasts
+        )
+    }
+
+    /// The feed's metadata, addresses and episodes, written to its record.
+    private func writeFeed(
+        _ podcast: Podcast, to record: StoredPodcastRecord, target: FeedTarget, appending: Bool
+    ) throws {
+        Self.assign(\.title, podcast.title, to: record)
+        Self.assign(\.author, podcast.author, to: record)
+        Self.assign(\.podcastDescription, podcast.description, to: record)
+        Self.assign(\.artworkURL, podcast.artworkURL?.absoluteString, to: record)
+        Self.assign(\.websiteURL, podcast.websiteURL?.absoluteString, to: record)
+        Self.assign(\.categoriesData, try JSONEncoder().encode(podcast.categories), to: record)
+        Self.assign(\.copyright, podcast.copyright, to: record)
+        try insertAlias(kind: "feed", url: target.requestedURL, feedID: nil, target: record.feedID)
+        try insertAlias(kind: "feed", url: target.effectiveURL, feedID: nil, target: record.feedID)
+        try upsert(podcast.episodes, feedID: record.feedID, language: podcast.language, appending: appending)
     }
 
     func setQueue(_ episodeIDs: [EpisodeID]) throws {
@@ -1716,9 +1775,10 @@ actor LibraryDatabase {
         #if DEBUG
         work.snapshotRebuilds += 1
         #endif
-        let podcastRecords = try fetch(FetchDescriptor<StoredPodcastRecord>(), in: context).filter(\.isSubscribed)
+        let allPodcastRecords = try fetch(FetchDescriptor<StoredPodcastRecord>(), in: context)
         let playback = try fetch(FetchDescriptor<StoredPlaybackRecord>(), in: context).first
-        let (podcasts, feedSchedules) = Self.podcastSlices(podcastRecords)
+        let (podcasts, feedSchedules) = Self.podcastSlices(allPodcastRecords.filter(\.isSubscribed))
+        let unfollowedPodcasts = Self.unfollowedPodcasts(allPodcastRecords)
 
         let sortedRecords = Self.sortedEpisodeRecords(episodeRecords)
         let episodes = sortedRecords.map(Self.storedEpisode)
@@ -1738,6 +1798,7 @@ actor LibraryDatabase {
 
         return (LibrarySnapshot(
             podcasts: podcasts,
+            unfollowedPodcasts: unfollowedPodcasts,
             feedSchedules: feedSchedules,
             episodes: episodes,
             downloads: downloads,
@@ -1815,9 +1876,10 @@ actor LibraryDatabase {
         pendingEpisodeIndex = index
         // Positions only hold when no feed was rebuilt; otherwise the diff compares the whole list.
         pendingEditedPositions = rebuiltFeeds.isEmpty ? editedPositions : nil
-        let (podcasts, feedSchedules) = podcastsChanged
-            ? Self.podcastSlices(try fetch(FetchDescriptor<StoredPodcastRecord>(), in: context).filter(\.isSubscribed))
-            : (snapshot.podcasts, snapshot.feedSchedules)
+        let podcastRecords = podcastsChanged ? try fetch(FetchDescriptor<StoredPodcastRecord>(), in: context) : nil
+        let (podcasts, feedSchedules) = podcastRecords.map { Self.podcastSlices($0.filter(\.isSubscribed)) }
+            ?? (snapshot.podcasts, snapshot.feedSchedules)
+        let unfollowedPodcasts = podcastRecords.map(Self.unfollowedPodcasts) ?? snapshot.unfollowedPodcasts
         let playback = try fetch(FetchDescriptor<StoredPlaybackRecord>(), in: context).first
         let queue = try fetch(FetchDescriptor<StoredEpisodeRecord>(
             predicate: #Predicate { $0.queuePosition != nil }
@@ -1845,6 +1907,7 @@ actor LibraryDatabase {
             .symmetricDifference(session.scheduledEpisodeIDs).map(\.feedID))
         return LibrarySnapshot(
             podcasts: podcasts,
+            unfollowedPodcasts: unfollowedPodcasts,
             feedSchedules: feedSchedules,
             episodes: episodes,
             downloads: downloads,
@@ -1876,6 +1939,13 @@ actor LibraryDatabase {
              FeedSchedule(lastCheckedAt: $0.lastFeedCheckedAt, nextAttemptAt: $0.nextFeedAttemptAt))
         }, uniquingKeysWith: { first, _ in first })
         return (podcasts, schedules)
+    }
+
+    /// Podcasts stored but not followed (unfollowed, or only previewed), so their episodes still show the
+    /// podcast's title and artwork when they play.
+    private static func unfollowedPodcasts(_ records: [StoredPodcastRecord]) -> [FeedID: StoredPodcast] {
+        Dictionary(records.filter { !$0.isSubscribed }.map { (FeedID(rawValue: $0.feedID), storedPodcast($0)) },
+                   uniquingKeysWith: { first, _ in first })
     }
 
     private static func sortedEpisodeRecords(_ records: [StoredEpisodeRecord]) -> [StoredEpisodeRecord] {

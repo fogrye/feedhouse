@@ -247,6 +247,13 @@ final class QueueUITests: FeedHouseUITestCase, @unchecked Sendable {
             object: selectedChapter
         )
         XCTAssertEqual(XCTWaiter.wait(for: [selectedChapterIsHittable], timeout: 5), .completed)
+        // The active chapter sits third from the top: two earlier chapters show above it, and none before those.
+        let twoBefore = app.buttons["player.chapter.7"]
+        XCTAssertTrue(twoBefore.isHittable)
+        XCTAssertLessThan(twoBefore.frame.minY, selectedChapter.frame.minY)
+        XCTAssertGreaterThanOrEqual(twoBefore.frame.minY, rows.frame.minY - 2)
+        XCTAssertLessThan(twoBefore.frame.minY, rows.frame.minY + twoBefore.frame.height)
+        XCTAssertFalse(app.buttons["player.chapter.6"].isHittable)
         attachScreenshot(named: "24 chapter picker selected marker")
 
         let firstChapter = app.buttons["player.chapter.0"]

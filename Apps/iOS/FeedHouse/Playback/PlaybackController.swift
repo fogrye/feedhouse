@@ -1392,7 +1392,7 @@ final class PlaybackController {
 
     private func queueRow(for episodeID: EpisodeID) -> QueueRowProjection? {
         guard let episode = library.episode(id: episodeID) else { return nil }
-        let podcast = library.podcast(feedID: episodeID.feedID)
+        let podcast = library.storedPodcast(feedID: episodeID.feedID)
         return QueueRowProjection(
             episodeID: episodeID,
             title: episode.title,
@@ -1403,7 +1403,7 @@ final class PlaybackController {
 
     private func source(for episodeID: EpisodeID) -> PlaybackSource? {
         guard let episode = library.episode(id: episodeID) else { return nil }
-        let podcast = library.podcast(feedID: episodeID.feedID)
+        let podcast = library.storedPodcast(feedID: episodeID.feedID)
         return PlaybackSource(
             episodeID: episodeID,
             title: episode.title,

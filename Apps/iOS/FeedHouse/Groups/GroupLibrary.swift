@@ -177,6 +177,8 @@ final class GroupLibrary {
         result.automaticEpisodeIDs = plan.automaticEpisodeIDs.filter { seenAutomatic.insert($0).inserted }
         var seenRemoved = Set<EpisodeID>()
         result.removedEpisodeIDs = plan.removedEpisodeIDs.filter { seenRemoved.insert($0).inserted }
+        var seenFollowed = Set<EpisodeID>()
+        result.followedEpisodeIDs = plan.followedEpisodeIDs.filter { seenFollowed.insert($0).inserted }
         var seenCatchUps = Set<FeedID>()
         result.catchUps = plan.catchUps.filter { seenCatchUps.insert($0.feedID).inserted }
         return result

@@ -15,6 +15,10 @@ final class PodcastDetailViewModel {
     var showsStudio = false
     var showsAbout = false
     var showsAddToGroup = false
+    /// The previewed podcast's feed, once playing one of its episodes stored it (unfollowed).
+    private(set) var previewFeedID: FeedID?
+    private var isStoringPreview = false
+    var previewPlaybackFailed = false
 
     /// The feed's latest episodes, read by ID so the page redraws only when one of them changes.
     static func latestEpisodes(for feedID: FeedID, in library: LibraryStore) -> [StoredEpisode] {
@@ -52,6 +56,37 @@ final class PodcastDetailViewModel {
             } catch {
                 followFailed = true
             }
+        }
+    }
+
+    /// Plays or pauses an episode of a podcast that isn't followed. The first play stores the podcast unfollowed, so
+    /// the player can resolve its episodes; following it later keeps what was listened to.
+    func playPreview(_ episode: Episode, of podcast: Podcast, library: LibraryStore, player: PlayerProxy) {
+        if let previewFeedID {
+            return player.playOrToggle(EpisodeID(feedID: previewFeedID, guid: episode.guid))
+        }
+        guard !isStoringPreview else { return }
+        isStoringPreview = true
+        Task {
+            defer { isStoringPreview = false }
+            do {
+                let feedID = try await library.storePreview(podcast)
+                previewFeedID = feedID
+                player.playEpisode(EpisodeID(feedID: feedID, guid: episode.guid))
+            } catch {
+                previewPlaybackFailed = true
+            }
+        }
+    }
+
+    /// Whether a previewed episode is the one loading or playing.
+    func isPlayingPreview(_ episode: Episode, player: PlayerProxy) -> Bool {
+        guard let previewFeedID,
+              player.playback.identity?.episodeID == EpisodeID(feedID: previewFeedID, guid: episode.guid)
+        else { return false }
+        switch player.playback.state {
+        case .loading, .playing, .buffering: return true
+        case .idle, .paused, .failed: return false
         }
     }
 

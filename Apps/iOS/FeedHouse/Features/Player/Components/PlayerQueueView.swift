@@ -419,11 +419,11 @@ private struct PlayerChaptersList: View, Equatable {
                 .onAppear {
                     Task { @MainActor in
                         await Task.yield()
-                        scroll.scrollTo(activeIndex, anchor: .center)
+                        scroll.scrollTo(Self.scrollTarget(for: activeIndex), anchor: .top)
                     }
                 }
                 .onChange(of: activeIndex) { _, index in
-                    withAnimation { scroll.scrollTo(index, anchor: .center) }
+                    withAnimation { scroll.scrollTo(Self.scrollTarget(for: index), anchor: .top) }
                 }
             }
         }
@@ -434,6 +434,14 @@ private struct PlayerChaptersList: View, Equatable {
                 .allowsHitTesting(false)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    /// The row pinned to the top: the active chapter follows at most `previousChaptersShown` earlier ones, so the
+    /// listener sees what came before without the active chapter drifting to the middle.
+    static let previousChaptersShown = 2
+
+    static func scrollTarget(for activeIndex: Int) -> Int {
+        max(0, activeIndex - previousChaptersShown)
     }
 
     private func chapterRow(_ index: Int) -> some View {

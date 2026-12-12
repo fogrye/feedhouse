@@ -69,6 +69,23 @@ final class LibraryWorkTests: XCTestCase {
         XCTAssertLessThan(work.savedModels, 10)
     }
 
+    /// Playing a previewed podcast stores it once, as a patch; previewing it again writes nothing.
+    @MainActor
+    func testStoringAPreviewPatchesTheSnapshotAndAgainWritesNothing() async throws {
+        let (store, _) = try await library(episodes: 300)
+        let preview = podcast("preview", guids: (0..<50).map { "p\($0)" })
+        let feedID = try await store.storePreview(preview)
+        let first = await store.work()
+        XCTAssertEqual(first.snapshotRebuilds, 0)
+        await store.resetWork()
+
+        let previewedAgain = try await store.storePreview(preview)
+        XCTAssertEqual(previewedAgain, feedID)
+        let again = await store.work()
+        XCTAssertEqual(again.snapshotRebuilds, 0)
+        XCTAssertEqual(again.savedModels, 0)
+    }
+
     /// An unchanged feed whose episodes carry chapters and transcript links rewrites none of them.
     @MainActor
     func testUnchangedRefreshWithChaptersWritesNothing() async throws {

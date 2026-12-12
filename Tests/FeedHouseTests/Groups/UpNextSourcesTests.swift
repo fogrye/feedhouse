@@ -439,12 +439,95 @@ final class UpNextSourcesTests: XCTestCase {
         XCTAssertEqual(app.queue.first, app.tech[1])
 
         let previous = try XCTUnwrap(app.planner.clearPlan())
-        XCTAssertFalse(app.queue.contains(app.tech[1]))
+        // Clearing deselects the group; its episodes stay, now the listener's.
+        XCTAssertTrue(app.queue.contains(app.tech[1]))
+        XCTAssertFalse(app.groups.plan.automaticEpisodeIDs.contains(app.tech[2]))
         app.planner.restorePlan(previous)
 
-        // t1 is started, so no source would bring it again as a new episode.
+        // t1 is started, so no source would bring it again as a new episode; Undo gives both back to the group.
         XCTAssertTrue(app.queue.contains(app.tech[1]))
         XCTAssertTrue(app.queue.contains(app.tech[2]))
+        XCTAssertTrue(Set(app.groups.plan.automaticEpisodeIDs).isSuperset(of: [app.tech[1], app.tech[2]]))
+    }
+
+    @MainActor
+    func testClearingThePlayOrderKeepsEveryEpisodeInUpNextInItsOrder() async throws {
+        let app = try await Harness.make(self)
+        let tech = app.groups.createGroup(name: "Tech", podcastGUIDs: [app.tech.guid])!
+        let news = app.groups.createGroup(name: "News", podcastGUIDs: [app.news.guid])!
+        app.planner.addToPlan(tech.id)
+        app.planner.addToPlan(news.id)
+        app.player.addToQueue(app.extra[2])
+        let queued = app.queue
+        XCTAssertEqual(Set(queued), [app.tech[1], app.tech[2], app.news[1], app.extra[2]])
+
+        app.planner.clearPlan()
+        app.planner.reconcile()
+
+        XCTAssertEqual(app.queue, queued)
+        XCTAssertTrue(app.groups.plan.groupIDs.isEmpty)
+        XCTAssertTrue(app.groups.plan.automaticEpisodeIDs.isEmpty)
+        // No group brings anything any more: a new Tech episode waits in New Releases.
+        let fresh = try await app.refresh(app.tech, adding: "t9", daysAfterBase: 1)
+        XCTAssertFalse(app.queue.contains(fresh))
+    }
+
+    @MainActor
+    func testUnselectingAGroupWhileUpNextStopsKeepsItsEpisodes() async throws {
+        let app = try await Harness.make(self)
+        let group = app.groups.createGroup(name: "Tech", podcastGUIDs: [app.tech.guid])!
+        app.planner.addToPlan(group.id)
+        XCTAssertEqual(app.queue, [app.tech[1], app.tech[2]])
+
+        app.planner.removeFromPlan(group.id)
+        app.planner.reconcile()
+
+        XCTAssertEqual(app.queue, [app.tech[1], app.tech[2]])
+        XCTAssertTrue(app.groups.plan.automaticEpisodeIDs.isEmpty)
+    }
+
+    @MainActor
+    func testFollowingAPodcastDoesntPutItsEpisodesInUpNextButItsNewOnesJoin() async throws {
+        let app = try await Harness.make(self)
+        app.planner.setAfterPlan(.playEverythingElse)
+        let before = app.queue
+        let url = URL(string: "https://example.com/fresh.xml")!
+        let podcast = Podcast(
+            requestedURL: url, effectiveURL: url, title: "Fresh",
+            episodes: [Episode(guid: "f1", title: "f1", enclosureURL: URL(string: "https://example.com/f1.mp3")!,
+                               publicationDate: Harness.base.addingTimeInterval(-86_400), duration: 100)]
+        )
+        let feedID = try await app.store.followNew(podcast)
+        app.planner.reconcile()
+
+        XCTAssertEqual(app.queue, before)
+        let show = Show(guid: try XCTUnwrap(app.store.podcast(feedID: feedID)).podcastGUID, feedID: feedID,
+                        podcast: podcast, episodes: [EpisodeID(feedID: feedID, guid: "f1")])
+        let fresh = try await app.refresh(show, adding: "f2", daysAfterBase: 1)
+        XCTAssertTrue(app.queue.contains(fresh))
+        XCTAssertFalse(app.queue.contains(show[1]))
+        // Once it isn't new, the record of what the podcast had at follow time is forgotten.
+        XCTAssertTrue(app.groups.plan.followedEpisodeIDs.isEmpty)
+    }
+
+    @MainActor
+    func testAGroupStillPlaysWhatAPodcastHadWhenItWasFollowed() async throws {
+        let app = try await Harness.make(self)
+        app.planner.setAfterPlan(.playEverythingElse)
+        let url = URL(string: "https://example.com/fresh.xml")!
+        let podcast = Podcast(
+            requestedURL: url, effectiveURL: url, title: "Fresh",
+            episodes: [Episode(guid: "f1", title: "f1", enclosureURL: URL(string: "https://example.com/f1.mp3")!,
+                               publicationDate: Harness.base.addingTimeInterval(-86_400), duration: 100)]
+        )
+        let feedID = try await app.store.followNew(podcast)
+        app.planner.reconcile()
+        let guid = try XCTUnwrap(app.store.podcast(feedID: feedID)).podcastGUID
+
+        let group = app.groups.createGroup(name: "Fresh", podcastGUIDs: [guid])!
+        app.planner.addToPlan(group.id)
+
+        XCTAssertTrue(app.queue.contains(EpisodeID(feedID: feedID, guid: "f1")))
     }
 
     // MARK: Upgrading and unreadable groups

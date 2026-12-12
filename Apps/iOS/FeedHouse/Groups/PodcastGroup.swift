@@ -162,6 +162,9 @@ struct UpNextPlan: Codable, Equatable, Sendable {
     /// Automatic episodes the listener removed from Up Next. A source doesn't bring them back while they are
     /// still new; forgotten once they aren't.
     var removedEpisodeIDs: [EpisodeID] = []
+    /// Episodes a podcast already had when it was followed. Everything else doesn't bring them while they are still
+    /// new, so following a podcast never fills Up Next; forgotten once they aren't new. A group still plays them.
+    var followedEpisodeIDs: [EpisodeID] = []
     /// The rules Everything else plays by: podcasts in no plan group, while Up Next plays everything else.
     var everythingElseRules: GroupPlaybackRules = .standard
     /// The playing episode, when it started from Up Next: leaving it puts it back where it came from.
@@ -200,6 +203,8 @@ struct UpNextPlan: Codable, Equatable, Sendable {
         automaticEpisodeIDs = (try? container.decodeIfPresent([EpisodeID].self, forKey: .automaticEpisodeIDs))
             .flatMap { $0 } ?? []
         removedEpisodeIDs = (try? container.decodeIfPresent([EpisodeID].self, forKey: .removedEpisodeIDs))
+            .flatMap { $0 } ?? []
+        followedEpisodeIDs = (try? container.decodeIfPresent([EpisodeID].self, forKey: .followedEpisodeIDs))
             .flatMap { $0 } ?? []
         everythingElseRules = (try? container.decodeIfPresent(LenientRules.self, forKey: .everythingElseRules))?
             .rules ?? .standard

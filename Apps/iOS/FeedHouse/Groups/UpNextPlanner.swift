@@ -71,6 +71,8 @@ final class UpNextPlanner: QueueOrdering {
     @ObservationIgnored private var catchUpRowIndexes: [FeedID: Int] = [:]
     /// The listener's episode that last went back to the top of Up Next, which a catch-up row doesn't jump ahead of.
     @ObservationIgnored private var returnedEntry: EpisodeID?
+    /// The podcasts followed at the last reconcile; nil before the first, which only learns them.
+    @ObservationIgnored private var knownFollowedFeeds: Set<FeedID>?
 
     init(groups: GroupLibrary, library: LibraryStore, now: @escaping () -> Date = Date.init) {
         self.groups = groups
@@ -201,20 +203,40 @@ final class UpNextPlanner: QueueOrdering {
         }
     }
 
-    /// Takes the group's own episodes back out of Up Next; the listener's stay.
+    /// Takes the group out of the plan. The episodes it brought stay in Up Next as the listener's own.
     func removeFromPlan(_ groupID: UUID) {
-        commit(groups.plan.groupIDs.filter { $0 != groupID })
+        var plan = groups.plan
+        plan.groupIDs.removeAll { $0 == groupID }
+        releaseEpisodes(of: [groupID], in: &plan)
+        groups.setPlan(plan)
         reconcile()
     }
 
-    /// Takes every group's own episodes back out of Up Next, keeping the Then choice. Returns the plan it replaced,
-    /// for Undo; `nil` when there was none.
+    /// Deselects every group, keeping the Then choice. The episodes they brought stay in Up Next as the listener's
+    /// own, in the order they had. Returns the plan it replaced, for Undo; `nil` when there was none.
     @discardableResult
     func clearPlan() -> UpNextPlan? {
         let previous = groups.plan
-        commit([])
+        var plan = previous
+        plan.groupIDs = []
+        releaseEpisodes(of: Set(previous.groupIDs), in: &plan)
+        groups.setPlan(plan)
         reconcile()
         return previous.groupIDs.isEmpty ? nil : previous
+    }
+
+    /// Hands what `groupIDs` hold in Up Next, and the playing episode they own, to the listener: deselecting a group
+    /// stops it bringing episodes without emptying Up Next. Reads the layout of the plan before it changes.
+    private func releaseEpisodes(of groupIDs: Set<UUID>, in plan: inout UpNextPlan) {
+        var released = Set(layout(upcoming: queuedEpisodes()).sections
+            .filter { groupIDs.contains($0.groupID) }.flatMap(\.items))
+        if let playing = plan.playing, playing.owner == .automatic, let group = playingFromGroupID,
+           groupIDs.contains(group) {
+            plan.playing?.owner = .listener
+            released.insert(playing.episodeID)
+        }
+        guard !released.isEmpty else { return }
+        plan.automaticEpisodeIDs.removeAll { released.contains($0) }
     }
 
     /// Puts back the groups, head and leading episodes a cleared plan had, and the episodes it had brought: a group
@@ -225,6 +247,12 @@ final class UpNextPlanner: QueueOrdering {
         restored.groupIDs = plan.groupIDs
         restored.headEpisodeIDs = plan.headEpisodeIDs
         restored.interruptedEpisodeIDs = plan.interruptedEpisodeIDs
+        // Episodes the clear handed to the listener are the groups' again.
+        let queued = Set(queuedEpisodes())
+        var recorded = Set(restored.automaticEpisodeIDs)
+        for id in plan.automaticEpisodeIDs where queued.contains(id) && recorded.insert(id).inserted {
+            restored.automaticEpisodeIDs.append(id)
+        }
         groups.setPlan(restored)
         let current = player?.playback.identity?.episodeID
         queueAutomatically(plan.automaticEpisodeIDs.filter { $0 != current && library.episode(id: $0) != nil })
@@ -433,6 +461,7 @@ final class UpNextPlanner: QueueOrdering {
         guard !isReconciling, !groups.groupsAreReadOnly, let player else { return }
         isReconciling = true
         defer { isReconciling = false }
+        recordFollowedEpisodes()
         let plan = groups.plan
         let planned = plan.groupIDs.compactMap { groups.group(id: $0) }
         guard !planned.isEmpty || plan.afterPlan == .playEverythingElse || !plan.automaticEpisodeIDs.isEmpty
@@ -463,6 +492,10 @@ final class UpNextPlanner: QueueOrdering {
             id != playing && !queued.contains(id) && library.episode(id: id)?.isPlayed == false
                 && (summaries[id.feedID]?.unlistenedRecent.contains(id) == true || catchUpFeeds.contains(id.feedID))
         }
+        // What a podcast had when it was followed is forgotten the same way, once it stops being new.
+        working.followedEpisodeIDs = working.followedEpisodeIDs.filter { id in
+            library.episode(id: id)?.isPlayed == false && summaries[id.feedID]?.unlistenedRecent.contains(id) == true
+        }
         let blocked = Set(removed)
         var additions: [(id: EpisodeID, published: Date?)] = []
         for podcast in library.podcasts {
@@ -490,6 +523,7 @@ final class UpNextPlanner: QueueOrdering {
         for id in added where nowQueued.contains(id) && recorded.insert(id).inserted { automatic.append(id) }
         updated.automaticEpisodeIDs = automatic
         updated.removedEpisodeIDs = removed
+        updated.followedEpisodeIDs = working.followedEpisodeIDs
         updated.catchUps = catchUps.records
         if updated != groups.plan { groups.setPlan(updated) }
         controller?.reorderQueue()
@@ -502,6 +536,25 @@ final class UpNextPlanner: QueueOrdering {
         if !unwanted.isEmpty || !added.isEmpty {
             Diagnostics.log(.feeds, "up next took back \(unwanted.count), brought \(added.count)")
         }
+    }
+
+    /// Remembers what a newly followed podcast already had (`UpNextPlan.followedEpisodeIDs`), so following it doesn't
+    /// put episodes in Up Next. The first pass after launch only learns which podcasts are followed.
+    private func recordFollowedEpisodes() {
+        let followedFeeds = Set(library.podcasts.map(\.feedID))
+        defer { knownFollowedFeeds = followedFeeds }
+        guard let known = knownFollowedFeeds else { return }
+        let newlyFollowed = followedFeeds.subtracting(known)
+        guard !newlyFollowed.isEmpty else { return }
+        var plan = groups.plan
+        var seen = Set(plan.followedEpisodeIDs)
+        let summaries = library.feedSummaries
+        for feedID in newlyFollowed {
+            for id in summaries[feedID]?.unlistenedRecent ?? [] where seen.insert(id).inserted {
+                plan.followedEpisodeIDs.append(id)
+            }
+        }
+        if plan != groups.plan { groups.setPlan(plan) }
     }
 
     /// One pass over the catch-ups: each keeps one row in Up Next, the oldest unplayed episode published since its
@@ -578,7 +631,7 @@ final class UpNextPlanner: QueueOrdering {
                     && Self.isWithinLimit(id, limit: group.rules.filters.perPodcastLimit, summary: summary)
             }
         }
-        return plan.afterPlan == .playEverythingElse
+        return plan.afterPlan == .playEverythingElse && !plan.followedEpisodeIDs.contains(id)
             && GroupRules.admits(candidate, rules: plan.everythingElseRules, now: date)
             && Self.isWithinLimit(id, limit: plan.everythingElseRules.filters.perPodcastLimit, summary: summary)
     }
