@@ -651,7 +651,7 @@ private final class SequenceApp {
             let viewModel = QueueViewModel()
             let layout = viewModel.planLayout(queue: player.queue, groups: groups, planner: planner)
             // Everything else's rows follow the listener's and don't move.
-            let rest = Array(layout.rest.prefix(layout.movableRestCount))
+            let rest = layout.own
             viewModel.moveRest(from: IndexSet(integer: from), to: to, rest: rest, player: player)
         case .clearQueue:
             player.clearQueue()
@@ -1022,7 +1022,10 @@ private final class SequenceApp {
                 + "the library's most recent unfinished episodes are \(expected.map(name))"
         }
         let fresh = RecentEpisodeRules.newEpisodes(
-            store.allEpisodes.filter { followed.contains($0.id.feedID) }, excluding: store.session.scheduledEpisodeIDs
+            store.allEpisodes.filter { followed.contains($0.id.feedID) }, excluding: store.session.scheduledEpisodeIDs,
+            followedAt: Dictionary(uniqueKeysWithValues: store.podcasts.compactMap { podcast in
+                podcast.followedAt.map { (podcast.feedID, $0) }
+            })
         )
         let releases = home.newReleases(in: store)
         for feedID in followed {

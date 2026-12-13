@@ -15,12 +15,13 @@ private struct PlanOrderBadge: View {
     }
 }
 
-/// Header of one Up Next section (Sketch "Plan Section Header", "/Not in Plan"): number badge, group name and
-/// "3 episodes · 2 h 8 m". Without an `order` it is the secondary "Not in your plan" header.
+/// Header of one Up Next section (Sketch "Plan Section Header"): number badge, group name and
+/// "3 episodes · 2 h 8 m". Without an `order` it is the unnumbered header of a list with no play order
+/// ("Added by you", "New episodes").
 struct PlanSectionHeader: View, Equatable {
     let title: String
     let meta: String
-    /// 1-based place in the plan; `nil` is the unnumbered "Not in your plan" variant.
+    /// 1-based place in the plan; `nil` is the unnumbered variant used without a play order.
     var order: Int?
     var accessibilityIdentifier = "queue.plan.section"
     /// An unnumbered header whose title stays primary, like "Playing Next".
@@ -74,6 +75,8 @@ struct PlanEndRow: View, Equatable {
         case afterPlan(lastGroupName: String)
         /// No play order: whether new episodes join Up Next or wait in New Releases.
         case newEpisodes
+        /// The listener has rows of their own after the groups: what the app adds once they have played.
+        case afterOwn
     }
 
     let mode: Mode
@@ -99,12 +102,14 @@ struct PlanEndRow: View, Equatable {
         switch mode {
         case .afterPlan(let name): "After \(name)"
         case .newEpisodes: "New episodes"
+        case .afterOwn: "Then"
         }
     }
 
     private var pickerTitle: String {
         switch mode {
         case .afterPlan: "After the plan"
+        case .afterOwn: "After your episodes"
         case .newEpisodes: "New episodes"
         }
     }
@@ -113,6 +118,7 @@ struct PlanEndRow: View, Equatable {
     private var options: (continues: String, stops: String) {
         switch mode {
         case .afterPlan(let name): ("Play everything else", "Stop after \(name)")
+        case .afterOwn: ("Play everything else", "Stop")
         case .newEpisodes: ("Add to Up Next", "Wait in New Releases")
         }
     }
@@ -120,7 +126,7 @@ struct PlanEndRow: View, Equatable {
     /// The choice shown in the capsule and read out as the row's value.
     private var chosen: String {
         switch mode {
-        case .afterPlan: stopsAfterPlan ? "Stop playing" : "Play everything else"
+        case .afterPlan, .afterOwn: stopsAfterPlan ? "Stop playing" : "Play everything else"
         case .newEpisodes: stopsAfterPlan ? options.stops : options.continues
         }
     }
@@ -224,7 +230,7 @@ struct PlayerPlanHeader: View, Equatable {
 struct PlayerGroupHeader: View, Equatable {
     let title: String
     let meta: String
-    /// 1-based place in the plan; `nil` is the unnumbered "Not in your plan" variant.
+    /// 1-based place in the plan; `nil` is the unnumbered variant used without a play order.
     let order: Int?
     var accessibilityIdentifier = "player.queue.section"
     /// An unnumbered header whose title stays primary, like "Playing Next".
@@ -269,7 +275,7 @@ private struct PlanHeaderPreviewContent: View {
             PlanEndRow(mode: .afterPlan(lastGroupName: "Interviews"), stopsAfterPlan: false, onChange: { _ in })
             PlanSectionHeader(title: "Everything else", meta: "4 episodes · 2 h 41 m", order: 3)
             PlanEndRow(mode: .afterPlan(lastGroupName: "Interviews"), stopsAfterPlan: true, onChange: { _ in })
-            PlanSectionHeader(title: "Not in your plan", meta: "4 episodes · 2 h 41 m")
+            PlanSectionHeader(title: "Added by you", meta: "4 episodes · 2 h 41 m")
             Divider().padding(.vertical, 12)
             PlayerPlanHeader(count: 9, onClear: {})
             PlayerGroupHeader(title: "Tech News", meta: "3 ep · 2 h 8 m", order: 1)

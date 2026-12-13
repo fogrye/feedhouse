@@ -1,6 +1,7 @@
 import Foundation
 import FeedHouseCore
 import XCTest
+import SwiftData
 @testable import FeedHouse
 
 /// Work a write does must not grow with the library: no full rebuilds and only the rows it touches.
@@ -508,6 +509,93 @@ final class LibraryWorkTests: XCTestCase {
         XCTAssertEqual(work.savedModels, 0)
         XCTAssertEqual(work.snapshotRebuilds, 0)
         XCTAssertEqual(store.snapshotRevision, revision)
+    }
+
+    /// Podcasts that aren't followed keep only what the listener touched, and a podcast that was only previewed
+    /// goes once nothing of it is left.
+    @MainActor
+    func testPurgingUnfollowedKeepsTouchedEpisodesAndASecondPurgeSavesNothing() async throws {
+        let storeURL = try makeTemporaryDirectory().appendingPathComponent("library.store")
+        let store = try await LibraryStore.open(storeURL: storeURL)
+        let big = try await store.follow(podcast("big", guids: (0..<12).map { "e\($0)" }))
+        let bigID = try XCTUnwrap(big.newFeedID)
+        let gone = try await store.follow(podcast("gone", guids: (0..<6).map { "g\($0)" }))
+        let goneID = try XCTUnwrap(gone.newFeedID)
+        let seenID = try await store.storePreview(podcast("seen", guids: ["s0", "s1", "s2"]))
+        func g(_ guid: String) -> EpisodeID { EpisodeID(feedID: goneID, guid: guid) }
+        // g0 is downloaded, g1 played, g2 queued, g3 started and paused, g4 and g5 untouched.
+        try await store.recordDownload(episodeID: g("g0"), relativePath: "d/g0", byteCount: 1)
+        try await store.setPlayed(g("g1"), isPlayed: true)
+        let started = try await store.selectPlaybackEpisode(g("g3"))
+        try await store.enqueuePlaybackCheckpoint(PlaybackCheckpoint(
+            token: try XCTUnwrap(started).token, position: 30, mediaDuration: 600, occurredAt: start, reason: .pause
+        ), metadata: noMetadata).value
+        _ = try await store.selectPlaybackEpisode(EpisodeID(feedID: bigID, guid: "e0"))
+        try await store.setQueue([g("g2")])
+        try await store.unfollow(feedID: goneID)
+
+        await store.flushPersistence()
+        XCTAssertGreaterThan(try feedAliasCount(at: storeURL, feedID: seenID), 0)
+        let removed = try await store.purgeUnfollowed()
+
+        XCTAssertEqual(removed, 5)
+        XCTAssertEqual(Set(store.allEpisodes.filter { $0.id.feedID == goneID }.map(\.id.guid)), ["g0", "g1", "g2", "g3"])
+        XCTAssertNotNil(store.unfollowedPodcasts[goneID])
+        XCTAssertNil(store.unfollowedPodcasts[seenID])
+        XCTAssertTrue(store.allEpisodes.filter { $0.id.feedID == seenID }.isEmpty)
+        XCTAssertEqual(try feedAliasCount(at: storeURL, feedID: seenID), 0)
+        XCTAssertGreaterThan(try feedAliasCount(at: storeURL, feedID: goneID), 0)
+        XCTAssertEqual(store.allEpisodes.filter { $0.id.feedID == bigID }.count, 12)
+        XCTAssertEqual(store.session.queue, [g("g2")])
+        XCTAssertEqual(store.downloads.keys.sorted { $0.guid < $1.guid }, [g("g0")])
+
+        let revision = store.snapshotRevision
+        await store.resetWork()
+        let again = try await store.purgeUnfollowed()
+        let work = await store.work()
+        XCTAssertEqual(again, 0)
+        XCTAssertEqual(work.savedModels, 0)
+        XCTAssertEqual(work.snapshotRebuilds, 0)
+        XCTAssertEqual(store.snapshotRevision, revision)
+    }
+
+    /// A follow that arrives by sync isn't dated: the date the record still holds is the earlier local unfollow.
+    @MainActor
+    func testAFollowArrivingBySyncHasNoFollowDate() async throws {
+        let store = try await LibraryStore.open(inMemory: true, followDatesSince: .distantPast)
+        let followed = try await store.follow(podcast("synced", guids: ["e1"]), at: start)
+        let feedID = try XCTUnwrap(followed.newFeedID)
+        XCTAssertEqual(store.podcasts.first { $0.feedID == feedID }?.followedAt, start)
+        try await store.unfollow(feedID: feedID)
+        let generation = UUID()
+        _ = try await store.commitSyncBaseline(
+            configuration: GPodderConfiguration(
+                serverURL: URL(string: "https://sync.example.com")!, username: "listener", deviceID: "phone"
+            ),
+            generation: generation, credentialKey: "account.\(generation.uuidString).secret",
+            serverKindRaw: "standard", actionCursorSupported: true,
+            subscriptions: GPodderSubscriptionPullResult(add: [], remove: [], timestamp: 1),
+            actions: GPodderEpisodeActionPullResult(actions: [], serverTimestamp: 1),
+            activeEpisodeID: nil, at: start
+        )
+        _ = try await store.commitRemoteSubscriptions(
+            additions: [URL(string: "https://example.com/synced.xml")!], removals: [], cursor: 2,
+            pulledAt: start, expectedGeneration: generation
+        )
+
+        let refollowed = try XCTUnwrap(store.podcasts.first { $0.feedID == feedID })
+        XCTAssertNil(refollowed.followedAt)
+    }
+
+    /// URL aliases of the feed record `feedID` names, read straight from the store file.
+    private func feedAliasCount(at storeURL: URL, feedID: FeedID) throws -> Int {
+        let schema = Schema(versionedSchema: SchemaV11.self)
+        let configuration = ModelConfiguration("Library", schema: schema, url: storeURL, cloudKitDatabase: .none)
+        let context = ModelContext(try ModelContainer(for: schema, configurations: [configuration]))
+        let target = feedID.rawValue
+        return try context.fetchCount(FetchDescriptor<SchemaV6.StoredURLAliasRecord>(
+            predicate: #Predicate { $0.kindRaw == "feed" && $0.targetID == target }
+        ))
     }
 
     /// Importing pre-account sync state indexes the episodes once, however many actions it carries.

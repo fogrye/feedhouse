@@ -50,7 +50,7 @@ struct GroupDownloadsView: View {
             } footer: {
                 Text(
                     "These settings replace your default download settings for podcasts in this group. "
-                        + "Older downloads are removed once played."
+                        + "Played downloads beyond the ones it keeps are removed after the time set in Settings."
                 )
             }
         }

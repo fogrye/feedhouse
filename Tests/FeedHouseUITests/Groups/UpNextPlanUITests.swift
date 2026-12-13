@@ -10,7 +10,7 @@ final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
     }
 
     /// Tech News then Interviews on the Up Next bar lay the queue out in that order and fill their sections with what
-    /// their rules admit; the rest is "Not in your plan" until the Then row plays everything else.
+    /// their rules admit; the rest is "Added by you" until the Then row plays everything else.
     @MainActor
     func testWhatHappensWhenGroupsAreChosenInOrderOnTheUpNextBar() {
         launchGroups()
@@ -47,13 +47,13 @@ final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
                 "✕ leads the chosen groups"
             )
             waitForLabel(
-                app.staticTexts["queue.subtitle"], equalTo: "8 episodes · 6 h 13 m"
+                app.staticTexts["queue.subtitle"], equalTo: "14 episodes · 12 h 26 m"
             )
 
             let sequence = queueSequence()
             XCTAssertEqual(
                 sequence.filter { $0.hasPrefix("section:") },
-                ["section:Tech News", "section:Interviews", "section:notInPlan"]
+                ["section:Tech News", "section:Interviews", "section:addedByYou"]
             )
             // Decoder's 54-minute episode fits Tech News' 60-minute filter. Interviews are oldest first and take
             // turns across podcasts: Design Matters, then Longform, then Design Matters' remaining episodes.
@@ -61,31 +61,28 @@ final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
                 sequence,
                 [
                     "section:Tech News", "row:decoder-08", "section:Interviews", "row:designmatters-07",
-                    "row:longform-10", "row:designmatters-08", "row:designmatters-09", "section:notInPlan"
+                    "row:longform-10", "row:designmatters-08", "row:designmatters-09", "section:addedByYou"
                 ]
             )
             // Episodes over an hour fail the Tech News filter, so they aren't in the plan.
             for guid in ["vergecast-08", "vergecast-07", "hardfork-07"] {
-                assertOrder(sequence, ["section:notInPlan", "row:\(guid)"])
+                assertOrder(sequence, ["section:addedByYou", "row:\(guid)"])
             }
             plannedRows = Set(sequence.filter { $0.hasPrefix("row:") })
             XCTAssertGreaterThanOrEqual(plannedRows.count, 9)
         }
 
-        step("Playing everything else replaces Not in your plan with Everything else") {
+        step("Playing everything else adds Everything else after Added by you") {
             let after = element("queue.plan.after")
             scrollQueue(to: after)
-            XCTAssertEqual(after.label, "After Interviews")
+            XCTAssertEqual(after.label, "Then")
             XCTAssertEqual(after.value as? String, "Stop playing")
             after.tap()
             tapMenuChoice("Play everything else")
             waitUntil("After the plan should read Play everything else") {
                 self.element("queue.plan.after").value as? String == "Play everything else"
             }
-            let everythingElse = element("queue.plan.section.everythingElse")
-            scrollQueue(to: everythingElse)
-            XCTAssertTrue(everythingElse.exists)
-            XCTAssertFalse(element("queue.plan.section.notInPlan").exists)
+            assertOrder(queueSequence(), ["section:addedByYou", "section:everythingElse"])
             scrollQueueToTop()
             // The six the listener queued, plus the three more Everything else's rules admit.
             waitForLabel(app.staticTexts["queue.subtitle"], equalTo: "17 episodes · 14 h 29 m")
@@ -106,7 +103,7 @@ final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
             let after = element("queue.plan.after")
             scrollQueue(to: after)
             after.tap()
-            tapMenuChoice("Stop after Interviews")
+            tapMenuChoice("Stop")
             waitUntil("After the plan should read Stop playing") {
                 self.element("queue.plan.after").value as? String == "Stop playing"
             }
@@ -115,7 +112,7 @@ final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
         step("The plan survives a relaunch") {
             relaunchPreservingState()
             openUpNext()
-            waitForLabel(app.staticTexts["queue.subtitle"], equalTo: "8 episodes · 6 h 13 m")
+            waitForLabel(app.staticTexts["queue.subtitle"], equalTo: "11 episodes · 8 h 24 m")
             waitForSelection(chip("Tech News"), true)
             waitForSelection(chip("Interviews"), true)
             XCTAssertTrue(clearPlanButton.exists)
@@ -129,10 +126,9 @@ final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
             XCTAssertTrue(app.staticTexts["Play order cleared"].exists)
             XCTAssertTrue(clearPlanButton.waitForNonExistence(timeout: 5), "✕ leaves with the plan")
             XCTAssertFalse(chip("Tech News").isSelected)
-            // Stop after the plan left the listener's three out of the count; without a plan every episode counts.
             waitForLabel(app.staticTexts["queue.subtitle"], equalTo: "11 episodes · 8 h 24 m")
             element("queue.plan.undoToast.undo").tap()
-            waitForLabel(app.staticTexts["queue.subtitle"], equalTo: "8 episodes · 6 h 13 m")
+            waitForLabel(app.staticTexts["queue.subtitle"], equalTo: "11 episodes · 8 h 24 m")
             waitForSelection(chip("Tech News"), true)
             waitForSelection(chip("Interviews"), true)
             XCTAssertTrue(clearPlanButton.waitForExistence(timeout: 5))
@@ -156,7 +152,6 @@ final class UpNextPlanUITests: GroupsUITestCase, @unchecked Sendable {
             let clear = app.buttons["queue.clear"]
             XCTAssertTrue(clear.waitForExistence(timeout: 5), "Missing Clear")
             clear.tap()
-            app.buttons["queue.clear.confirm"].firstMatch.tap()
             XCTAssertTrue(element("queue.empty").waitForExistence(timeout: 5))
             XCTAssertTrue(chip("Tech News").waitForNonExistence(timeout: 5), "No chips with nothing queued")
             XCTAssertFalse(chip("allGroups").exists)

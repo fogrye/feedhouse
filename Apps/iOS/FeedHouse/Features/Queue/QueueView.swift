@@ -43,18 +43,8 @@ struct QueueView: View {
             .sheet(isPresented: $viewModel.showsEverythingElseSettings) {
                 EverythingElseSettingsView()
             }
-            // A centered alert, not a confirmation dialog: on iOS 26 that is a popover pointing at the menu button.
-            .alert("Clear Up Next?", isPresented: $viewModel.confirmingClear) {
-                Button("Clear", role: .destructive) {
-                    player.clearQueue()
-                }
-                .accessibilityIdentifier("queue.clear.confirm")
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("This removes every episode from Up Next but keeps the current one.")
-            }
             .undoToast($viewModel.undoMessage, accessibilityIdentifier: "queue.plan.undoToast") { [viewModel, planner] in
-                withAnimation(.snappy) { viewModel.undoClearPlan(planner: planner) }
+                withAnimation(.snappy) { viewModel.undo(planner: planner) }
             }
             .alert("Couldn’t Update Episode", isPresented: $viewModel.markingPlayedFailed) {
                 Button("OK", role: .cancel) {}
@@ -92,22 +82,6 @@ struct QueueView: View {
                 thenRow(layout: layout)
                     .padding(.top, 16)
                 Spacer(minLength: 0)
-                if layout.total > 0 {
-                    Button {
-                        planner.clearPlan()
-                    } label: {
-                        Text("Show All \(layout.total) \(layout.total == 1 ? "Episode" : "Episodes")")
-                            .font(.body.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .buttonBorderShape(.capsule)
-                    .controlSize(.large)
-                    .tint(AppTheme.primary)
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 24)
-                    .accessibilityIdentifier("queue.showAll")
-                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(Color(uiColor: .systemGroupedBackground))
@@ -245,31 +219,40 @@ struct QueueView: View {
                     .moveDisabled(true)
             }
         }
-        if layout.hasPlan {
-            thenListRow(layout: layout)
-        }
-        if !layout.rest.isEmpty {
-            if layout.hasPlan {
+        if !layout.own.isEmpty {
+            if layout.showsOwnershipHeaders {
                 sectionHeader(
                     PlanSectionHeader(
-                        title: layout.restTitle,
-                        meta: layout.restMeta,
-                        order: layout.restOrder,
-                        accessibilityIdentifier: layout.stopsAfterPlan
-                            ? "queue.plan.section.notInPlan" : "queue.plan.section.everythingElse"
+                        title: QueuePlanLayout.ownTitle,
+                        meta: layout.ownMeta,
+                        order: layout.ownOrder,
+                        accessibilityIdentifier: "queue.plan.section.addedByYou",
+                        isPrimary: !layout.hasPlan
                     )
                 )
             }
-            // The listener's rows move; Everything else's follow them in the order its rules give.
-            ForEach(layout.rest.prefix(layout.movableRestCount)) { entry in
+            ForEach(layout.own) { entry in
                 queueRow(entry, layout: layout, isPlanned: false)
             }
             .onMove { source, destination in
-                viewModel.moveRest(
-                    from: source, to: destination, rest: Array(layout.rest.prefix(layout.movableRestCount)), player: player
-                )
+                viewModel.moveRest(from: source, to: destination, rest: layout.own, player: player)
             }
-            ForEach(layout.rest.dropFirst(layout.movableRestCount)) { entry in
+        }
+        if layout.hasPlan {
+            thenListRow(layout: layout)
+        }
+        if !layout.automatic.isEmpty {
+            sectionHeader(
+                PlanSectionHeader(
+                    title: layout.automaticTitle,
+                    meta: layout.automaticMeta,
+                    order: layout.automaticOrder,
+                    accessibilityIdentifier: layout.hasPlan
+                        ? "queue.plan.section.everythingElse" : "queue.plan.section.newEpisodes",
+                    isPrimary: !layout.hasPlan
+                )
+            )
+            ForEach(layout.automatic) { entry in
                 queueRow(entry, layout: layout, isPlanned: true)
                     .moveDisabled(true)
             }
@@ -309,9 +292,10 @@ struct QueueView: View {
             accessibilityIncludesInfo: false,
             openEpisode: { push(AppShellViewModel.EpisodeRoute(episodeID: row.episodeID)) },
             openPodcast: { push(AppShellViewModel.PodcastRoute(feedID: row.episodeID.feedID)) },
+            planner: planner,
             isPlanned: isPlanned,
-            moveFloor: layout.restFloor,
-            moveCeiling: layout.restCeiling
+            moveFloor: layout.ownFloor,
+            moveCeiling: layout.ownCeiling
         )
         .listRowInsets(EdgeInsets())
     }
@@ -389,6 +373,7 @@ extension View {
         accessibilityIncludesInfo: Bool,
         openEpisode: @escaping () -> Void,
         openPodcast: @escaping () -> Void,
+        planner: UpNextPlanner,
         isPlanned: Bool = false,
         moveFloor: Int = 0,
         moveCeiling: Int? = nil
@@ -430,7 +415,7 @@ extension View {
                     .accessibilityIdentifier("queue.viewPodcast")
             }
             Button("Remove from Queue") {
-                player.removeQueue(row.episodeID)
+                viewModel.remove(row.episodeID, player: player, planner: planner)
             }
             .accessibilityIdentifier("queue.remove")
         }
@@ -466,7 +451,7 @@ extension View {
             .accessibilityIdentifier("queue.viewPodcast")
             Divider()
             Button(role: .destructive) {
-                player.removeQueue(row.episodeID)
+                viewModel.remove(row.episodeID, player: player, planner: planner)
             } label: {
                 Label("Remove from Queue", systemImage: "text.badge.minus")
             }
@@ -484,7 +469,7 @@ extension View {
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
             Button(role: .destructive) {
-                player.removeQueue(row.episodeID)
+                viewModel.remove(row.episodeID, player: player, planner: planner)
             } label: {
                 Label("Remove", systemImage: "text.badge.minus")
             }
@@ -601,7 +586,7 @@ struct QueueToolbar: ToolbarContent {
                     }
                     Divider()
                     Button(role: .destructive) {
-                        viewModel.confirmingClear = true
+                        withAnimation(.snappy) { viewModel.clearUpNext(player: player, planner: planner) }
                     } label: {
                         Label("Clear Up Next", systemImage: "trash")
                     }

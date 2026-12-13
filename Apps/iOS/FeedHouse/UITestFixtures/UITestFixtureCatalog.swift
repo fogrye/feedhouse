@@ -206,6 +206,7 @@ enum UITestFixtureCatalog {
                 DownloadPreferences.wifiOnlyKey, DownloadPreferences.chargingOnlyKey,
                 DownloadPreferences.playedCleanupKey, DownloadPreferences.expiryKey,
                 DownloadPreferences.handledKey, DownloadPreferences.excludedPodcastsKey,
+                DownloadPreferences.includedPodcastsKey, DownloadPreferences.upNextKey,
                 NotificationPreferences.enabledPodcastsKey,
                 PlaybackPreferences.headphoneControlsKey,
                 PlaybackPreferences.podcastRatesKey, PlaybackPreferences.learnsPodcastRatesKey,

@@ -189,6 +189,47 @@ final class DownloadServiceTests: XCTestCase {
     }
 
     @MainActor
+    func testRemovingAFeedsDownloadsKeepsTheKeptEpisodeAndOtherFeeds() async throws {
+        let fixture = try await makeFixture(secondEpisode: true)
+        let store = fixture.store
+        let feedID = fixture.episode.id.feedID
+        let third = Episode(guid: "three", title: "Three", enclosureURL: URL(string: "https://example.com/three.mp3")!)
+        let url = URL(string: "https://example.com/feed.xml")!
+        _ = try await store.commitFeedRefresh(
+            feedID: feedID,
+            outcome: .modified(Podcast(requestedURL: url, effectiveURL: url, title: "Downloads", episodes: [
+                Episode(guid: "one", title: "One", enclosureURL: URL(string: "https://example.com/one.mp3")!),
+                Episode(guid: "two", title: "Two", enclosureURL: URL(string: "https://example.com/two.mp3")!),
+                third,
+            ]), FeedResponseMetadata()),
+            at: Date(), alertsAuthorized: false
+        )
+        let otherURL = URL(string: "https://example.com/other.xml")!
+        let otherFeed = try await store.followNew(Podcast(
+            requestedURL: otherURL, effectiveURL: otherURL, title: "Other",
+            episodes: [Episode(guid: "o", title: "O", enclosureURL: URL(string: "https://example.com/o.mp3")!)]
+        ))
+        let first = fixture.episode.id
+        let second = try XCTUnwrap(fixture.secondEpisode?.id)
+        let thirdID = EpisodeID(feedID: feedID, guid: "three")
+        let other = EpisodeID(feedID: otherFeed, guid: "o")
+        for id in [first, second, thirdID, other] {
+            let path = "files/\(id.guid).mp3"
+            let fileURL = downloadsDirectory.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("x".utf8).write(to: fileURL)
+            try await store.recordDownload(episodeID: id, relativePath: path, byteCount: 1)
+        }
+        let service = try makeService(library: store)
+
+        await service.removeDownloads(inFeed: feedID, keeping: [second])
+
+        XCTAssertEqual(Set(store.downloads.keys), [second, other])
+        XCTAssertNil(service.items[first])
+        XCTAssertNil(service.items[thirdID])
+    }
+
+    @MainActor
     func testRestoreDropsMissingFileAndKeepsValidCompletedFile() async throws {
         let fixture = try await makeFixture(secondEpisode: true)
         let validURL = downloadsDirectory.appendingPathComponent("files/valid.mp3")

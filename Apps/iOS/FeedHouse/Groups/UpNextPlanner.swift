@@ -10,6 +10,9 @@ struct GroupPlaySummary: Equatable, Sendable {
     let nextPodcastTitle: String?
 }
 
+/// Up Next and the plan's records of it, taken before the listener removes rows, for Undo.
+struct UpNextSnapshot: Equatable { let upcoming: [EpisodeID]; let plan: UpNextPlan }
+
 /// How Up Next divides up while a plan is active: the episodes the listener placed next, then each plan group's
 /// episodes, then everything else. Without a plan everything is `rest`.
 struct UpNextLayout: Equatable {
@@ -259,6 +262,31 @@ final class UpNextPlanner: QueueOrdering {
         reconcile()
     }
 
+    /// Up Next and the plan's records of it, taken before the listener removes rows, for Undo.
+    func snapshotUpNext() -> UpNextSnapshot {
+        UpNextSnapshot(upcoming: queuedEpisodes(), plan: groups.plan)
+    }
+
+    /// Puts back the rows a removal took, where they were and with who owned them. Rows queued since follow them.
+    func restoreUpNext(_ snapshot: UpNextSnapshot) {
+        let current = player?.playback.identity?.episodeID
+        let restored = snapshot.upcoming.filter { $0 != current && library.episode(id: $0) != nil }
+        let merged = restored + queuedEpisodes().filter { !restored.contains($0) }
+        controller?.restoreUpcoming(merged)
+        // The queue goes first: `queueChanged` prunes records of episodes that aren't queued.
+        var plan = groups.plan
+        var kept = Set(queuedEpisodes())
+        if let current { kept.insert(current) }
+        plan.headEpisodeIDs = snapshot.plan.headEpisodeIDs.filter { kept.contains($0) }
+        plan.interruptedEpisodeIDs = snapshot.plan.interruptedEpisodeIDs.filter { kept.contains($0) }
+        plan.automaticEpisodeIDs = snapshot.plan.automaticEpisodeIDs.filter { kept.contains($0) }
+        plan.removedEpisodeIDs = snapshot.plan.removedEpisodeIDs
+        plan.catchUps = snapshot.plan.catchUps
+        groups.setPlan(plan)
+        controller?.reorderQueue()
+        reconcile()
+    }
+
     func setAfterPlan(_ after: AfterPlan) {
         var plan = groups.plan
         plan.afterPlan = after
@@ -302,13 +330,6 @@ final class UpNextPlanner: QueueOrdering {
             || (plan.afterPlan == .playEverythingElse && !plan.automaticEpisodeIDs.isEmpty)
         guard hasSources, upcoming.count > 1 else { return upcoming }
         return layout(upcoming: upcoming, playing: playing).ordered
-    }
-
-    func stopsBefore(_ next: EpisodeID, upcoming: [EpisodeID], playing: EpisodeID?) -> Bool {
-        let plan = groups.plan
-        guard !plan.groupIDs.isEmpty, plan.afterPlan == .stop else { return false }
-        let laidOut = layout(upcoming: upcoming, playing: playing)
-        return !laidOut.head.contains(next) && laidOut.groupID(for: next) == nil
     }
 
     func placedNext(_ episodeID: EpisodeID) {

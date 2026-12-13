@@ -386,6 +386,17 @@ final class PlaybackController {
         publish()
     }
 
+    /// Replaces Up Next with `episodeIDs` (Undo of a removal); unknown episodes are left out.
+    func restoreUpcoming(_ episodeIDs: [EpisodeID]) {
+        acceptAction()
+        let updated = normalized(QueueState(current: queue.current,
+                                            upcoming: episodeIDs.filter { library.episode(id: $0) != nil }))
+        guard updated != queue else { return }
+        queue = updated
+        persist()
+        publish()
+    }
+
     func playQueued(_ episodeID: EpisodeID) {
         acceptAction()
         guard queue.upcoming.contains(episodeID), let source = source(for: episodeID) else {
@@ -957,10 +968,6 @@ final class PlaybackController {
             stopPlayback(keepingPosition: true)
             return
         }
-        if stopsAutomaticAdvance(to: nextID) {
-            stopPlayback(keepingPosition: true, keepingUpcoming: true)
-            return
-        }
         queue = completed
         start(next, position: next.isPlayed ? 0 : next.restoredPosition,
               shouldPlay: true, fromUpNext: true, capturePreviousPosition: false)
@@ -975,29 +982,18 @@ final class PlaybackController {
             stopPlayback(keepingPosition: true)
             return
         }
-        if stopsAutomaticAdvance(to: nextID) {
-            stopPlayback(keepingPosition: true, keepingUpcoming: true)
-            return
-        }
         queue = completed
         start(next, position: next.isPlayed ? 0 : next.restoredPosition,
               shouldPlay: wasPlaying, fromUpNext: true, capturePreviousPosition: false)
     }
 
-    /// Whether Up Next's plan ends before `next`, so playing on automatically would leave the plan. Only the two
-    /// automatic advances ask: skipping forward and tapping an episode are the listener's own choice.
-    private func stopsAutomaticAdvance(to next: EpisodeID) -> Bool {
-        queueOrdering?.stopsBefore(next, upcoming: queue.upcoming, playing: queue.current) ?? false
-    }
-
-    /// Stops like the end of Up Next. `keepingUpcoming` leaves the queued episodes in Up Next for a stop that is the
-    /// plan's end rather than the queue's.
-    private func stopPlayback(keepingPosition: Bool = false, keepingUpcoming: Bool = false) {
+    /// Stops like the end of Up Next.
+    private func stopPlayback(keepingPosition: Bool = false) {
         statisticsCheckpoint()
         listeningStatistics.flush()
         itemGeneration &+= 1
         seekState.invalidate()
-        queue = keepingUpcoming ? QueueState(current: nil, upcoming: queue.upcoming) : QueueState()
+        queue = QueueState()
         sampledPositions.removeAll()
         selection = nil
         pendingReplayGeneration = nil

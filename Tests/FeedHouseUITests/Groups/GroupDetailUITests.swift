@@ -28,10 +28,10 @@ final class GroupDetailUITests: GroupsUITestCase, @unchecked Sendable {
             waitForLabel(element("group.detail.play"), equalTo: "Play Now")
 
             openUpNext()
-            waitForLabel(app.staticTexts["queue.subtitle"], equalTo: "4 episodes · 2 h 6 m")
+            waitForLabel(app.staticTexts["queue.subtitle"], equalTo: "12 episodes · 10 h 26 m")
             let sequence = queueSequence()
             XCTAssertEqual(sequence.first, "section:Tech News", "\(sequence)")
-            assertOrder(sequence, ["section:Tech News", "row:decoder-08", "section:notInPlan"])
+            assertOrder(sequence, ["section:Tech News", "row:decoder-08", "section:addedByYou"])
         }
 
         step("Back on the detail the group is in the plan") {

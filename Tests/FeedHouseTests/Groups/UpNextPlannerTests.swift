@@ -350,35 +350,24 @@ final class UpNextPlannerTests: XCTestCase {
     }
 
     @MainActor
-    func testStopsBeforeOnlyWhenTheListenerChoseToStopAndTheEpisodeIsOutsideThePlan() async throws {
+    func testStopKeepsPlanEpisodesAheadOfTheListenersOwn() async throws {
         let app = try await Harness.make(self)
         let group = app.groups.createGroup(name: "Tech", podcastGUIDs: [app.tech.guid])!
         let upcoming = [app.tech[1], app.news[1]]
-        XCTAssertFalse(app.planner.stopsBefore(app.news[1], upcoming: upcoming, playing: nil))
-
         app.planner.addToPlan(group.id)
-        app.planner.setAfterPlan(.playEverythingElse)
-        XCTAssertFalse(app.planner.stopsBefore(app.news[1], upcoming: upcoming, playing: nil))
-
         app.planner.setAfterPlan(.stop)
-        XCTAssertFalse(app.planner.stopsBefore(app.tech[1], upcoming: upcoming, playing: nil))
-        XCTAssertTrue(app.planner.stopsBefore(app.news[1], upcoming: upcoming, playing: nil))
         XCTAssertEqual(app.planner.order(upcoming, playing: nil), upcoming)
         XCTAssertEqual(app.planner.order([app.news[1], app.tech[1]], playing: nil), upcoming)
     }
 
     @MainActor
-    func testStopsBeforeNeverStopsAtAnEpisodeTheListenerPlacedNext() async throws {
+    func testAnEpisodePlacedNextLeadsThePlan() async throws {
         let app = try await Harness.make(self)
         let group = app.groups.createGroup(name: "Tech", podcastGUIDs: [app.tech.guid])!
         app.planner.addToPlan(group.id)
         app.planner.setAfterPlan(.stop)
         app.planner.placedNext(app.news[1])
 
-        let upcoming = [app.news[1], app.tech[1], app.extra[1]]
-        XCTAssertFalse(app.planner.stopsBefore(app.news[1], upcoming: upcoming, playing: nil))
-        XCTAssertFalse(app.planner.stopsBefore(app.tech[1], upcoming: upcoming, playing: nil))
-        XCTAssertTrue(app.planner.stopsBefore(app.extra[1], upcoming: upcoming, playing: nil))
         XCTAssertEqual(
             app.planner.order([app.extra[1], app.tech[1], app.news[1]], playing: nil),
             [app.news[1], app.tech[1], app.extra[1]]
@@ -388,7 +377,7 @@ final class UpNextPlannerTests: XCTestCase {
     // MARK: Stopping after the plan
 
     @MainActor
-    func testStopAfterThePlanStopsAtTheLastPlanEpisodeAndKeepsTheRestQueued() async throws {
+    func testStopStillPlaysTheListenersOwnEpisodesThenStops() async throws {
         let app = try await Harness.make(self)
         try await app.playTechPlan(afterPlan: .stop)
         XCTAssertEqual(app.player.playback.identity?.episodeID, app.tech[1])
@@ -399,16 +388,20 @@ final class UpNextPlannerTests: XCTestCase {
         XCTAssertEqual(app.queue, [app.news[1]])
 
         app.endCurrentEpisode()
+        XCTAssertEqual(app.player.playback.identity?.episodeID, app.news[1])
+        XCTAssertEqual(app.queue, [])
+
+        app.endCurrentEpisode()
         XCTAssertNil(app.player.playback.identity)
         XCTAssertEqual(app.player.playback.state, .idle)
-        XCTAssertEqual(app.queue, [app.news[1]])
+        XCTAssertEqual(app.queue, [])
         try await app.controller.flushPersistence()
         XCTAssertNil(app.store.session.current)
-        XCTAssertEqual(app.store.session.queue, [app.news[1]])
+        XCTAssertEqual(app.store.session.queue, [])
     }
 
     @MainActor
-    func testStopAfterThePlanAlsoStopsWhenTheCurrentEpisodeIsMarkedPlayed() async throws {
+    func testMarkingTheLastPlanEpisodePlayedMovesOnToTheListenersOwn() async throws {
         let app = try await Harness.make(self)
         try await app.playTechPlan(afterPlan: .stop)
         app.endCurrentEpisode()
@@ -416,8 +409,8 @@ final class UpNextPlannerTests: XCTestCase {
 
         try await app.store.setPlayed(app.tech[2], isPlayed: true)
 
-        XCTAssertNil(app.player.playback.identity)
-        XCTAssertEqual(app.queue, [app.news[1]])
+        XCTAssertEqual(app.player.playback.identity?.episodeID, app.news[1])
+        XCTAssertEqual(app.queue, [])
     }
 
     @MainActor
@@ -564,7 +557,7 @@ final class UpNextPlannerTests: XCTestCase {
     }
 
     @MainActor
-    func testStopAfterThePlanDoesNotStopEarlyWhenTheQueuedOrderIsStale() async throws {
+    func testStopStillPlaysTheListenersOwnEpisodeWhenTheQueuedOrderIsStale() async throws {
         let app = try await Harness.make(self, techDurations: ["t2": 1_200])
         stalePlan(app, afterPlan: .stop)
 
@@ -573,8 +566,8 @@ final class UpNextPlannerTests: XCTestCase {
         XCTAssertEqual(app.player.playback.identity?.episodeID, app.news[1])
         XCTAssertEqual(app.queue, [app.tech[2]])
         app.endCurrentEpisode()
-        XCTAssertNil(app.player.playback.identity)
-        XCTAssertEqual(app.queue, [app.tech[2]])
+        XCTAssertEqual(app.player.playback.identity?.episodeID, app.tech[2])
+        XCTAssertEqual(app.queue, [])
     }
 
     @MainActor
@@ -645,7 +638,7 @@ final class UpNextPlannerTests: XCTestCase {
     }
 
     @MainActor
-    func testStopAfterThePlanNeverStopsBeforeAnEpisodePlacedNext() async throws {
+    func testAnEpisodePlacedNextPlaysBeforeThePlanAndTheListenersOwnFollowIt() async throws {
         let app = try await Harness.make(self)
         try await app.playTechPlan(afterPlan: .stop)
         app.player.playNext(app.extra[1])
@@ -656,8 +649,8 @@ final class UpNextPlannerTests: XCTestCase {
         XCTAssertEqual(app.player.playback.identity?.episodeID, app.tech[2])
         app.endCurrentEpisode()
 
-        XCTAssertNil(app.player.playback.identity)
-        XCTAssertEqual(app.queue, [app.news[1]])
+        XCTAssertEqual(app.player.playback.identity?.episodeID, app.news[1])
+        XCTAssertEqual(app.queue, [])
     }
 
     @MainActor

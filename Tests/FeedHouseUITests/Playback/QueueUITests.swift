@@ -412,7 +412,7 @@ final class QueueUITests: FeedHouseUITestCase, @unchecked Sendable {
     }
 
     @MainActor
-    func testClearQueueRequiresConfirmationAndKeepsCurrentPlaybackInDock() {
+    func testClearUpNextKeepsCurrentPlaybackAndUndoPutsTheRowsBack() {
         launch(scenario: "populated")
 
         tab("Up Next").tap()
@@ -425,14 +425,17 @@ final class QueueUITests: FeedHouseUITestCase, @unchecked Sendable {
         let clear = app.buttons["queue.clear"]
         XCTAssertTrue(clear.waitForExistence(timeout: 5))
         clear.tap()
-        let confirm = app.buttons["queue.clear.confirm"].firstMatch
-        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
-        confirm.tap()
 
-        XCTAssertTrue(app.buttons["player.mini"].waitForExistence(timeout: 5))
+        // The toast lasts five seconds: check it and Undo before slower waits.
+        let toast = app.descendants(matching: .any)["queue.plan.undoToast"]
+        XCTAssertTrue(toast.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["Up Next cleared"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["queue.empty"].exists)
         XCTAssertTrue(app.buttons["player.mini"].label.contains("First Coordinates"))
-        XCTAssertTrue(queueEpisode(named: "First Coordinates", in: queue).waitForNonExistence(timeout: 5))
-        XCTAssertTrue(queueEpisode(named: "Second Bearings", in: queue).waitForNonExistence(timeout: 5))
-        XCTAssertTrue(queueEpisode(named: "Third Horizon", in: queue).waitForNonExistence(timeout: 5))
+        app.buttons["queue.plan.undoToast.undo"].tap()
+
+        XCTAssertTrue(queueEpisode(named: "Second Bearings", in: queue).waitForExistence(timeout: 5))
+        XCTAssertTrue(queueEpisode(named: "Third Horizon", in: queue).waitForExistence(timeout: 5))
+        assertQueue(["atlas-002", "atlas-003"], on: .upNext)
     }
 }

@@ -26,8 +26,7 @@ final class DownloadAutomationTests: XCTestCase {
 
         let candidates = DownloadAutomationPolicy.autoDownloadCandidates(
             episodes: episodes,
-            followedFeeds: [feed],
-            since: since,
+            feeds: [feed: since],
             handled: [id("handled")],
             tracked: [id("tracked")]
         )
@@ -63,18 +62,26 @@ final class DownloadAutomationTests: XCTestCase {
             episode("expiredQueued", downloaded: true),
             episode("fresh", downloaded: true),
             episode("notDownloaded", completedAt: now.addingTimeInterval(-2 * day)),
+            episode("manualOld", downloaded: true),
+            episode("playedQueued", downloaded: true, completedAt: now.addingTimeInterval(-2 * day)),
+            episode("heardLately", downloaded: true, lastListenedAt: now.addingTimeInterval(-day)),
+            episode("replayed", downloaded: true, completedAt: now.addingTimeInterval(-2 * day),
+                    lastListenedAt: now.addingTimeInterval(-3600)),
         ]
         let downloadedAt: [String: Date] = [
             "expired": now.addingTimeInterval(-31 * day),
             "expiredQueued": now.addingTimeInterval(-31 * day),
             "fresh": now.addingTimeInterval(-day),
+            "manualOld": now.addingTimeInterval(-31 * day),
+            "heardLately": now.addingTimeInterval(-31 * day),
         ]
 
         let expired = DownloadAutomationPolicy.expiredDownloads(
             episodes: episodes,
             downloadedAt: { downloadedAt[$0.guid] },
             current: id("playedCurrent"),
-            queued: [id("expiredQueued")],
+            queued: [id("expiredQueued"), id("playedQueued")],
+            automatic: [id("expired"), id("expiredQueued"), id("fresh"), id("heardLately")],
             preferences: preferences,
             now: now
         )
@@ -88,6 +95,7 @@ final class DownloadAutomationTests: XCTestCase {
             downloadedAt: { _ in .distantPast },
             current: nil,
             queued: [],
+            automatic: [],
             preferences: DownloadPreferences(playedCleanup: .never, expiry: .never),
             now: now
         )
@@ -110,26 +118,33 @@ final class DownloadAutomationTests: XCTestCase {
         XCTAssertFalse(preferences.wifiOnly)
         XCTAssertEqual(preferences.playedCleanup, .afterOneWeek)
         XCTAssertEqual(preferences.expiry, .ninetyDays)
+        XCTAssertFalse(DownloadPreferences().downloadsUpNext)
+        XCTAssertFalse(preferences.downloadsUpNext)
     }
 
     func testPodcastsCanBeLeftOutOfAutoDownload() throws {
         let defaults = try makeIsolatedDefaults()
         let other = FeedID(rawValue: "https://example.com/other.xml")
 
-        DownloadPreferences.setAutoDownload(false, podcastGUID: "guid-feed", in: defaults)
-        DownloadPreferences.setAutoDownload(false, podcastGUID: "guid-other", in: defaults)
-        DownloadPreferences.setAutoDownload(true, podcastGUID: "guid-other", in: defaults)
-        let excluded = DownloadPreferences(defaults: defaults).excludedPodcasts
-        XCTAssertEqual(excluded, ["guid-feed"])
+        DownloadPreferences.setAutoDownload(false, podcastGUID: "guid-feed", onWithoutChoice: true, in: defaults)
+        DownloadPreferences.setAutoDownload(false, podcastGUID: "guid-other", onWithoutChoice: true, in: defaults)
+        DownloadPreferences.setAutoDownload(true, podcastGUID: "guid-other", onWithoutChoice: true, in: defaults)
+        defaults.set(true, forKey: DownloadPreferences.autoDownloadKey)
+        let preferences = DownloadPreferences(defaults: defaults)
+        XCTAssertEqual(preferences.excludedPodcasts, ["guid-feed"])
 
-        let feeds = DownloadAutomationPolicy.autoDownloadFeeds(
-            [podcast(feed, guid: "guid-feed"), podcast(other, guid: "guid-other")], excluding: excluded
-        )
-        XCTAssertEqual(feeds, [other])
+        let overrides = GroupDownloadOverrides()
+        var feeds: [FeedID: Date] = [:]
+        for (guid, feedID) in [("guid-feed", feed), ("guid-other", other)]
+        where DownloadAutomationPolicy.autoDownload(
+            podcastGUID: guid, feedID: feedID, preferences: preferences, overrides: overrides
+        ) != .off {
+            feeds[feedID] = now.addingTimeInterval(-day)
+        }
+        XCTAssertEqual(Set(feeds.keys), [other])
         let candidates = DownloadAutomationPolicy.autoDownloadCandidates(
             episodes: [episode("a", published: now), episode("b", feed: other, published: now)],
-            followedFeeds: feeds,
-            since: now.addingTimeInterval(-day),
+            feeds: feeds,
             handled: [],
             tracked: []
         )
@@ -294,7 +309,7 @@ final class DownloadAutomationTests: XCTestCase {
             groups: [overrideGroup("Mine", guids: ["guid-feed"], keep: 2)],
             podcasts: [podcast(feed, guid: "guid-feed"), podcast(other, guid: "guid-other")]
         )
-        let played = now.addingTimeInterval(-3600)
+        let played = now.addingTimeInterval(-2 * day)
         let episodes = [
             episode("latestPlayed", published: now.addingTimeInterval(-1 * day), downloaded: true, completedAt: played),
             episode("latestUnplayed", published: now.addingTimeInterval(-2 * day), downloaded: true),
@@ -306,12 +321,28 @@ final class DownloadAutomationTests: XCTestCase {
                     completedAt: played),
         ]
 
+        let afterOneDay = DownloadPreferences(playedCleanup: .afterOneDay)
         let removed = DownloadAutomationPolicy.groupPlayedCleanup(
-            episodes: episodes, overrides: overrides, current: id("olderCurrent")
+            episodes: episodes, overrides: overrides, downloadedAt: { _ in nil }, current: id("olderCurrent"),
+            queued: [], preferences: afterOneDay, now: now
         )
         XCTAssertEqual(removed, [id("olderPlayed")])
         XCTAssertTrue(DownloadAutomationPolicy.groupPlayedCleanup(
-            episodes: episodes, overrides: GroupDownloadOverrides(), current: nil
+            episodes: episodes, overrides: GroupDownloadOverrides(), downloadedAt: { _ in nil }, current: nil,
+            queued: [], preferences: afterOneDay, now: now
+        ).isEmpty)
+        XCTAssertTrue(DownloadAutomationPolicy.groupPlayedCleanup(
+            episodes: episodes, overrides: overrides, downloadedAt: { _ in nil }, current: nil,
+            queued: [], preferences: DownloadPreferences(playedCleanup: .never), now: now
+        ).isEmpty)
+        // Finished an hour ago: not yet a day.
+        XCTAssertTrue(DownloadAutomationPolicy.groupPlayedCleanup(
+            episodes: episodes, overrides: overrides, downloadedAt: { _ in nil }, current: id("olderCurrent"),
+            queued: [], preferences: afterOneDay, now: now.addingTimeInterval(-2 * day + 3600)
+        ).isEmpty)
+        XCTAssertTrue(DownloadAutomationPolicy.groupPlayedCleanup(
+            episodes: episodes, overrides: overrides, downloadedAt: { _ in nil }, current: id("olderCurrent"),
+            queued: [id("olderPlayed")], preferences: afterOneDay, now: now
         ).isEmpty)
     }
 
@@ -328,6 +359,7 @@ final class DownloadAutomationTests: XCTestCase {
         func expired(overridden: Set<FeedID>) -> Set<String> {
             Set(DownloadAutomationPolicy.expiredDownloads(
                 episodes: episodes, downloadedAt: { downloadedAt[$0.guid] }, current: nil, queued: [],
+                automatic: [id("overriddenExpired")],
                 preferences: preferences, now: now, overridden: overridden
             ).map(\.guid))
         }
@@ -336,18 +368,97 @@ final class DownloadAutomationTests: XCTestCase {
         // The groups' own cleanup replaces the played setting for the overridden podcast; the expiry stays.
         XCTAssertEqual(expired(overridden: [feed]), ["regular", "overriddenExpired"])
 
-        // Podcasts outside every override still follow the global switch and exclusions.
+        // Podcasts outside every override follow the Settings switch.
         let overrides = GroupDownloadOverrides(
             groups: [overrideGroup("Mine", guids: ["guid-feed"])],
             podcasts: [podcast(feed, guid: "guid-feed"), podcast(other, guid: "guid-other")]
         )
-        let globalFeeds = DownloadAutomationPolicy.autoDownloadFeeds(
-            [podcast(feed, guid: "guid-feed"), podcast(other, guid: "guid-other")], excluding: []
-        ).subtracting(overrides.feedIDs)
-        XCTAssertEqual(globalFeeds, [other])
+        func choice(_ guid: String, _ feedID: FeedID, switchOn: Bool) -> DownloadAutomationPolicy.PodcastAutoDownload {
+            DownloadAutomationPolicy.autoDownload(
+                podcastGUID: guid, feedID: feedID,
+                preferences: DownloadPreferences(autoDownload: switchOn), overrides: overrides
+            )
+        }
+        XCTAssertEqual(choice("guid-other", other, switchOn: true), .standard(since: nil))
+        XCTAssertEqual(choice("guid-other", other, switchOn: false), .off)
+        guard case .group = choice("guid-feed", feed, switchOn: false) else { return XCTFail("expected group") }
         XCTAssertFalse(DownloadAutomationPolicy.mayDownloadAutomatically(
             DownloadPreferences(autoDownload: false), environment: online()
         ))
+    }
+
+    func testOnePodcastsChoiceBeatsGroupsAndTheSwitch() throws {
+        let defaults = try makeIsolatedDefaults()
+        let other = FeedID(rawValue: "https://example.com/other.xml")
+        let t = now.addingTimeInterval(-3600)
+        let plain = GroupDownloadOverrides()
+        func state(_ guid: String, _ feedID: FeedID, _ overrides: GroupDownloadOverrides)
+            -> DownloadAutomationPolicy.PodcastAutoDownload {
+            DownloadAutomationPolicy.autoDownload(
+                podcastGUID: guid, feedID: feedID,
+                preferences: DownloadPreferences(defaults: defaults), overrides: overrides
+            )
+        }
+        func without(_ feedID: FeedID, _ overrides: GroupDownloadOverrides) -> Bool {
+            DownloadAutomationPolicy.autoDownloadsWithoutChoice(
+                feedID: feedID, preferences: DownloadPreferences(defaults: defaults), overrides: overrides
+            )
+        }
+
+        // Switch off: turning one podcast on starts from that moment and leaves the switch alone.
+        XCTAssertFalse(without(feed, plain))
+        DownloadPreferences.setAutoDownload(true, podcastGUID: "guid-feed", onWithoutChoice: false, now: t, in: defaults)
+        XCTAssertEqual(state("guid-feed", feed, plain), .standard(since: t))
+        XCTAssertEqual(DownloadPreferences(defaults: defaults).includedPodcasts, ["guid-feed": t])
+        DownloadPreferences.setAutoDownload(false, podcastGUID: "guid-feed", onWithoutChoice: false, in: defaults)
+        XCTAssertEqual(state("guid-feed", feed, plain), .off)
+        XCTAssertTrue(DownloadPreferences(defaults: defaults).includedPodcasts.isEmpty)
+        XCTAssertTrue(DownloadPreferences(defaults: defaults).excludedPodcasts.isEmpty)
+
+        // Switch on: turning one podcast off excludes it.
+        defaults.set(true, forKey: DownloadPreferences.autoDownloadKey)
+        XCTAssertEqual(state("guid-feed", feed, plain), .standard(since: nil))
+        DownloadPreferences.setAutoDownload(false, podcastGUID: "guid-feed", onWithoutChoice: true, in: defaults)
+        XCTAssertEqual(state("guid-feed", feed, plain), .off)
+        XCTAssertEqual(DownloadPreferences(defaults: defaults).excludedPodcasts, ["guid-feed"])
+        DownloadPreferences.setAutoDownload(true, podcastGUID: "guid-feed", onWithoutChoice: true, in: defaults)
+        XCTAssertTrue(DownloadPreferences(defaults: defaults).excludedPodcasts.isEmpty)
+
+        // A group that downloads: off for the podcast beats it; on again returns to the group.
+        let downloading = GroupDownloadOverrides(
+            groups: [overrideGroup("Mine", guids: ["guid-feed"])], podcasts: [podcast(feed, guid: "guid-feed")]
+        )
+        guard case .group = state("guid-feed", feed, downloading) else { return XCTFail("expected group") }
+        DownloadPreferences.setAutoDownload(
+            false, podcastGUID: "guid-feed", onWithoutChoice: without(feed, downloading), in: defaults
+        )
+        XCTAssertEqual(state("guid-feed", feed, downloading), .off)
+        DownloadPreferences.setAutoDownload(
+            true, podcastGUID: "guid-feed", onWithoutChoice: without(feed, downloading), in: defaults
+        )
+        guard case .group = state("guid-feed", feed, downloading) else { return XCTFail("expected group") }
+
+        // A group whose Auto-download is off holds the podcast off even with the switch on; turning it on works.
+        let silent = GroupDownloadOverrides(
+            groups: [overrideGroup("Quiet", guids: ["guid-other"], autoDownload: false)],
+            podcasts: [podcast(other, guid: "guid-other")]
+        )
+        XCTAssertEqual(state("guid-other", other, silent), .off)
+        DownloadPreferences.setAutoDownload(
+            true, podcastGUID: "guid-other", onWithoutChoice: without(other, silent), now: now, in: defaults
+        )
+        XCTAssertEqual(state("guid-other", other, silent), .standard(since: now))
+    }
+
+    func testUpNextCandidatesAreTheFirstFiveWithoutADownload() {
+        let queue = (1...7).map { id("q\($0)") }
+        let candidates = DownloadAutomationPolicy.upNextCandidates(
+            queue: queue, downloaded: [id("q2")], handled: [id("q3")], tracked: [id("q4")]
+        )
+        XCTAssertEqual(candidates, [id("q1"), id("q5")])
+        XCTAssertTrue(DownloadAutomationPolicy.upNextCandidates(
+            queue: [], downloaded: [], handled: [], tracked: []
+        ).isEmpty)
     }
 
     func testTransferTextKeepsOneUnitWhenBothFiguresShareIt() {
@@ -411,7 +522,8 @@ final class DownloadAutomationTests: XCTestCase {
         published: Date? = nil,
         furthest: TimeInterval = 0,
         downloaded: Bool = false,
-        completedAt: Date? = nil
+        completedAt: Date? = nil,
+        lastListenedAt: Date? = nil
     ) -> StoredEpisode {
         StoredEpisode(
             id: id(guid, feed: feed),
@@ -429,7 +541,7 @@ final class DownloadAutomationTests: XCTestCase {
                 completedAt: completedAt
             ),
             controlRevision: 0,
-            lastListenedAt: nil,
+            lastListenedAt: lastListenedAt,
             download: downloaded ? DownloadMetadata(relativePath: "files/\(guid).mp3", byteCount: 10) : nil,
             chaptersData: nil
         )

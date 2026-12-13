@@ -69,16 +69,17 @@ final class QueueJourneyUITests: FeedHouseUITestCase, @unchecked Sendable {
             assertQueue([third, second], on: .upNext)
             assertCurrentEpisode(title: "First Coordinates", paused: true)
         }
-        step("Inline queue cancel leaves reordered episodes") {
+        step("Clear, then Undo restores the same order on both surfaces") {
             assertQueue([third, second], on: .expandedPlayer)
             requestInlineClear()
-            let dialog = app.alerts["Clear Up Next?"]
-            XCTAssertTrue(dialog.waitForExistence(timeout: 5))
-            dialog.buttons["Cancel"].tap()
-            XCTAssertTrue(dialog.waitForNonExistence(timeout: 5))
+            assertQueue([], on: .expandedPlayer)
+            let undo = app.buttons["player.queue.undoToast.undo"]
+            XCTAssertTrue(undo.waitForExistence(timeout: 5))
+            undo.tap()
             assertQueue([third, second], on: .expandedPlayer)
             minimizePlayer()
             assertCurrentEpisode(title: "First Coordinates", paused: true)
+            assertQueue([third, second], on: .upNext)
         }
         step("Drag B back above C in the player's queue") {
             assertQueue([third, second], on: .expandedPlayer)
@@ -92,13 +93,9 @@ final class QueueJourneyUITests: FeedHouseUITestCase, @unchecked Sendable {
             handle.press(forDuration: 0.8, thenDragTo: aboveFirst, withVelocity: .slow, thenHoldForDuration: 0.5)
             assertQueue([second, third], on: .expandedPlayer)
         }
-        step("Inline queue confirmed clear preserves current") {
+        step("Inline queue clear preserves current") {
             assertQueue([second, third], on: .expandedPlayer)
             requestInlineClear()
-            let confirm = app.buttons["queue.clear.confirm"].firstMatch
-            XCTAssertTrue(confirm.waitForExistence(timeout: 5))
-            XCTAssertTrue(confirm.isHittable)
-            confirm.tap()
             assertQueue([], on: .expandedPlayer)
             minimizePlayer()
             assertCurrentEpisode(title: "First Coordinates", paused: true)
@@ -210,6 +207,6 @@ final class QueueJourneyUITests: FeedHouseUITestCase, @unchecked Sendable {
         XCTAssertTrue(clear.waitForExistence(timeout: 5))
         XCTAssertTrue(clear.isHittable)
         clear.tap()
-        XCTAssertTrue(app.buttons["queue.clear.confirm"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["player.queue.undoToast"].waitForExistence(timeout: 5))
     }
 }

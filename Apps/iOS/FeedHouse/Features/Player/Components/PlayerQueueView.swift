@@ -47,14 +47,8 @@ struct PlayerQueueView: View {
                 .allowsHitTesting(false)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .alert("Clear Up Next?", isPresented: $viewModel.confirmingClear) {
-            Button("Clear", role: .destructive) {
-                player.clearQueue()
-            }
-            .accessibilityIdentifier("queue.clear.confirm")
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("This removes every upcoming episode but keeps the current one.")
+        .undoToast($viewModel.undoMessage, accessibilityIdentifier: "player.queue.undoToast") { [viewModel, planner] in
+            withAnimation(.snappy) { viewModel.undo(planner: planner) }
         }
         .alert("Couldn’t Update Episode Status", isPresented: $viewModel.markingPlayedFailed) {
             Button("OK", role: .cancel) {}
@@ -82,7 +76,9 @@ private extension PlayerQueueView {
         } else {
             PlayerPlanHeader(
                 count: player.queue.count,
-                onClear: { [viewModel] in viewModel.confirmingClear = true }
+                onClear: { [viewModel, player, planner] in
+                    withAnimation(.snappy) { viewModel.clearUpNext(player: player, planner: planner) }
+                }
             )
             .equatable()
         }
@@ -129,17 +125,14 @@ private extension PlayerQueueView {
                     .moveDisabled(true)
             }
         }
-        if layout.hasPlan {
-            thenRow(layout)
-        }
-        if !layout.rest.isEmpty {
-            if layout.hasPlan {
+        if !layout.own.isEmpty {
+            if layout.showsOwnershipHeaders {
                 PlayerGroupHeader(
-                    title: layout.restTitle,
-                    meta: layout.restShortMeta,
-                    order: layout.restOrder,
-                    accessibilityIdentifier: layout.stopsAfterPlan
-                        ? "player.queue.section.notInPlan" : "player.queue.section.everythingElse"
+                    title: QueuePlanLayout.ownTitle,
+                    meta: layout.ownShortMeta,
+                    order: layout.ownOrder,
+                    accessibilityIdentifier: "player.queue.section.addedByYou",
+                    isPrimary: !layout.hasPlan
                 )
                 .equatable()
                 .listRowInsets(EdgeInsets())
@@ -147,15 +140,31 @@ private extension PlayerQueueView {
                 .listRowBackground(Color.clear)
                 .moveDisabled(true)
             }
-            ForEach(layout.rest.prefix(layout.movableRestCount)) { entry in
+            ForEach(layout.own) { entry in
                 queueRow(entry, layout: layout, isPlanned: false)
             }
             .onMove { source, destination in
-                viewModel.moveRest(
-                    from: source, to: destination, rest: Array(layout.rest.prefix(layout.movableRestCount)), player: player
-                )
+                viewModel.moveRest(from: source, to: destination, rest: layout.own, player: player)
             }
-            ForEach(layout.rest.dropFirst(layout.movableRestCount)) { entry in
+        }
+        if layout.hasPlan {
+            thenRow(layout)
+        }
+        if !layout.automatic.isEmpty {
+            PlayerGroupHeader(
+                title: layout.automaticTitle,
+                meta: layout.automaticShortMeta,
+                order: layout.automaticOrder,
+                accessibilityIdentifier: layout.hasPlan
+                    ? "player.queue.section.everythingElse" : "player.queue.section.newEpisodes",
+                isPrimary: !layout.hasPlan
+            )
+            .equatable()
+            .listRowInsets(EdgeInsets())
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+            .moveDisabled(true)
+            ForEach(layout.automatic) { entry in
                 queueRow(entry, layout: layout, isPlanned: true)
                     .moveDisabled(true)
             }
@@ -198,9 +207,10 @@ private extension PlayerQueueView {
                 accessibilityIncludesInfo: true,
                 openEpisode: { onOpenEpisode(row.episodeID, false) },
                 openPodcast: { onOpenPodcast(row.episodeID.feedID) },
+                planner: planner,
                 isPlanned: isPlanned,
-                moveFloor: layout.restFloor,
-                moveCeiling: layout.restCeiling
+                moveFloor: layout.ownFloor,
+                moveCeiling: layout.ownCeiling
             )
             .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
             .listRowInsets(EdgeInsets())

@@ -20,7 +20,9 @@ final class PodcastGUIDSettingsTests: XCTestCase {
         XCTAssertEqual(store.podcast(feedID: feedID)?.podcastGUID, derived)
         NotificationPreferences.setEnabled(true, podcastGUID: derived, in: defaults)
         NotificationPreferences.setEnabled(true, podcastGUID: "someone-else", in: defaults)
-        DownloadPreferences.setAutoDownload(false, podcastGUID: derived, in: defaults)
+        DownloadPreferences.setAutoDownload(false, podcastGUID: derived, onWithoutChoice: true, in: defaults)
+        let includedAt = Date(timeIntervalSince1970: 1_800_000_000)
+        DownloadPreferences.setIncludedPodcasts([derived: includedAt], in: defaults)
 
         let declared = "917393e3-1b1e-5cef-ace4-edaa54e1f810"
         try await store.commitFeedRefresh(
@@ -34,6 +36,10 @@ final class PodcastGUIDSettingsTests: XCTestCase {
         XCTAssertEqual(
             DownloadPreferences.decodeExcludedPodcasts(defaults.data(forKey: DownloadPreferences.excludedPodcastsKey)),
             [declared]
+        )
+        XCTAssertEqual(
+            DownloadPreferences.decodeIncludedPodcasts(defaults.data(forKey: DownloadPreferences.includedPodcastsKey)),
+            [declared: includedAt]
         )
 
         // The same GUID on the next refresh moves nothing.

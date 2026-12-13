@@ -148,6 +148,13 @@ final class DownloadService {
         await serialize(episodeID) { await self.removeFileAndMetadata(episodeID) }
     }
 
+    /// Cancels and removes every download of `feedID` except `kept` (the playing episode and Up Next).
+    func removeDownloads(inFeed feedID: FeedID, keeping kept: Set<EpisodeID>) async {
+        let ids = Set(items.keys).union(library.downloads.keys)
+            .filter { $0.feedID == feedID && !kept.contains($0) }
+        for id in ids { await remove(id) }
+    }
+
     private func removeFileAndMetadata(_ episodeID: EpisodeID) async {
         guard let metadata = library.downloads[episodeID] else {
             items.removeValue(forKey: episodeID)

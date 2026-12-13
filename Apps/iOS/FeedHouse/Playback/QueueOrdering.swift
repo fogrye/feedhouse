@@ -8,10 +8,6 @@ protocol QueueOrdering: AnyObject {
     /// round with the episodes that remain.
     func order(_ upcoming: [EpisodeID], playing: EpisodeID?) -> [EpisodeID]
 
-    /// Whether playing on automatically from the end of an episode into `next` would leave the plan, so playback
-    /// stops there and the rest of Up Next stays queued. `upcoming` is Up Next with `next` still in it.
-    func stopsBefore(_ next: EpisodeID, upcoming: [EpisodeID], playing: EpisodeID?) -> Bool
-
     /// The listener placed `episodeID` at the front of Up Next (Play Next). While a plan is active it stays ahead of
     /// the plan's sections.
     func placedNext(_ episodeID: EpisodeID)

@@ -14,11 +14,14 @@ struct StoredPodcast: Equatable, Sendable {
     let copyright: String?
     /// Identity across devices (`PodcastGUID`); `feedID` is only meaningful in this library.
     let podcastGUID: String
+    /// When this iPhone followed it, when known; set only for follows after follow dates began to be recorded.
+    let followedAt: Date?
     init(
         feedID: FeedID, requestedURL: URL, effectiveURL: URL, title: String,
         author: String?, description: String?, artworkURL: URL?, websiteURL: URL?,
         categories: [PodcastCategory], copyright: String?,
-        podcastGUID: String? = nil
+        podcastGUID: String? = nil,
+        followedAt: Date? = nil
     ) {
         self.feedID = feedID
         self.requestedURL = requestedURL
@@ -31,6 +34,7 @@ struct StoredPodcast: Equatable, Sendable {
         self.categories = categories
         self.copyright = copyright
         self.podcastGUID = podcastGUID ?? PodcastGUID.derived(from: effectiveURL)
+        self.followedAt = followedAt
     }
 }
 
@@ -177,17 +181,23 @@ enum RecentEpisodeRules {
         episode.isListened
     }
 
-    static func newEpisodes(_ episodes: [StoredEpisode], excluding scheduled: Set<EpisodeID>) -> [StoredEpisode] {
+    /// A feed with no listened episode yields its unscheduled episodes published after `followedAt[feed]`.
+    static func newEpisodes(
+        _ episodes: [StoredEpisode], excluding scheduled: Set<EpisodeID>, followedAt: [FeedID: Date] = [:]
+    ) -> [StoredEpisode] {
         let listenedFeeds = Set(episodes.lazy.filter(isListened).map(\.id.feedID))
         var reachedListened = Set<FeedID>()
         return newestFirst(episodes).compactMap { _, episode in
-            guard listenedFeeds.contains(episode.id.feedID),
-                  !reachedListened.contains(episode.id.feedID) else { return nil }
+            let feedID = episode.id.feedID
+            guard !reachedListened.contains(feedID) else { return nil }
             if isListened(episode) {
-                reachedListened.insert(episode.id.feedID)
+                reachedListened.insert(feedID)
                 return nil
             }
-            return scheduled.contains(episode.id) ? nil : episode
+            if scheduled.contains(episode.id) { return nil }
+            if listenedFeeds.contains(feedID) { return episode }
+            guard let since = followedAt[feedID], let date = episode.publicationDate, date > since else { return nil }
+            return episode
         }
     }
 }
@@ -405,6 +415,9 @@ struct RecentEpisodes: Equatable, Sendable {
     ) {
         queuedEpisodeIDs = Set(session.queue)
         let followed = Set(podcasts.map(\.feedID))
+        let followedAt = Dictionary(podcasts.compactMap { podcast in
+            podcast.followedAt.map { (podcast.feedID, $0) }
+        }, uniquingKeysWith: { first, _ in first })
         let scheduled = session.scheduledEpisodeIDs
         let reusable = changedFeeds.flatMap { changed in previous.map { ($0.summaries, changed) } }
         var summaries: [FeedID: FeedEpisodeSummary] = [:]
@@ -416,7 +429,8 @@ struct RecentEpisodes: Equatable, Sendable {
                 summaries[feedID] = summary
             } else {
                 summaries[feedID] = Self.summary(
-                    of: episodes[start..<end], followed: followed.contains(feedID), scheduled: scheduled
+                    of: episodes[start..<end], followed: followed.contains(feedID),
+                    followedAt: followedAt[feedID], scheduled: scheduled
                 )
             }
             start = end
@@ -447,7 +461,7 @@ struct RecentEpisodes: Equatable, Sendable {
 
     /// One feed's summary from its episodes; unfollowed feeds only count theirs.
     private static func summary(
-        of episodes: ArraySlice<StoredEpisode>, followed: Bool, scheduled: Set<EpisodeID>
+        of episodes: ArraySlice<StoredEpisode>, followed: Bool, followedAt: Date?, scheduled: Set<EpisodeID>
     ) -> FeedEpisodeSummary {
         var latest: [EpisodeID] = []
         var newest: [EpisodeID] = []
@@ -455,6 +469,9 @@ struct RecentEpisodes: Equatable, Sendable {
         var newestNew: EpisodeID?
         var newestEpisode: EpisodeID?
         var unlistened: [EpisodeID] = []
+        var sinceFollow: [EpisodeID] = []
+        var sinceFollowNew = 0
+        var newestSinceFollowNew: EpisodeID?
         var reachedListened = false
         // Without any listened episode only the newest is kept, so skip collecting the rest (catchUp still counts).
         let anyListened = followed && episodes.contains(where: RecentEpisodeRules.isListened)
@@ -471,9 +488,17 @@ struct RecentEpisodes: Equatable, Sendable {
                     reachedListened = true
                 } else {
                     if anyListened { unlistened.append(episode.id) }
-                    if !scheduled.contains(episode.id) {
+                    let isScheduled = scheduled.contains(episode.id)
+                    if !isScheduled {
                         newCount += 1
                         if newestNew == nil { newestNew = episode.id }
+                    }
+                    if let followedAt, let date = episode.publicationDate, date > followedAt {
+                        sinceFollow.append(episode.id)
+                        if !isScheduled {
+                            sinceFollowNew += 1
+                            if newestSinceFollowNew == nil { newestSinceFollowNew = episode.id }
+                        }
                     }
                 }
             }
@@ -482,10 +507,11 @@ struct RecentEpisodes: Equatable, Sendable {
             total: episodes.count,
             latest: latest,
             newest: newest,
-            new: reachedListened ? newCount : 0,
+            new: reachedListened ? newCount : sinceFollowNew,
             catchUp: newCount,
-            newestNew: reachedListened ? newestNew : nil,
-            unlistenedRecent: reachedListened ? unlistened : newestEpisode.map { [$0] } ?? []
+            newestNew: reachedListened ? newestNew : newestSinceFollowNew,
+            unlistenedRecent: reachedListened
+                ? unlistened : (sinceFollow.isEmpty ? newestEpisode.map { [$0] } ?? [] : sinceFollow)
         )
     }
 }
@@ -514,6 +540,11 @@ extension LibraryListProjection {
         var latest: [FeedID: (date: Date, id: EpisodeID)] = [:]
         var recentUnplayedCountByFeed: [FeedID: Int] = [:]
         var reachedPlayedEpisode: Set<FeedID> = []
+        // Unscheduled episodes published after the follow date, seen before any listened one.
+        var sinceFollowCount: [FeedID: Int] = [:]
+        let followedAt = Dictionary(snapshot.podcasts.compactMap { podcast in
+            podcast.followedAt.map { (podcast.feedID, $0) }
+        }, uniquingKeysWith: { first, _ in first })
         for (_, episode) in episodes where followedFeeds.contains(episode.id.feedID) {
             let feedID = episode.id.feedID
             if latest[feedID] == nil {
@@ -524,9 +555,20 @@ extension LibraryListProjection {
                 reachedPlayedEpisode.insert(feedID)
             } else if !scheduled.contains(episode.id) {
                 recentUnplayedCountByFeed[feedID, default: 0] += 1
+                if let followedAt = followedAt[feedID], let date = episode.publicationDate, date > followedAt {
+                    sinceFollowCount[feedID, default: 0] += 1
+                }
             }
         }
-        for feedID in recentUnplayedCountByFeed.keys where !reachedPlayedEpisode.contains(feedID) {
+        for (feedID, count) in sinceFollowCount where !reachedPlayedEpisode.contains(feedID) {
+            if count > 0 {
+                recentUnplayedCountByFeed[feedID] = count
+            } else {
+                recentUnplayedCountByFeed.removeValue(forKey: feedID)
+            }
+        }
+        for feedID in recentUnplayedCountByFeed.keys where !reachedPlayedEpisode.contains(feedID)
+            && sinceFollowCount[feedID] == nil {
             recentUnplayedCountByFeed.removeValue(forKey: feedID)
         }
         let podcasts = snapshot.podcasts.enumerated().sorted { lhs, rhs in

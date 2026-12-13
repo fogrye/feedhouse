@@ -145,6 +145,7 @@ final class AppRuntime {
             }
         }
         migrateLegacyDefaultRate(from: libraryStore)
+        _ = try? await libraryStore.purgeUnfollowed()
         let statisticsURL: URL?
 #if DEBUG
         if let scenario {
@@ -210,6 +211,12 @@ final class AppRuntime {
         libraryStore.onNotificationsSuppressed = { [weak notificationService] feedID in
             Task { @MainActor in await notificationService?.suppressPending(for: feedID) }
         }
+        libraryStore.onUnfollowed = { [weak libraryStore, weak downloadService] feedID in
+            guard let libraryStore, let downloadService else { return }
+            var kept = Set(libraryStore.session.queue)
+            if let current = libraryStore.session.current { kept.insert(current) }
+            Task { @MainActor in await downloadService.removeDownloads(inFeed: feedID, keeping: kept) }
+        }
         feedRefreshService.attachNotifications(notificationService)
         let maintenance = AppMaintenanceCoordinator(
             library: libraryStore, sync: syncService, feeds: feedRefreshService
@@ -260,6 +267,14 @@ final class AppRuntime {
         )
     }
 
+    /// When this iPhone first ran a build that records follow dates; stored on first use.
+    private static func followDatesSince(defaults: UserDefaults = .standard) -> Date {
+        if let date = defaults.object(forKey: LibraryStore.followDatesSinceKey) as? Date { return date }
+        let now = Date()
+        defaults.set(now, forKey: LibraryStore.followDatesSinceKey)
+        return now
+    }
+
     /// Applies a restore staged from iCloud before the store opens, falling back to the replaced library.
     private static func openLibrary() async throws -> (LibraryStore, restored: Bool) {
         let staging = try restoreStaging()
@@ -270,14 +285,15 @@ final class AppRuntime {
             Diagnostics.log(.lifecycle, "Restore from backup could not be applied: \(error)")
             restored = false
         }
-        guard restored else { return (try await LibraryStore.open(), false) }
+        let floor = followDatesSince()
+        guard restored else { return (try await LibraryStore.open(followDatesSince: floor), false) }
         let libraryStore: LibraryStore
         do {
-            libraryStore = try await LibraryStore.open()
+            libraryStore = try await LibraryStore.open(followDatesSince: floor)
         } catch {
             Diagnostics.log(.lifecycle, "Restored library failed to open: \(error)")
             staging.rollback()
-            return (try await LibraryStore.open(), false)
+            return (try await LibraryStore.open(followDatesSince: floor), false)
         }
         // Downloads aren't in a backup: keep this iPhone's own files where the restored library has the episode.
         let known = Set(libraryStore.allEpisodes.map(\.id))

@@ -124,6 +124,15 @@ enum SyncedSettings {
             if movedRates[new] == nil { movedRates[new] = rate }
         }
         if movedRates != rates { PlaybackPreferences.setPodcastRates(movedRates, in: defaults) }
+        let included = DownloadPreferences.decodeIncludedPodcasts(
+            defaults.data(forKey: DownloadPreferences.includedPodcastsKey)
+        )
+        var movedIncluded = included
+        for (old, new) in changes {
+            guard let date = movedIncluded.removeValue(forKey: old) else { continue }
+            if movedIncluded[new] == nil { movedIncluded[new] = date }
+        }
+        if movedIncluded != included { DownloadPreferences.setIncludedPodcasts(movedIncluded, in: defaults) }
         movePodcastsInGroups(changes, in: defaults)
     }
 

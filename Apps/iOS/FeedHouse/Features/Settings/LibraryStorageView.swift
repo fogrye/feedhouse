@@ -96,7 +96,8 @@ struct LibraryStorageView: View {
     }
 }
 
-/// Downloads and the streaming cache side by side: downloads stay until removed, the cache looks after itself.
+/// Downloads and the streaming cache side by side: downloads stay until you remove them or clean-up does
+/// (Settings › Downloads), the cache looks after itself.
 private struct AudioStorageSection: View {
     @Environment(DownloadService.self) private var downloads
     @Environment(MediaCache.self) private var cache
@@ -124,7 +125,7 @@ private struct AudioStorageSection: View {
             Text("Audio")
         } footer: {
             Text("""
-            Downloads stay until you remove them. The cache keeps what you stream: the rest of the episode \
+            Downloads stay until you remove them or clean-up does (Settings › Downloads). The cache keeps what you stream: the rest of the episode \
             you’re playing and the next two in Up Next, so seeking and skipping don’t wait for the network. \
             The oldest goes once the cache passes its limit, and iOS may clear it when space runs low.
             """)

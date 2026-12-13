@@ -36,20 +36,38 @@ struct EpisodeDownloadMenuItem: View {
     }
 }
 
-/// The Following menu's switch for leaving one podcast out of automatic downloads.
+/// The Following menu's switch for one podcast's automatic downloads. It shows what will happen, whatever the
+/// Settings switch and the podcast's groups say, and turning it on or off holds for this podcast.
 struct PodcastAutoDownloadToggle: View {
     let podcastGUID: String
+    let feedID: FeedID
+    @Environment(GroupLibrary.self) private var groups
+    @Environment(LibraryStore.self) private var libraryStore
+    // Read so the row redraws when any of the settings it depends on changes.
+    @AppStorage(DownloadPreferences.autoDownloadKey) private var autoDownloadSwitch = false
     @AppStorage(DownloadPreferences.excludedPodcastsKey) private var excludedData = Data()
+    @AppStorage(DownloadPreferences.includedPodcastsKey) private var includedData = Data()
 
     var body: some View {
-        let included = !DownloadPreferences.decodeExcludedPodcasts(excludedData).contains(podcastGUID)
+        let preferences = DownloadPreferences(defaults: .standard)
+        let overrides = GroupDownloadOverrides(
+            groups: groups.groups, podcasts: libraryStore.podcast(feedID: feedID).map { [$0] } ?? []
+        )
+        let isOn = DownloadAutomationPolicy.autoDownload(
+            podcastGUID: podcastGUID, feedID: feedID, preferences: preferences, overrides: overrides
+        ) != .off
         Button {
-            DownloadPreferences.setAutoDownload(!included, podcastGUID: podcastGUID)
+            DownloadPreferences.setAutoDownload(
+                !isOn, podcastGUID: podcastGUID,
+                onWithoutChoice: DownloadAutomationPolicy.autoDownloadsWithoutChoice(
+                    feedID: feedID, preferences: preferences, overrides: overrides
+                )
+            )
         } label: {
-            FollowingMenuLabel(title: "Auto-Download", isOn: included)
+            FollowingMenuLabel(title: "Auto-Download", isOn: isOn)
         }
         .tint(.primary)
-        .accessibilityValue(included ? "On" : "Off")
+        .accessibilityValue(isOn ? "On" : "Off")
         .accessibilityIdentifier("podcast.autoDownload.toggle")
     }
 }

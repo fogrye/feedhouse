@@ -55,6 +55,8 @@ actor LibraryDatabase {
     /// transaction no longer lists them as changed.
     private var unpublishedFeeds: Set<String> = []
     private var unpublishedPodcasts = false
+    /// Podcasts followed at or after this date carry their follow date; nil means follow dates aren't used.
+    private var followDatesSince: Date?
 
     nonisolated static func defaultStoreURL() throws -> URL {
         URL.applicationSupportDirectory.appendingPathComponent("Library.store")
@@ -68,7 +70,8 @@ actor LibraryDatabase {
     func open(
         storeURL: URL? = nil,
         inMemory: Bool = false,
-        saveHook: (@Sendable () throws -> Void)? = nil
+        saveHook: (@Sendable () throws -> Void)? = nil,
+        followDatesSince: Date? = nil
     ) throws -> LibraryDatabaseResult<LibrarySnapshot> {
         precondition(openedContext == nil, "LibraryDatabase can only be opened once")
         let schema = Schema(versionedSchema: SchemaV11.self)
@@ -219,6 +222,7 @@ actor LibraryDatabase {
             context.rollback()
             throw error
         }
+        self.followDatesSince = followDatesSince
         let (initialSnapshot, initialIndex) = try makeSnapshot(context, episodeRecords: openedEpisodes)
         let initialList = LibraryListProjection.make(initialSnapshot)
         self.container = container
@@ -439,8 +443,15 @@ actor LibraryDatabase {
             if previous != incoming
                 && !(previous == nil && !record.isSubscribed && record.localSubscriptionRevision >= 0) {
                 record.isSubscribed = incoming
-                if incoming { record.notificationBaselineReady = false }
-                else { try suppressNotifications(feedID: record.feedID) }
+                if incoming {
+                    record.notificationBaselineReady = false
+                    // A follow that arrives by sync isn't a follow made here: the date still held is the
+                    // listener's earlier local change (an unfollow). Merge decisions use the sync markers'
+                    // own dates, and `localSubscriptionRevision` stays as it is.
+                    record.localSubscriptionChangedAt = nil
+                } else {
+                    try suppressNotifications(feedID: record.feedID)
+                }
             }
         } else if record.isSubscribed == incoming {
             for event in pending where event.batchID == nil { context.delete(event) }
@@ -768,7 +779,8 @@ actor LibraryDatabase {
 
     /// `feedID` keeps the iPhone's ID for a podcast the watch follows from its catalog. `appending` adds an
     /// older page of episodes after those already stored instead of reordering the feed around it.
-    func follow(_ podcast: Podcast, feedID: String? = nil, appending: Bool = false) throws -> FollowOutcome {
+    func follow(_ podcast: Podcast, feedID: String? = nil, appending: Bool = false,
+                at date: Date = .now) throws -> FollowOutcome {
         let target = try feedTarget(for: podcast)
         let follow = followRecord(
             for: podcast,
@@ -782,7 +794,7 @@ actor LibraryDatabase {
         try writeFeed(podcast, to: record, target: target, appending: appending)
         let syncNeeded: Bool
         if case .followed = follow.outcome {
-            syncNeeded = try upsertSyncMarker(domain: .subscriptions, entityID: record.feedID)
+            syncNeeded = try upsertSyncMarker(domain: .subscriptions, entityID: record.feedID, modifiedAt: date)
         } else {
             syncNeeded = false
         }
@@ -1281,6 +1293,57 @@ actor LibraryDatabase {
         return removed.values.reduce(0) { $0 + $1.count }
     }
 
+    /// For podcasts that aren't followed: deletes episodes the listener never listened to, downloaded or queued,
+    /// and a podcast that was only previewed once none of its episodes are left. Returns the episodes deleted.
+    func purgeUnfollowed() throws -> Int {
+        var feeds = Set(snapshot.unfollowedPodcasts.keys.map(\.rawValue))
+        let followed = Set(snapshot.podcasts.map(\.feedID.rawValue))
+        for episode in snapshot.episodes where !followed.contains(episode.id.feedID.rawValue) {
+            feeds.insert(episode.id.feedID.rawValue)
+        }
+        guard !feeds.isEmpty else { return 0 }
+        let current = try fetch(FetchDescriptor<StoredPlaybackRecord>(), in: context).first?.currentEpisodeKey
+        var removed: [String: Set<String>] = [:]
+        var deleted = false
+        for feed in feeds {
+            var remaining = 0
+            for record in try fetch(FetchDescriptor<StoredEpisodeRecord>(
+                predicate: #Predicate { $0.feedID == feed }
+            ), in: context) {
+                if record.downloadRelativePath == nil && record.queuePosition == nil && record.stableID != current
+                    && record.progress <= 0 && record.furthestProgress <= 0 && record.playedState != true
+                    && record.lastListenedAt == nil && record.lastLocalExplicitAt == nil {
+                    removed[feed, default: []].insert(record.stableID)
+                    context.delete(record)
+                } else {
+                    remaining += 1
+                }
+            }
+            let aliases = try fetch(FetchDescriptor<SchemaV6.StoredURLAliasRecord>(
+                predicate: #Predicate { $0.feedID == feed }
+            ), in: context)
+            let keys = removed[feed] ?? []
+            for alias in aliases where alias.kindRaw == "episode" && keys.contains(alias.targetID) {
+                context.delete(alias)
+            }
+            guard remaining == 0 else { continue }
+            for podcast in try fetch(FetchDescriptor<StoredPodcastRecord>(
+                predicate: #Predicate { $0.feedID == feed }
+            ), in: context) where !podcast.isSubscribed && podcast.localSubscriptionRevision < 0 {
+                context.delete(podcast)
+                for alias in try fetch(FetchDescriptor<SchemaV6.StoredURLAliasRecord>(
+                    predicate: #Predicate { $0.kindRaw == "feed" && $0.targetID == feed }
+                ), in: context) {
+                    context.delete(alias)
+                }
+                deleted = true
+            }
+        }
+        guard deleted || !removed.isEmpty else { return 0 }
+        try saveAndPublish()
+        return removed.values.reduce(0) { $0 + $1.count }
+    }
+
     /// The watch shows a plain-text description, so show notes travel without markup, chapters and transcripts.
     private static let companionDescriptionLimit = 1_500
 
@@ -1736,8 +1799,11 @@ actor LibraryDatabase {
         !path.isEmpty && !path.hasPrefix("/") && !path.split(separator: "/").contains("..")
     }
 
-    private static func storedPodcast(_ record: StoredPodcastRecord) -> StoredPodcast {
-        StoredPodcast(
+    private static func storedPodcast(_ record: StoredPodcastRecord, followDatesSince: Date?) -> StoredPodcast {
+        let followedAt = record.localSubscriptionChangedAt.flatMap { date in
+            record.isSubscribed && followDatesSince.map { date >= $0 } == true ? date : nil
+        }
+        return StoredPodcast(
             feedID: FeedID(rawValue: record.feedID),
             requestedURL: URL(string: record.requestedURL)!,
             effectiveURL: URL(string: record.effectiveURL)!,
@@ -1751,7 +1817,8 @@ actor LibraryDatabase {
             } ?? [],
             copyright: record.copyright,
             podcastGUID: record.podcastGUID
-                ?? URL(string: record.effectiveURL).map(PodcastGUID.derived(from:)) ?? record.feedID
+                ?? URL(string: record.effectiveURL).map(PodcastGUID.derived(from:)) ?? record.feedID,
+            followedAt: followedAt
         )
     }
 
@@ -1777,8 +1844,9 @@ actor LibraryDatabase {
         #endif
         let allPodcastRecords = try fetch(FetchDescriptor<StoredPodcastRecord>(), in: context)
         let playback = try fetch(FetchDescriptor<StoredPlaybackRecord>(), in: context).first
-        let (podcasts, feedSchedules) = Self.podcastSlices(allPodcastRecords.filter(\.isSubscribed))
-        let unfollowedPodcasts = Self.unfollowedPodcasts(allPodcastRecords)
+        let (podcasts, feedSchedules) = Self.podcastSlices(
+            allPodcastRecords.filter(\.isSubscribed), followDatesSince: followDatesSince)
+        let unfollowedPodcasts = Self.unfollowedPodcasts(allPodcastRecords, followDatesSince: followDatesSince)
 
         let sortedRecords = Self.sortedEpisodeRecords(episodeRecords)
         let episodes = sortedRecords.map(Self.storedEpisode)
@@ -1877,9 +1945,12 @@ actor LibraryDatabase {
         // Positions only hold when no feed was rebuilt; otherwise the diff compares the whole list.
         pendingEditedPositions = rebuiltFeeds.isEmpty ? editedPositions : nil
         let podcastRecords = podcastsChanged ? try fetch(FetchDescriptor<StoredPodcastRecord>(), in: context) : nil
-        let (podcasts, feedSchedules) = podcastRecords.map { Self.podcastSlices($0.filter(\.isSubscribed)) }
-            ?? (snapshot.podcasts, snapshot.feedSchedules)
-        let unfollowedPodcasts = podcastRecords.map(Self.unfollowedPodcasts) ?? snapshot.unfollowedPodcasts
+        let followDatesSince = self.followDatesSince
+        let (podcasts, feedSchedules) = podcastRecords.map {
+            Self.podcastSlices($0.filter(\.isSubscribed), followDatesSince: followDatesSince)
+        } ?? (snapshot.podcasts, snapshot.feedSchedules)
+        let unfollowedPodcasts = podcastRecords.map { Self.unfollowedPodcasts($0, followDatesSince: followDatesSince) }
+            ?? snapshot.unfollowedPodcasts
         let playback = try fetch(FetchDescriptor<StoredPlaybackRecord>(), in: context).first
         let queue = try fetch(FetchDescriptor<StoredEpisodeRecord>(
             predicate: #Predicate { $0.queuePosition != nil }
@@ -1929,11 +2000,11 @@ actor LibraryDatabase {
     }
 
     private static func podcastSlices(
-        _ records: [StoredPodcastRecord]
+        _ records: [StoredPodcastRecord], followDatesSince: Date?
     ) -> ([StoredPodcast], [FeedID: FeedSchedule]) {
         let podcasts = records
             .sorted { ($0.followedOrder, $0.feedID) < ($1.followedOrder, $1.feedID) }
-            .map(storedPodcast)
+            .map { storedPodcast($0, followDatesSince: followDatesSince) }
         let schedules = Dictionary(records.map {
             (FeedID(rawValue: $0.feedID),
              FeedSchedule(lastCheckedAt: $0.lastFeedCheckedAt, nextAttemptAt: $0.nextFeedAttemptAt))
@@ -1943,9 +2014,12 @@ actor LibraryDatabase {
 
     /// Podcasts stored but not followed (unfollowed, or only previewed), so their episodes still show the
     /// podcast's title and artwork when they play.
-    private static func unfollowedPodcasts(_ records: [StoredPodcastRecord]) -> [FeedID: StoredPodcast] {
-        Dictionary(records.filter { !$0.isSubscribed }.map { (FeedID(rawValue: $0.feedID), storedPodcast($0)) },
-                   uniquingKeysWith: { first, _ in first })
+    private static func unfollowedPodcasts(
+        _ records: [StoredPodcastRecord], followDatesSince: Date?
+    ) -> [FeedID: StoredPodcast] {
+        Dictionary(records.filter { !$0.isSubscribed }.map {
+            (FeedID(rawValue: $0.feedID), storedPodcast($0, followDatesSince: followDatesSince))
+        }, uniquingKeysWith: { first, _ in first })
     }
 
     private static func sortedEpisodeRecords(_ records: [StoredEpisodeRecord]) -> [StoredEpisodeRecord] {

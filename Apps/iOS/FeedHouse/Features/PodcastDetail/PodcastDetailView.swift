@@ -405,7 +405,7 @@ struct FollowingMenu: View {
             .disabled(viewModel.isChangingNotifications)
             .accessibilityValue(notifies ? "On" : "Off")
             .accessibilityIdentifier("podcast.notifications.toggle")
-            PodcastAutoDownloadToggle(podcastGUID: podcastGUID)
+            PodcastAutoDownloadToggle(podcastGUID: podcastGUID, feedID: feedID)
             PodcastSpeedPicker(
                 podcastGUID: podcastGUID, title: "Playback Speed", accessibilityIdentifier: "podcast.playbackSpeed"
             )

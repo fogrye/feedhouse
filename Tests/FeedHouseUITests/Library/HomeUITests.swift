@@ -116,7 +116,6 @@ final class HomeUITests: FeedHouseUITestCase, @unchecked Sendable {
         tab("Up Next").tap()
         app.buttons["queue.more"].tap()
         app.buttons["queue.clear"].tap()
-        app.buttons["queue.clear.confirm"].firstMatch.tap()
         tab("Home").tap()
 
         let miniPlayer = app.buttons["player.mini"]
@@ -254,7 +253,6 @@ final class HomeUITests: FeedHouseUITestCase, @unchecked Sendable {
         tab("Up Next").tap()
         app.buttons["queue.more"].tap()
         app.buttons["queue.clear"].tap()
-        app.buttons["queue.clear.confirm"].firstMatch.tap()
         tab("Home").tap()
         XCTAssertTrue(app.buttons.matching(
             NSPredicate(format: "label BEGINSWITH %@", "Atlas Signals, 2 episodes")

@@ -438,7 +438,7 @@ class GroupsUITestCase: FeedHouseUITestCase, @unchecked Sendable {
     }
 
     /// Everything the Up Next list shows, top to bottom, found by scrolling the whole list: `section:<name>` for a
-    /// plan header (`everythingElse` and `notInPlan` for the last one) and `row:<episode guid>` for an episode.
+    /// plan header (`everythingElse` and `addedByYou` for the last one) and `row:<episode guid>` for an episode.
     @MainActor
     func queueSequence() -> [String] {
         let list = element("queue.list")

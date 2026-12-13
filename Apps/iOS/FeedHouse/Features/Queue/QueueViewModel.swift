@@ -5,22 +5,21 @@ import SwiftUI
 @MainActor @Observable
 final class QueueViewModel {
     var editMode: EditMode = .inactive
-    var confirmingClear = false
     var markingPlayedFailed = false
     var showsGroups = false
     /// The Then row's "Everything Else Settings" sheet.
     var showsEverythingElseSettings = false
     /// "Play order cleared" while its Undo toast shows.
     var undoMessage: String?
-    /// The plan ✕ cleared, put back by Undo.
-    @ObservationIgnored private var clearedPlan: UpNextPlan?
+    private enum Undoable { case plan(UpNextPlan), upNext(UpNextSnapshot) }
+    /// What Undo puts back: the plan ✕ cleared, or Up Next as it was before a removal.
+    @ObservationIgnored private var undoable: Undoable?
 
     /// Leaving Up Next drops its transient state, as when the tab rebuilt its own view model.
     func leave() {
         editMode = .inactive
         undoMessage = nil
-        clearedPlan = nil
-        confirmingClear = false
+        undoable = nil
         showsGroups = false
         showsEverythingElseSettings = false
     }
@@ -47,7 +46,7 @@ final class QueueViewModel {
         "queue.row.\(episodeID.feedID.rawValue):\(episodeID.guid)"
     }
 
-    /// Moves a row of the everything-else section; `source` and `destination` are offsets within that section.
+    /// Moves one of the listener's own ("Added by you") rows; `source` and `destination` are offsets within `rest`.
     /// The queue index is what the player moves, so plan sections above are never touched.
     func moveRest(from source: IndexSet, to destination: Int, rest: [QueueRowEntry], player: PlayerProxy) {
         guard let from = source.first, rest.indices.contains(from), let last = rest.last else { return }
@@ -101,22 +100,27 @@ final class QueueViewModel {
             return Self.unplanned(queue: queue, entries: allEntries, planner: planner, groups: groups)
         }
         let stops = groups.plan.afterPlan == .stop
-        let restDuration = planner.remainingDuration(of: layout.rest)
-        if !stops { remaining += restDuration }
         let rest = layout.rest.compactMap { entries[$0] }
+        let split = Self.ownCount(in: rest, plan: groups.plan)
+        let own = Array(rest.prefix(split))
+        let automatic = Array(rest.dropFirst(split))
+        let ownDuration = planner.remainingDuration(of: own.map(\.id))
+        let automaticDuration = planner.remainingDuration(of: automatic.map(\.id))
+        remaining += ownDuration + automaticDuration
         return QueuePlanLayout(
             head: head,
             headMeta: GroupFormat.summary(count: head.count, duration: headDuration, long: true),
             headShortMeta: GroupFormat.summary(count: head.count, duration: headDuration),
             sections: sections,
-            rest: rest,
-            restMeta: GroupFormat.summary(count: rest.count, duration: restDuration, long: true),
-            restShortMeta: GroupFormat.summary(count: rest.count, duration: restDuration),
-            restOrder: stops ? nil : sections.count + 1,
+            own: own,
+            ownMeta: GroupFormat.summary(count: own.count, duration: ownDuration, long: true),
+            ownShortMeta: GroupFormat.summary(count: own.count, duration: ownDuration),
+            automatic: automatic,
+            automaticMeta: GroupFormat.summary(count: automatic.count, duration: automaticDuration, long: true),
+            automaticShortMeta: GroupFormat.summary(count: automatic.count, duration: automaticDuration),
             planNames: names,
             stopsAfterPlan: stops,
             playsEverythingElse: !stops,
-            movableRestCount: Self.movableRestCount(rest, plan: groups.plan),
             remaining: remaining,
             total: queue.count
         )
@@ -126,44 +130,57 @@ final class QueueViewModel {
     private static func unplanned(
         queue: [QueueRowProjection], entries: [QueueRowEntry], planner: UpNextPlanner, groups: GroupLibrary
     ) -> QueuePlanLayout {
-        QueuePlanLayout(
+        let split = ownCount(in: entries, plan: groups.plan)
+        let own = Array(entries.prefix(split))
+        let automatic = Array(entries.dropFirst(split))
+        let ownDuration = planner.remainingDuration(of: own.map(\.id))
+        let automaticDuration = planner.remainingDuration(of: automatic.map(\.id))
+        return QueuePlanLayout(
             head: [], headMeta: "", headShortMeta: "",
-            sections: [], rest: entries, restMeta: "", restShortMeta: "", restOrder: nil, planNames: [],
+            sections: [],
+            own: own,
+            ownMeta: GroupFormat.summary(count: own.count, duration: ownDuration, long: true),
+            ownShortMeta: GroupFormat.summary(count: own.count, duration: ownDuration),
+            automatic: automatic,
+            automaticMeta: GroupFormat.summary(count: automatic.count, duration: automaticDuration, long: true),
+            automaticShortMeta: GroupFormat.summary(count: automatic.count, duration: automaticDuration),
+            planNames: [],
             stopsAfterPlan: false,
             playsEverythingElse: groups.plan.afterPlan == .playEverythingElse,
-            movableRestCount: movableRestCount(entries, plan: groups.plan),
-            remaining: planner.remainingDuration(of: queue.map(\.episodeID)), total: queue.count
+            remaining: ownDuration + automaticDuration, total: queue.count
         )
     }
 
-    /// The leading rows of `rest` the listener can drag: Up Next keeps the listener's entries ahead of Everything
-    /// else's automatic ones, whose order its rules decide.
-    private static func movableRestCount(_ rest: [QueueRowEntry], plan: UpNextPlan) -> Int {
+    /// The leading rows of `rest` that are the listener's: Up Next keeps them ahead of Everything else's
+    /// automatic ones, whose order its rules decide.
+    private static func ownCount(in rest: [QueueRowEntry], plan: UpNextPlan) -> Int {
         guard !plan.automaticEpisodeIDs.isEmpty else { return rest.count }
         let automatic = Set(plan.automaticEpisodeIDs)
         return rest.firstIndex { automatic.contains($0.id) } ?? rest.count
     }
 
-    /// What the Then row says: "After <last group>" while the plan has groups, "New episodes" without a play order.
+    /// What the Then row says: "After your episodes" when the listener has rows of their own, "After <last group>"
+    /// while the plan has groups, "New episodes" without a play order.
     func thenRowMode(layout: QueuePlanLayout, groups: GroupLibrary) -> PlanEndRow.Mode {
+        if layout.hasPlan && !layout.own.isEmpty { return .afterOwn }
         let lastName = layout.lastGroupName
             ?? groups.plan.groupIDs.reversed().lazy.compactMap { groups.group(id: $0)?.name }.first
         return lastName.map { .afterPlan(lastGroupName: $0) } ?? .newEpisodes
     }
 
-    /// The line under the large title: what will play, "9 episodes · 6 h 26 m". Stopping after the plan
-    /// counts only the plan. The plan's order and the groups are on screen, so the line doesn't repeat them.
+    /// The line under the large title: what will play, "9 episodes · 6 h 26 m". The plan's order and the groups
+    /// are on screen, so the line doesn't repeat them.
     func subtitle(layout: QueuePlanLayout) -> String {
         if editMode.isEditing { return "Drag items to reorder" }
         if layout.isFinished { return GroupFormat.caughtUpSentence(groupNames: layout.planNames) }
-        return GroupFormat.summary(count: layout.upcomingCount, duration: layout.remaining, long: true)
+        return GroupFormat.summary(count: layout.total, duration: layout.remaining, long: true)
     }
 
     /// "A has nothing left to play." / "A and B have nothing left to play."
     func caughtUpDescription(names: [String]) -> String {
         guard let last = names.last else { return "" }
         let list = names.count > 1 ? "\(names.dropLast().joined(separator: ", ")) and \(last)" : last
-        return "\(list) \(names.count > 1 ? "have" : "has") nothing left to play. Show all episodes to keep listening."
+        return "\(list) \(names.count > 1 ? "have" : "has") nothing left to play."
     }
 
     /// What the bar under the title shows.
@@ -186,14 +203,38 @@ final class QueueViewModel {
     /// Clears the plan (✕ on the bar, or the ⋯ menu) and offers Undo.
     func clearPlan(planner: UpNextPlanner) {
         guard let cleared = planner.clearPlan() else { return }
-        clearedPlan = cleared
+        undoable = .plan(cleared)
         undoMessage = "Play order cleared"
     }
 
-    func undoClearPlan(planner: UpNextPlanner) {
-        guard let clearedPlan else { return }
-        self.clearedPlan = nil
-        planner.restorePlan(clearedPlan)
+    /// Removes one row of Up Next and offers Undo.
+    func remove(_ episodeID: EpisodeID, player: PlayerProxy, planner: UpNextPlanner) {
+        keepOrTakeUpNextSnapshot(planner: planner)
+        player.removeQueue(episodeID)
+        undoMessage = "Removed from Up Next"
+    }
+
+    /// Empties Up Next, keeping what is playing, and offers Undo.
+    func clearUpNext(player: PlayerProxy, planner: UpNextPlanner) {
+        guard !player.queue.isEmpty else { return }
+        keepOrTakeUpNextSnapshot(planner: planner)
+        player.clearQueue()
+        undoMessage = "Up Next cleared"
+    }
+
+    /// While a toast is up, its snapshot stays so that Undo puts back everything removed since.
+    private func keepOrTakeUpNextSnapshot(planner: UpNextPlanner) {
+        if undoMessage != nil, case .upNext = undoable { return }
+        undoable = .upNext(planner.snapshotUpNext())
+    }
+
+    func undo(planner: UpNextPlanner) {
+        guard let undoable else { return }
+        self.undoable = nil
+        switch undoable {
+        case .plan(let plan): planner.restorePlan(plan)
+        case .upNext(let snapshot): planner.restoreUpNext(snapshot)
+        }
     }
 }
 
@@ -226,36 +267,37 @@ struct QueuePlanLayout: Equatable {
     /// "3 ep · 2 h 8 m", for the player's compact headers.
     let headShortMeta: String
     let sections: [QueuePlanSection]
-    let rest: [QueueRowEntry]
-    let restMeta: String
-    /// "3 ep · 2 h 8 m", for the player's compact headers.
-    let restShortMeta: String
-    /// `nil` for the unnumbered "Not in your plan" section and while there is no plan.
-    let restOrder: Int?
+    /// The listener's rows outside the head and the groups ("Added by you"): they can be dragged and always play.
+    let own: [QueueRowEntry]
+    let ownMeta: String        // "3 episodes · 2 h 8 m"
+    let ownShortMeta: String   // "3 ep · 2 h 8 m"
+    /// Rows Everything else brought, in the order its rules give: "Everything else" with a play order,
+    /// "New episodes" without one.
+    let automatic: [QueueRowEntry]
+    let automaticMeta: String
+    let automaticShortMeta: String
     let planNames: [String]
     let stopsAfterPlan: Bool
     /// Up Next plays everything else once the plan is done, and Everything else brings new episodes.
     let playsEverythingElse: Bool
-    /// How many leading `rest` rows are the listener's and can move; the rows after are Everything else's, in the
-    /// order its rules give.
-    let movableRestCount: Int
-    /// Time left in what will play: everything, or only the plan when it stops after the plan.
+    /// Time left in what will play: always the whole queue.
     let remaining: TimeInterval
     let total: Int
 
-    /// Episodes that will play: everything, or only the plan when it stops after the plan.
-    var upcomingCount: Int {
-        stopsAfterPlan ? head.count + sections.reduce(0) { $0 + $1.entries.count } : total
-    }
-
+    static let ownTitle = "Added by you"
+    var automaticTitle: String { hasPlan ? "Everything else" : "New episodes" }
+    /// Section numbers carry on after the groups; nil without a play order.
+    var ownOrder: Int? { hasPlan && !own.isEmpty ? sections.count + 1 : nil }
+    var automaticOrder: Int? { hasPlan && !automatic.isEmpty ? sections.count + (own.isEmpty ? 1 : 2) : nil }
+    /// Without a play order the two headers show only once the app has added rows.
+    var showsOwnershipHeaders: Bool { hasPlan || !automatic.isEmpty }
     var hasPlan: Bool { !sections.isEmpty }
-    /// A plan whose groups have nothing queued.
-    var isFinished: Bool { hasPlan && head.isEmpty && sections.allSatisfy { $0.entries.isEmpty } }
+    /// A play order with nothing left in Up Next.
+    var isFinished: Bool { hasPlan && total == 0 }
     var visibleSections: [QueuePlanSection] { sections.filter { !$0.entries.isEmpty } }
     var lastGroupName: String? { visibleSections.last?.name }
-    /// Queue index of the first everything-else row; moves never go above it.
-    var restFloor: Int { rest.first?.index ?? total }
+    /// Queue index of the first row of the listener's own; moves never go above it.
+    var ownFloor: Int { own.first?.index ?? total }
     /// Queue index of the last row the listener can drag; nothing moves below it.
-    var restCeiling: Int? { movableRestCount > 0 ? rest[movableRestCount - 1].index : nil }
-    var restTitle: String { stopsAfterPlan ? "Not in your plan" : "Everything else" }
- }
+    var ownCeiling: Int? { own.last?.index }
+}

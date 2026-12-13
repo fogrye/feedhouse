@@ -85,7 +85,8 @@ final class CloudSettingsSyncTests: XCTestCase {
             true, podcastGUID: try XCTUnwrap(phone.podcast(feedID: phoneFeed)).podcastGUID, in: defaults
         )
         DownloadPreferences.setAutoDownload(
-            false, podcastGUID: try XCTUnwrap(phone.podcast(feedID: phoneFeed)).podcastGUID, in: defaults
+            false, podcastGUID: try XCTUnwrap(phone.podcast(feedID: phoneFeed)).podcastGUID,
+            onWithoutChoice: true, in: defaults
         )
         phoneSync.push()
         tabletSync.receiveExternalChange(SyncedSettings.keys)
@@ -109,6 +110,8 @@ final class CloudSettingsSyncTests: XCTestCase {
         // Per-podcast choices name podcasts by their shared guid, so they sync live with everything else.
         XCTAssertTrue(SyncedSettings.keys.contains(NotificationPreferences.enabledPodcastsKey))
         XCTAssertTrue(SyncedSettings.keys.contains(DownloadPreferences.excludedPodcastsKey))
+        XCTAssertTrue(SyncedSettings.keys.contains(DownloadPreferences.includedPodcastsKey))
+        XCTAssertTrue(SyncedSettings.keys.contains(DownloadPreferences.upNextKey))
         XCTAssertTrue(SyncedSettings.keys.contains(PlaybackPreferences.defaultRateKey))
         XCTAssertTrue(SyncedSettings.keys.contains(PlaybackPreferences.podcastRatesKey))
         XCTAssertTrue(SyncedSettings.keys.contains(PlaybackPreferences.learnsPodcastRatesKey))

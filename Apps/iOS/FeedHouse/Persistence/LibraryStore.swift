@@ -110,6 +110,10 @@ final class LibraryStore {
     @ObservationIgnored var onListeningStateChanged: (@MainActor (EpisodeListeningChange) -> Void)?
     @ObservationIgnored var onCompanionListeningChanged: (@MainActor (EpisodeListeningChange) -> Void)?
     @ObservationIgnored var onNotificationsSuppressed: (@MainActor (FeedID) -> Void)?
+    /// The listener unfollowed a podcast on this iPhone.
+    @ObservationIgnored var onUnfollowed: (@MainActor (FeedID) -> Void)?
+    /// Device-local: when follow dates began to be recorded; earlier follows have no usable date.
+    static let followDatesSinceKey = "library.followDatesSince"
     /// A followed podcast's GUID changed (its feed started declaring one, or moved), keyed old → new.
     @ObservationIgnored var onPodcastGUIDsChanged: (@MainActor ([String: String]) -> Void)?
 
@@ -134,11 +138,13 @@ final class LibraryStore {
     static func open(
         storeURL: URL? = nil,
         inMemory: Bool = false,
-        saveHook: (@Sendable () throws -> Void)? = nil
+        saveHook: (@Sendable () throws -> Void)? = nil,
+        followDatesSince: Date? = nil
     ) async throws -> LibraryStore {
         let database = LibraryDatabase()
         let resolvedURL = inMemory ? nil : try storeURL ?? LibraryDatabase.defaultStoreURL()
-        let initial = try await database.open(storeURL: resolvedURL, inMemory: inMemory, saveHook: saveHook)
+        let initial = try await database.open(
+            storeURL: resolvedURL, inMemory: inMemory, saveHook: saveHook, followDatesSince: followDatesSince)
         return LibraryStore(
             database: database,
             reader: await database.makeReader(),
@@ -352,8 +358,8 @@ final class LibraryStore {
         ) }.value
     }
 
-    func follow(_ podcast: Podcast) async throws -> FollowOutcome {
-        try await submit { try $0.follow(podcast) }.value
+    func follow(_ podcast: Podcast, at date: Date = .now) async throws -> FollowOutcome {
+        try await submit { try $0.follow(podcast, at: date) }.value
     }
 
     /// Stores a previewed podcast without following it, so its episodes can play; returns its feed ID.
@@ -365,6 +371,7 @@ final class LibraryStore {
     func unfollow(feedID: FeedID) async throws {
         try await submit { try $0.unfollow(feedID: feedID) }.value
         onNotificationsSuppressed?(feedID)
+        onUnfollowed?(feedID)
     }
 
     func commitRemoteSubscriptions(
@@ -523,6 +530,12 @@ final class LibraryStore {
     @discardableResult
     func pruneEpisodes(keeping window: Set<EpisodeID>, activeEpisodeID: EpisodeID?) async throws -> Int {
         try await submit { try $0.pruneEpisodes(keeping: window, activeEpisodeID: activeEpisodeID) }.value
+    }
+
+    /// Removes episodes of podcasts that aren't followed unless the listener touched them. Returns how many.
+    @discardableResult
+    func purgeUnfollowed() async throws -> Int {
+        try await submit { try $0.purgeUnfollowed() }.value
     }
 
     func feedRefreshCandidates(
