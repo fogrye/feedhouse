@@ -109,11 +109,20 @@ final class AppShellViewModel {
         path = NavigationPath()
     }
 
-    /// Opens a route on Home from outside the tabs (player, notifications).
+    /// Opens a route on Home from outside the tabs (player, notifications). From another tab the push waits a
+    /// turn: swapping the stack's root and pushing in one update left the bar showing a pushed page with nothing
+    /// in it, while the stack itself stayed on Home's root.
     private func openOnHome(_ route: any Hashable) {
         playerPresentation.dismiss()
-        if selection != .home { switchTab(to: .home) }
-        path.append(route)
+        guard selection != .home else {
+            path.append(route)
+            return
+        }
+        switchTab(to: .home)
+        DispatchQueue.main.async { [self] in
+            guard selection == .home else { return }
+            path.append(route)
+        }
     }
 
     func openPlayerEpisode(_ episodeID: EpisodeID, initiallyShowsNotes: Bool) {

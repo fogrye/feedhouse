@@ -166,6 +166,26 @@ final class PlayerUITests: FeedHouseUITestCase, @unchecked Sendable {
         XCTAssertTrue(app.buttons["Show less"].waitForExistence(timeout: 5))
     }
 
+    /// From another tab the player switches to Home and opens the episode there; doing both in one update left a
+    /// blank page under the bar (from Up Next's root, and from an episode page pushed on Library).
+    @MainActor
+    func testPlayerDescriptionOpensTheEpisodeFromOtherTabs() {
+        launch(scenario: "playerPaused")
+
+        func openDescription(_ from: String) {
+            let player = openPlayer()
+            let description = app.buttons["player.description"]
+            reveal(description, in: player)
+            description.tap()
+            XCTAssertTrue(app.staticTexts["episode.detail.title"].waitForExistence(timeout: 5), "Blank from \(from)")
+        }
+
+        tab("Up Next").tap()
+        openDescription("Up Next")
+        openLibraryEpisode(named: "Second Bearings")
+        openDescription("a Library episode page")
+    }
+
     @MainActor
     func testPlayerChapterPickerSelectsAChapterAndSeeksPlayback() {
         launch(scenario: "playerChapters")
