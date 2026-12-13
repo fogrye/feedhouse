@@ -16,8 +16,10 @@ Always removed:
   --archives         also delete "FeedHouse build <N>.xcarchive" from Xcode's Archives, where a failed export
                      leaves them for an Organizer upload; only once that build is on TestFlight
   --result NAME ...  only delete .build/Results/NAME.xcresult and exit, to rerun that scenario (nothing else)
+  --pull NAME ...    only delete artifacts/NAME, a qa-<stamp> folder `device.py pull` wrote, and exit; ask the
+                     listener first, since it holds a copy of their library
 
-Never touched: artifacts/, .build/LocalFirstMigrationBaseline, other worktrees, simulators.
+Never touched otherwise: artifacts/, .build/LocalFirstMigrationBaseline, other worktrees, simulators.
 """
 
 import json
@@ -73,6 +75,13 @@ def main(args):
             sys.exit(__doc__)
         for name in names:
             remove(ROOT / ".build/Results" / f"{name.removesuffix('.xcresult')}.xcresult")
+        return
+    if args[:1] == ["--pull"]:
+        names = args[1:]
+        if not names or any(not name.startswith("qa-") or "/" in name for name in names):
+            sys.exit(__doc__)
+        for name in names:
+            remove(ROOT / "artifacts" / name)
         return
 
     unknown = set(args) - {"--devices", "--derived", "--archives"}
