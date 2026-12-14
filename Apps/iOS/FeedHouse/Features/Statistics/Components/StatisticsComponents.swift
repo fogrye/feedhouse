@@ -1,13 +1,21 @@
 import SwiftUI
 
-/// Card surface shared by the statistics screens (Sketch "Card": inset 16, radius 26).
+/// Card surface shared by the statistics screens: inset 16 from the screen edge. Small tiles take a tighter radius
+/// so the corner stays in proportion to the padding.
 extension View {
-    func statisticsCard() -> some View {
+    func statisticsCard(radius: CGFloat = StatisticsCardRadius.card) -> some View {
         background(
             Color(uiColor: .secondarySystemGroupedBackground),
-            in: RoundedRectangle(cornerRadius: 26, style: .continuous)
+            in: RoundedRectangle(cornerRadius: radius, style: .continuous)
         )
     }
+}
+
+enum StatisticsCardRadius {
+    /// The summary card and the podcast and group lists.
+    static let card: CGFloat = 20
+    /// The 14 pt padded tiles.
+    static let tile: CGFloat = 14
 }
 
 extension View {
@@ -85,7 +93,7 @@ struct StatisticsSummaryCard: View, Equatable {
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .statisticsCard()
-        .contentShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: StatisticsCardRadius.card, style: .continuous))
         .simultaneousGesture(
             DragGesture(minimumDistance: 24).onEnded { value in
                 let horizontal = value.translation.width
@@ -308,7 +316,7 @@ struct StatisticsTileGrid: View, Equatable {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(14)
-                .statisticsCard()
+                .statisticsCard(radius: StatisticsCardRadius.tile)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel([tile.title, tile.value, tile.detail ?? ""].filter { !$0.isEmpty }.joined(separator: ", "))
                 .accessibilityIdentifier(tile.id)
