@@ -62,47 +62,39 @@ struct ListeningStatisticsView: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 16)
 
-                StatisticsTotalCard(
-                    total: StatisticsFormat.total(report.totalSeconds),
-                    periodLabel: report.periodLabel,
-                    comparison: report.comparison,
-                    accessibilityIdentifier: "statistics.total"
-                )
+                StatisticsSummaryCard(report: report, identifierPrefix: "statistics.") { step in
+                    withAnimation(.snappy) { viewModel.page(by: step) }
+                }
                 .equatable()
                 .padding(.horizontal, 16)
                 .padding(.top, 12)
 
-                StatisticsValueCard(rows: [
-                    StatisticsValueRow(
-                        id: "statistics.episodesCompleted", label: "Episodes completed",
+                StatisticsTileGrid(tiles: [
+                    StatisticsTile(
+                        id: "statistics.episodesCompleted", title: "Episodes finished",
                         value: "\(report.episodesCompleted)"
                     ),
-                    StatisticsValueRow(
-                        id: "statistics.longestDay", label: "Longest listening day",
-                        value: report.longestDay ?? "—"
+                    StatisticsTile(
+                        id: "statistics.longestDay", title: "Longest day",
+                        value: report.longestDaySeconds.map(StatisticsFormat.total) ?? "—",
+                        detail: report.longestDay
                     ),
-                    StatisticsValueRow(
-                        id: "statistics.streak", label: "Current streak",
+                    StatisticsTile(
+                        id: "statistics.streak", title: "Current streak",
                         value: StatisticsFormat.streak(report.currentStreakDays)
+                    ),
+                    StatisticsTile(
+                        id: "statistics.averageSession", title: "Average session",
+                        value: report.averageSessionSeconds.map(StatisticsFormat.session) ?? "—"
                     )
                 ])
                 .equatable()
                 .padding(.horizontal, 16)
                 .padding(.top, 12)
 
-                StatisticsBarChartCard(
-                    title: report.chart.title,
-                    callout: report.chart.callout,
-                    bars: report.chart.bars,
-                    accessibilityIdentifier: "statistics.chart"
-                )
-                .equatable()
-                .padding(.horizontal, 16)
-                .padding(.top, 12)
-
                 if !groups.isEmpty {
                     sectionHeader("By Group", identifier: "statistics.groups.header", topPadding: 32)
-                    shareRows(groups, period: report.period, identifierPrefix: "statistics.group.")
+                    shareRows(groups, report: report, identifierPrefix: "statistics.group.")
                     Text("Time counts toward a group when you play from that group.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
@@ -115,10 +107,10 @@ struct ListeningStatisticsView: View {
                     sectionHeader(
                         "By Podcast", identifier: "statistics.podcasts.header", topPadding: groups.isEmpty ? 32 : 48
                     )
-                    shareRows(podcasts, period: report.period, identifierPrefix: "statistics.podcast.")
+                    shareRows(podcasts, report: report, identifierPrefix: "statistics.podcast.")
                 }
 
-                Text("Calculated on this iPhone. Listening history is never included in usage analytics.")
+                Text(StatisticsFormat.footer(report))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -145,13 +137,16 @@ struct ListeningStatisticsView: View {
             .accessibilityIdentifier(identifier)
     }
 
-    /// Rows are direct children of the lazy stack, so only the visible ones are built.
+    /// Rows are direct children of the lazy stack, so only the visible ones are built. Each opens the same span.
     private func shareRows(
-        _ items: [StatisticsShareItem], period: StatisticsPeriod, identifierPrefix: String
+        _ items: [StatisticsShareItem], report: ListeningStatisticsReport, identifierPrefix: String
     ) -> some View {
-        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+        let period = report.period
+        let offset = report.offset
+        return ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
             StatisticsShareLinkRow(
-                item: item, period: period, identifier: identifierPrefix + item.id, showsSeparator: index > 0
+                item: item, route: StatisticsDetailRoute(scope: item.scope, period: period, offset: offset),
+                identifier: identifierPrefix + item.id, showsSeparator: index > 0
             )
             .equatable()
         }
@@ -161,7 +156,7 @@ struct ListeningStatisticsView: View {
 /// A full-width row that pushes a podcast's or group's detail: the share row, a chevron and the separator above it.
 private struct StatisticsShareLinkRow: View, Equatable {
     let item: StatisticsShareItem
-    let period: StatisticsPeriod
+    let route: StatisticsDetailRoute
     let identifier: String
     let showsSeparator: Bool
 
@@ -169,7 +164,7 @@ private struct StatisticsShareLinkRow: View, Equatable {
 
     var body: some View {
         let row = StatisticsShareRow(item: item)
-        NavigationLink(value: StatisticsDetailRoute(scope: item.scope, period: period)) {
+        NavigationLink(value: route) {
             HStack(spacing: 0) {
                 row
                 Image(systemName: "chevron.right")

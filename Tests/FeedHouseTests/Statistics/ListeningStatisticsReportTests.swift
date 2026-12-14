@@ -37,10 +37,11 @@ final class ListeningStatisticsReportTests: XCTestCase {
 
     private func report(
         _ counters: Counters, _ period: StatisticsPeriod, scope: StatisticsScope = .all, now: Date,
-        calendar: Calendar? = nil
+        offset: Int = 0, calendar: Calendar? = nil
     ) -> ListeningStatisticsReport {
         ListeningStatisticsReport(
-            counters: counters, period: period, scope: scope, now: now, calendar: calendar ?? self.calendar)
+            counters: counters, period: period, scope: scope, offset: offset, now: now,
+            calendar: calendar ?? self.calendar)
     }
 
     private func session(
@@ -51,146 +52,215 @@ final class ListeningStatisticsReportTests: XCTestCase {
             groupID: group?.uuidString, seconds: seconds)
     }
 
+    private func text(_ date: Date, _ template: String) -> String {
+        let formatter = DateFormatter()
+        formatter.calendar = calendar
+        formatter.locale = calendar.locale
+        formatter.timeZone = calendar.timeZone
+        formatter.setLocalizedDateFormatFromTemplate(template)
+        return formatter.string(from: date)
+    }
+
+    private func interval(_ from: Date, _ to: Date, _ template: String) -> String {
+        let formatter = DateIntervalFormatter()
+        formatter.calendar = calendar
+        formatter.locale = calendar.locale
+        formatter.timeZone = calendar.timeZone
+        formatter.dateTemplate = template
+        return formatter.string(from: from, to: to)
+    }
+
     // MARK: Week
 
-    func testWeekStartsOnFirstWeekdayAndOnlyCountsItsSevenDays() {
+    func testWeekIsTheLastSevenDaysEndingToday() {
         var counters = Counters()
-        add(&counters, date(2026, 9, 20), seconds: 1_000)  // Sunday before
-        add(&counters, date(2026, 9, 21), seconds: 100)
-        add(&counters, date(2026, 9, 27), seconds: 300)
-        add(&counters, date(2026, 9, 28), seconds: 5_000)  // Monday after
+        add(&counters, date(2026, 9, 16), seconds: 1_000)  // before the span
+        add(&counters, date(2026, 9, 17), seconds: 100)
+        add(&counters, date(2026, 9, 23), seconds: 300)
+        add(&counters, date(2026, 9, 24), seconds: 5_000)  // after today
         let result = report(counters, .week, now: date(2026, 9, 23))
-        XCTAssertEqual(result.chart.bars.map(\.label), ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"])
+        XCTAssertEqual(result.chart.bars.map(\.label), ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"])
         XCTAssertEqual(result.chart.bars.map(\.seconds), [100, 0, 0, 0, 0, 0, 300])
         XCTAssertEqual(result.totalSeconds, 400)
-        XCTAssertEqual(result.periodLabel, "Week of 21 September")
         XCTAssertEqual(result.chart.title, "Daily listening")
     }
 
-    func testWeekStartingOnSundayInAnUSCalendar() {
-        var us = calendar
-        us.locale = Locale(identifier: "en_US")
-        us.firstWeekday = 1
+    func testWeekOnAMondayStillShowsThePreviousSixDays() {
         var counters = Counters()
-        add(&counters, date(2026, 9, 20, calendar: us), seconds: 500, calendar: us)  // Sunday
-        add(&counters, date(2026, 9, 19, calendar: us), seconds: 900, calendar: us)  // Saturday before
-        let result = report(counters, .week, now: date(2026, 9, 23, calendar: us), calendar: us)
-        XCTAssertEqual(result.chart.bars.count, 7)
-        XCTAssertEqual(result.chart.bars.first?.label, "Sun")
-        XCTAssertEqual(result.chart.bars.last?.label, "Sat")
-        XCTAssertEqual(result.chart.bars.first?.seconds, 500)
-        XCTAssertEqual(result.totalSeconds, 500)
+        for day in 15...20 { add(&counters, date(2026, 9, day), seconds: 600) }
+        let result = report(counters, .week, now: date(2026, 9, 21))
+        XCTAssertEqual(result.totalSeconds, 3_600)
+        XCTAssertEqual(result.chart.bars.map(\.seconds), [600, 600, 600, 600, 600, 600, 0])
+        XCTAssertEqual(result.chart.bars.last?.label, "Mon")
     }
 
     func testWeekAcrossDaylightSavingChangeStillHasSevenBarsWithTheRightKeys() {
         // Clocks go back on Sunday 25 October 2026 in Europe/London; that day has 25 hours.
         var counters = Counters()
-        for day in 19...25 { add(&counters, date(2026, 10, day), seconds: Double(day) * 60) }
+        for day in 18...25 { add(&counters, date(2026, 10, day), seconds: Double(day) * 60) }
         add(&counters, date(2026, 10, 26), seconds: 9_999)
-        let result = report(counters, .week, now: date(2026, 10, 22))
+        let result = report(counters, .week, now: date(2026, 10, 25))
         XCTAssertEqual(result.chart.bars.count, 7)
         XCTAssertEqual(result.chart.bars.map(\.seconds), (19...25).map { Double($0) * 60 })
-        XCTAssertEqual(result.periodLabel, "Week of 19 October")
+    }
+
+    // MARK: Paging
+
+    func testPagingBackShowsTheSevenDaysBefore() {
+        var counters = Counters()
+        add(&counters, date(2026, 9, 9), seconds: 7_000)
+        add(&counters, date(2026, 9, 10), seconds: 100)
+        add(&counters, date(2026, 9, 16), seconds: 200)
+        add(&counters, date(2026, 9, 17), seconds: 9_000)
+        let now = date(2026, 9, 23)
+        let current = report(counters, .week, now: now)
+        let previous = report(counters, .week, now: now, offset: -1)
+        XCTAssertEqual(previous.offset, -1)
+        XCTAssertEqual(previous.chart.bars.map(\.seconds), [100, 0, 0, 0, 0, 0, 200])
+        XCTAssertEqual(previous.chart.bars.first?.label, "Thu")
+        XCTAssertEqual(previous.totalSeconds, 300)
+        XCTAssertEqual(previous.rangeLabel, interval(date(2026, 9, 10), date(2026, 9, 16), "dMMM"))
+        XCTAssertFalse(current.canGoForward)
+        XCTAssertTrue(previous.canGoForward)
+        XCTAssertTrue(current.canGoBack)
+        XCTAssertTrue(previous.canGoBack)  // 9 Sep is before 10 Sep
+        XCTAssertFalse(report(counters, .week, now: now, offset: -2).canGoBack)
+    }
+
+    func testCanGoBackOnlyWhileDataExistsBeforeTheSpan() {
+        var counters = Counters()
+        add(&counters, date(2026, 9, 17), seconds: 60)
+        XCTAssertFalse(report(counters, .week, now: date(2026, 9, 23)).canGoBack)
+        add(&counters, date(2026, 9, 16), seconds: 60)
+        XCTAssertTrue(report(counters, .week, now: date(2026, 9, 23)).canGoBack)
     }
 
     // MARK: Month
 
-    func testMonthChartHasOneBarPerDayAndSparseLabels() {
-        let october = report(Counters(), .month, now: date(2026, 10, 14))
-        XCTAssertEqual(october.chart.bars.count, 31)
-        XCTAssertEqual(october.periodLabel, "October 2026")
-        let labels = october.chart.bars.map(\.label)
-        XCTAssertEqual(labels.filter { !$0.isEmpty }, ["1", "8", "15", "22", "29"])
-        XCTAssertEqual(labels[7], "8")
-        XCTAssertEqual(labels[1], "")
-
-        let february = report(Counters(), .month, now: date(2026, 2, 10))
-        XCTAssertEqual(february.chart.bars.count, 28)
-        XCTAssertEqual(february.chart.bars.map(\.label).filter { !$0.isEmpty }, ["1", "8", "15", "22"])
+    func testMonthIsThirtyBarsWithEverySeventhDayLabelledFromToday() {
+        let result = report(Counters(), .month, now: date(2026, 10, 14))
+        XCTAssertEqual(result.chart.bars.count, 30)
+        let labels = result.chart.bars.map(\.label)
+        XCTAssertEqual(labels.indices.filter { !labels[$0].isEmpty }, [1, 8, 15, 22, 29])
+        XCTAssertEqual(labels.last, "14")
+        XCTAssertEqual(labels[22], "7")
+        XCTAssertEqual(result.rangeLabel, interval(date(2026, 9, 15), date(2026, 10, 14), "dMMM"))
     }
 
-    func testMonthCalloutAndLongestDayUseDayAndMonth() {
+    func testMonthCalloutAndLongestDayUseWeekdayDayAndMonth() {
         var counters = Counters()
         add(&counters, date(2026, 10, 12), seconds: 3_840)
         add(&counters, date(2026, 10, 3), seconds: 600)
+        add(&counters, date(2026, 9, 14), seconds: 9_000)  // just outside the 30 days
         let result = report(counters, .month, now: date(2026, 10, 14))
-        XCTAssertEqual(result.longestDay, "12 October")
-        XCTAssertEqual(result.chart.callout, "\(result.longestDay ?? "") · 1 h 04 m")
-        XCTAssertEqual(result.chart.bars.filter(\.isHighlighted).map(\.id), [11])
+        let expected = text(date(2026, 10, 12), "EEEdMMM")
+        XCTAssertEqual(result.longestDay, expected)
+        XCTAssertEqual(result.longestDaySeconds, 3_840)
+        XCTAssertEqual(result.chart.callout, "\(expected) · 1 h 04 m")
+        XCTAssertEqual(result.chart.bars.filter(\.isHighlighted).map(\.id), [27])
     }
 
-    // MARK: All time
+    // MARK: Year
 
-    func testAllTimeChartCoversTwelveMonthsAndLabelsSinceFirstDay() {
+    func testYearIsTwelveMonthlyBarsEndingWithTheCurrentMonth() {
         var counters = Counters()
         add(&counters, date(2026, 3, 3), seconds: 40_000)
         add(&counters, date(2026, 3, 20), seconds: 10_700)  // March = 14 h 05 m
         add(&counters, date(2026, 9, 2), seconds: 60)
         add(&counters, date(2025, 8, 30), seconds: 7_200)  // older than twelve months
-        let result = report(counters, .allTime, now: date(2026, 9, 23))
+        let result = report(counters, .year, now: date(2026, 9, 23))
         XCTAssertEqual(result.chart.title, "Monthly listening")
         XCTAssertEqual(result.chart.bars.count, 12)
         XCTAssertEqual(result.chart.bars.first?.label, "O")
         XCTAssertEqual(result.chart.bars.last?.label, "S")
         XCTAssertEqual(result.chart.bars[5].seconds, 50_700)
         XCTAssertEqual(result.chart.bars.last?.seconds, 60)
-        XCTAssertEqual(result.chart.callout, "Mar · 14 h 05 m")
-        XCTAssertEqual(result.periodLabel, "Since 30 August 2025")
-        XCTAssertEqual(result.totalSeconds, 57_960)
-        XCTAssertEqual(result.longestDay, "3 March 2026")
-        XCTAssertNil(result.comparison)
+        XCTAssertEqual(result.chart.callout, "\(text(date(2026, 3, 1), "MMMyyyy")) · 14 h 05 m")
+        XCTAssertEqual(result.totalSeconds, 50_760)
+        XCTAssertEqual(result.allTimeSeconds, 57_960)
+        XCTAssertEqual(result.firstDay, "30 August 2025")
+        XCTAssertEqual(result.longestDay, text(date(2026, 3, 3), "EEEdMMM"))
+        // August 2025 falls in the previous 12 months.
+        XCTAssertEqual(result.comparison, "605% more than the previous 12 months")
+        XCTAssertEqual(result.rangeLabel, interval(date(2025, 10, 1), date(2026, 9, 30), "MMMy"))
     }
 
-    func testAllTimeWithoutListeningHasNoLabelOrLongestDay() {
-        let result = report(Counters(), .allTime, now: date(2026, 9, 23))
-        XCTAssertEqual(result.periodLabel, "")
+    func testYearWithoutListeningHasNoFirstDayOrLongestDay() {
+        let result = report(Counters(), .year, now: date(2026, 9, 23))
+        XCTAssertNil(result.firstDay)
         XCTAssertNil(result.longestDay)
         XCTAssertFalse(result.hasAnyListening)
+        XCTAssertNil(result.chart.averageSeconds)
+    }
+
+    // MARK: Range label
+
+    func testRangeLabelAddsTheYearOnlyWhenTheSpanIsNotInThisYear() {
+        let now = date(2026, 9, 23)
+        XCTAssertEqual(
+            report(Counters(), .week, now: now).rangeLabel, interval(date(2026, 9, 17), date(2026, 9, 23), "dMMM"))
+        let crossing = report(Counters(), .week, now: date(2027, 1, 3))
+        XCTAssertEqual(crossing.rangeLabel, interval(date(2026, 12, 28), date(2027, 1, 3), "dMMMy"))
+        let lastYear = report(Counters(), .week, now: now, offset: -52)
+        XCTAssertTrue(lastYear.rangeLabel.contains("2025"))
+        XCTAssertFalse(report(Counters(), .week, now: now).rangeLabel.contains("2026"))
+    }
+
+    // MARK: Average
+
+    func testAverageTextDividesTheTotalByTheBars() {
+        var week = Counters()
+        add(&week, date(2026, 9, 20), seconds: 7 * 3_600)
+        let weekly = report(week, .week, now: date(2026, 9, 23))
+        XCTAssertEqual(weekly.averageText, "1 h 00 m a day")
+        XCTAssertEqual(weekly.chart.averageSeconds, 3_600)
+
+        var year = Counters()
+        add(&year, date(2026, 5, 1), seconds: 12 * 3_600)
+        let yearly = report(year, .year, now: date(2026, 9, 23))
+        XCTAssertEqual(yearly.averageText, "1 h 00 m a month")
+        XCTAssertEqual(yearly.chart.averageSeconds, 3_600)
+    }
+
+    func testAverageLineIsMissingWhenTheSpanHasNoListening() {
+        var counters = Counters()
+        add(&counters, date(2026, 8, 1), seconds: 100)
+        XCTAssertNil(report(counters, .week, now: date(2026, 9, 23)).chart.averageSeconds)
     }
 
     // MARK: Comparison
 
-    func testComparisonAgainstTheSameElapsedDaysOfThePreviousWeek() {
-        // Now is Wednesday: Monday to Wednesday against the three days from the previous Monday.
-        func comparison(current: Double, previous: Double?) -> String? {
+    func testComparisonAgainstThePreviousSevenDays() {
+        func comparison(current: Double, previous: Double?) -> (String?, Int?) {
             var counters = Counters()
             add(&counters, date(2026, 9, 21), seconds: current)
             if let previous { add(&counters, date(2026, 9, 14), seconds: previous) }
-            add(&counters, date(2026, 9, 18), seconds: 50_000)  // later in the previous week, not compared
-            add(&counters, date(2026, 9, 25), seconds: 50_000)  // future day, not compared
-            return report(counters, .week, now: date(2026, 9, 23)).comparison
+            add(&counters, date(2026, 9, 9), seconds: 50_000)  // two spans back, not compared
+            let result = report(counters, .week, now: date(2026, 9, 23))
+            return (result.comparison, result.change)
         }
-        XCTAssertEqual(comparison(current: 1_180, previous: 1_000), "18% more than the week before")
-        XCTAssertEqual(comparison(current: 820, previous: 1_000), "18% less than the week before")
-        XCTAssertEqual(comparison(current: 1_000, previous: 1_000), "Same as the week before")
-        XCTAssertEqual(comparison(current: 1_002, previous: 1_000), "Same as the week before")
-        XCTAssertNil(comparison(current: 1_000, previous: nil))
+        XCTAssertTrue(comparison(current: 1_180, previous: 1_000) == ("18% more than the previous 7 days", 18))
+        XCTAssertTrue(comparison(current: 820, previous: 1_000) == ("18% less than the previous 7 days", -18))
+        XCTAssertTrue(comparison(current: 1_000, previous: 1_000) == ("Same as the previous 7 days", 0))
+        XCTAssertTrue(comparison(current: 1_002, previous: 1_000) == ("Same as the previous 7 days", 0))
+        XCTAssertTrue(comparison(current: 1_000, previous: nil) == (nil, nil))
     }
 
-    func testMonthComparisonSaysMonthBefore() {
+    func testMonthComparisonSaysThePrevious30Days() {
         var counters = Counters()
         add(&counters, date(2026, 10, 2), seconds: 600)
-        add(&counters, date(2026, 9, 2), seconds: 1_000)
-        XCTAssertEqual(
-            report(counters, .month, now: date(2026, 10, 5)).comparison, "40% less than the month before")
+        add(&counters, date(2026, 8, 20), seconds: 1_000)
+        let result = report(counters, .month, now: date(2026, 10, 5))
+        XCTAssertEqual(result.comparison, "40% less than the previous 30 days")
+        XCTAssertEqual(result.change, -40)
     }
 
-    func testMonthComparisonNeverReadsPastThePreviousMonthsLength() {
-        // 31 March against 28-day February: March 1–3 must not be counted as the previous span.
-        var march = Counters()
-        add(&march, date(2026, 2, 10), seconds: 1_000)
-        add(&march, date(2026, 3, 2), seconds: 100)
-        add(&march, date(2026, 3, 10), seconds: 1_400)
+    func testYearComparisonSaysThePrevious12Months() {
+        var counters = Counters()
+        add(&counters, date(2026, 5, 2), seconds: 1_500)
+        add(&counters, date(2025, 5, 2), seconds: 1_000)
         XCTAssertEqual(
-            report(march, .month, now: date(2026, 3, 31)).comparison, "50% more than the month before")
-
-        // 31 May against 30-day April: May 1 must not be counted as the previous span.
-        var may = Counters()
-        add(&may, date(2026, 4, 10), seconds: 1_000)
-        add(&may, date(2026, 5, 1), seconds: 100)
-        add(&may, date(2026, 5, 10), seconds: 400)
-        XCTAssertEqual(
-            report(may, .month, now: date(2026, 5, 31)).comparison, "50% less than the month before")
+            report(counters, .year, now: date(2026, 9, 23)).comparison, "50% more than the previous 12 months")
     }
 
     // MARK: Highlight
@@ -202,7 +272,7 @@ final class ListeningStatisticsReportTests: XCTestCase {
         add(&counters, date(2026, 9, 26), seconds: 300)
         let result = report(counters, .week, now: date(2026, 9, 27))
         XCTAssertEqual(result.chart.bars.filter(\.isHighlighted).map(\.id), [1])
-        XCTAssertEqual(result.chart.callout, "Tue · 8 m")
+        XCTAssertEqual(result.chart.callout, "\(text(date(2026, 9, 22), "EEEdMMM")) · 8 m")
     }
 
     func testWeekCalloutAndLongestDayUseTheWeekday() {
@@ -210,9 +280,13 @@ final class ListeningStatisticsReportTests: XCTestCase {
         add(&counters, date(2026, 9, 26), seconds: 8_280)
         add(&counters, date(2026, 9, 25), seconds: 3_000)
         let result = report(counters, .week, now: date(2026, 9, 27))
-        XCTAssertEqual(result.chart.callout, "Sat · 2 h 18 m")
-        XCTAssertEqual(result.longestDay, "Saturday")
-        XCTAssertEqual(result.chart.bars[5].accessibilityLabel, "Saturday, 2 hours, 18 minutes")
+        let day = text(date(2026, 9, 26), "EEEdMMM")
+        XCTAssertEqual(result.chart.callout, "\(day) · 2 h 18 m")
+        XCTAssertEqual(result.longestDay, day)
+        XCTAssertEqual(result.longestDaySeconds, 8_280)
+        XCTAssertEqual(
+            result.chart.bars[5].accessibilityLabel,
+            "\(text(date(2026, 9, 26), "EEEEdMMMM")), 2 hours, 18 minutes")
     }
 
     func testAllZeroPeriodHasNoHighlightCalloutOrLongestDay() {
@@ -224,14 +298,7 @@ final class ListeningStatisticsReportTests: XCTestCase {
         XCTAssertTrue(result.chart.bars.allSatisfy { !$0.isHighlighted })
         XCTAssertNil(result.chart.callout)
         XCTAssertNil(result.longestDay)
-    }
-
-    func testAllTimeLongestDayAcrossEveryDay() {
-        var counters = Counters()
-        add(&counters, date(2025, 10, 12), seconds: 9_000)
-        add(&counters, date(2026, 5, 1), seconds: 4_000)
-        let result = report(counters, .allTime, now: date(2026, 9, 23))
-        XCTAssertEqual(result.longestDay, "12 October 2025")
+        XCTAssertNil(result.longestDaySeconds)
     }
 
     // MARK: Streak
@@ -331,7 +398,7 @@ final class ListeningStatisticsReportTests: XCTestCase {
         let now = date(2026, 9, 23)
         XCTAssertEqual(report(counters, .week, now: now).averageSessionSeconds, 1_200)
         XCTAssertNil(report(counters, .week, now: date(2026, 9, 1)).averageSessionSeconds)
-        XCTAssertEqual(report(counters, .allTime, now: now).averageSessionSeconds ?? 0, 3_200, accuracy: 0.001)
+        XCTAssertEqual(report(counters, .year, now: now).averageSessionSeconds ?? 0, 3_200, accuracy: 0.001)
     }
 
     func testMostRecentSessionWording() {

@@ -62,199 +62,177 @@ struct StatisticsArtworkView: View, Equatable {
     }
 }
 
-// MARK: Total
+// MARK: Summary
 
-/// The period's total: "12 h 45 m", the period line and the change against the previous period.
-struct StatisticsTotalCard: View, Equatable {
-    let total: String
-    let periodLabel: String
-    let comparison: String?
-    let accessibilityIdentifier: String
+/// The span's range with ‹ › to page through earlier spans, its total, daily average, the change against the span
+/// before, and the bars with a dashed average line. A horizontal swipe pages too.
+struct StatisticsSummaryCard: View, Equatable {
+    let report: ListeningStatisticsReport
+    let identifierPrefix: String
+    let onPage: (Int) -> Void
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.report == rhs.report && lhs.identifierPrefix == rhs.identifierPrefix
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(total)
-                .font(.title.bold())
-                .foregroundStyle(.primary)
-            if !periodLabel.isEmpty {
-                Text(periodLabel)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-            if let comparison {
-                Text(comparison)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .padding(.top, 2)
-            }
+        VStack(alignment: .leading, spacing: 16) {
+            rangeBar
+            totals
+            StatisticsBarChart(chart: report.chart)
+                .accessibilityIdentifier("\(identifierPrefix)chart")
         }
+        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 20)
         .statisticsCard()
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(spokenLabel)
-        .accessibilityIdentifier(accessibilityIdentifier)
+        .contentShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 24).onEnded { value in
+                let horizontal = value.translation.width
+                guard abs(horizontal) > 60, abs(horizontal) > abs(value.translation.height) * 1.5 else { return }
+                if horizontal > 0, report.canGoBack { onPage(-1) }
+                if horizontal < 0, report.canGoForward { onPage(1) }
+            }
+        )
     }
 
-    private var spokenLabel: String {
-        [total, periodLabel, comparison ?? ""].filter { !$0.isEmpty }.joined(separator: ", ")
+    private var rangeBar: some View {
+        HStack(spacing: 4) {
+            pageButton("chevron.left", label: "Earlier", step: -1, enabled: report.canGoBack, id: "previous")
+            Text(report.rangeLabel)
+                .font(.subheadline.weight(.semibold))
+                .monospacedDigit()
+                .frame(maxWidth: .infinity)
+                .contentTransition(.numericText())
+                .accessibilityIdentifier("\(identifierPrefix)range")
+            pageButton("chevron.right", label: "Later", step: 1, enabled: report.canGoForward, id: "next")
+        }
     }
-}
 
-// MARK: Value rows
+    private func pageButton(_ symbol: String, label: String, step: Int, enabled: Bool, id: String) -> some View {
+        Button {
+            onPage(step)
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 15, weight: .semibold))
+                .frame(width: 44, height: 36)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(enabled ? AnyShapeStyle(AppTheme.glyphAccent) : AnyShapeStyle(.quaternary))
+        .disabled(!enabled)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier("\(identifierPrefix)\(id)")
+    }
 
-struct StatisticsValueRow: Equatable, Identifiable {
-    /// The row's accessibility identifier.
-    let id: String
-    let label: String
-    let value: String
-}
-
-/// Read-only label and value rows in one card (17 pt label, 17 pt secondary value, inset separators).
-struct StatisticsValueCard: View, Equatable {
-    let rows: [StatisticsValueRow]
-
-    var body: some View {
-        VStack(spacing: 0) {
-            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                if index > 0 {
-                    Divider().padding(.horizontal, 16)
+    private var totals: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(StatisticsFormat.total(report.totalSeconds))
+                .font(.largeTitle.bold())
+                .monospacedDigit()
+                .contentTransition(.numericText())
+            Text(report.averageText)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            if let comparison = report.comparison {
+                Label {
+                    Text(comparison)
+                } icon: {
+                    Image(systemName: arrow)
                 }
-                StatisticsValueRowView(row: row)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(.secondary)
+                .padding(.top, 2)
             }
         }
-        .statisticsCard()
-    }
-}
-
-/// One label and value: side by side, or stacked at accessibility text sizes so neither is squeezed into a few
-/// characters per line. Kept apart from the card so the card stays plainly `Equatable`.
-private struct StatisticsValueRowView: View {
-    let row: StatisticsValueRow
-
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
-    var body: some View {
-        Group {
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(row.label)
-                        .font(.body)
-                        .foregroundStyle(.primary)
-                    Text(row.value)
-                        .font(.body)
-                        .foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    Text(row.label)
-                        .font(.body)
-                        .foregroundStyle(.primary)
-                    Spacer(minLength: 8)
-                    Text(row.value)
-                        .font(.body)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.trailing)
-                }
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
-        .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(row.label), \(row.value)")
-        .accessibilityIdentifier(row.id)
+        .accessibilityLabel(spokenTotals)
+        .accessibilityIdentifier("\(identifierPrefix)total")
+    }
+
+    private var arrow: String {
+        switch report.change ?? 0 {
+        case 1...: "arrow.up.right"
+        case ..<0: "arrow.down.right"
+        default: "equal"
+        }
+    }
+
+    private var spokenTotals: String {
+        [StatisticsFormat.total(report.totalSeconds), report.rangeLabel, report.averageText, report.comparison ?? ""]
+            .filter { !$0.isEmpty }
+            .joined(separator: ", ")
     }
 }
 
-// MARK: Chart
+/// Bars drawn with plain shapes: the largest in the accent colour, the rest in system gray, and a dashed line at
+/// the average with the largest bar's day and time above it.
+struct StatisticsBarChart: View, Equatable {
+    let chart: StatisticsChart
 
-/// Bars drawn with plain shapes: the largest in the accent colour, the rest in system gray.
-struct StatisticsBarChartCard: View, Equatable {
-    let title: String
-    let callout: String?
-    let bars: [StatisticsBar]
-    let accessibilityIdentifier: String
-
-    private static let maxBarHeight: CGFloat = 84
+    private static let maxBarHeight: CGFloat = 110
     private static let stubHeight: CGFloat = 4
 
     var body: some View {
-        let maxSeconds = bars.lazy.map(\.seconds).max() ?? 0
-        let layout = Self.layout(barCount: bars.count)
-        VStack(alignment: .leading, spacing: 12) {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    chartTitle
-                    Spacer(minLength: 8)
-                    chartCallout
+        let maxSeconds = chart.bars.lazy.map(\.seconds).max() ?? 0
+        let layout = Self.layout(barCount: chart.bars.count)
+        VStack(alignment: .leading, spacing: 8) {
+            Text(chart.callout ?? " ")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            VStack(spacing: 8) {
+                HStack(alignment: .bottom, spacing: layout.gap) {
+                    ForEach(chart.bars) { bar in
+                        RoundedRectangle(cornerRadius: layout.radius, style: .continuous)
+                            .fill(bar.isHighlighted
+                                  ? AnyShapeStyle(AppTheme.glyphAccent) : AnyShapeStyle(Color(uiColor: .systemGray4)))
+                            .frame(maxWidth: layout.maxBarWidth)
+                            .frame(height: Self.height(seconds: bar.seconds, maxSeconds: maxSeconds))
+                            .frame(maxWidth: .infinity)
+                    }
                 }
-                // At large text sizes the callout drops below the title instead of colliding with it.
-                VStack(alignment: .leading, spacing: 2) {
-                    chartTitle
-                    chartCallout
-                }
-            }
-            Spacer(minLength: 0)
-            HStack(alignment: .bottom, spacing: layout.gap) {
-                ForEach(bars) { bar in
-                    column(bar, maxSeconds: maxSeconds, maxBarWidth: layout.maxBarWidth)
-                }
+                .frame(height: Self.maxBarHeight, alignment: .bottom)
+                .overlay(alignment: .bottom) { averageLine(maxSeconds: maxSeconds) }
+                labels(gap: layout.gap)
             }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, minHeight: 176, alignment: .topLeading)
-        .statisticsCard()
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(callout.map { "\(title), \($0)" } ?? title)
+        .accessibilityLabel(chart.callout.map { "\(chart.title), \($0)" } ?? chart.title)
         .accessibilityValue(spokenBars)
-        .accessibilityIdentifier(accessibilityIdentifier)
-    }
-
-    private var chartTitle: some View {
-        Text(title)
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(.primary)
     }
 
     @ViewBuilder
-    private var chartCallout: some View {
-        if let callout {
-            Text(callout)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+    private func averageLine(maxSeconds: TimeInterval) -> some View {
+        if let average = chart.averageSeconds, maxSeconds > 0 {
+            Line()
+                .stroke(AppTheme.glyphAccent.opacity(0.7), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                .frame(height: 1)
+                .offset(y: -Self.height(seconds: average, maxSeconds: maxSeconds))
+                .accessibilityHidden(true)
         }
     }
 
-    private func column(_ bar: StatisticsBar, maxSeconds: TimeInterval, maxBarWidth: CGFloat) -> some View {
-        VStack(spacing: 8) {
-            ZStack(alignment: .bottom) {
-                Color.clear.frame(height: Self.maxBarHeight)
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(bar.isHighlighted ? AnyShapeStyle(AppTheme.glyphAccent) : AnyShapeStyle(Color(uiColor: .systemGray4)))
-                    .frame(maxWidth: maxBarWidth)
-                    .frame(height: Self.height(seconds: bar.seconds, maxSeconds: maxSeconds))
+    /// The invisible digit gives the row its height; each label overlays its slot, so "15" over a month's narrow
+    /// bars spills to both sides instead of truncating. Labels stop growing at xxxLarge so columns never overlap.
+    private func labels(gap: CGFloat) -> some View {
+        HStack(spacing: gap) {
+            ForEach(chart.bars) { bar in
+                Text("0")
+                    .font(.caption2)
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    .hidden()
+                    .frame(maxWidth: .infinity)
+                    .overlay {
+                        Text(bar.label)
+                            .font(.caption2)
+                            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
             }
-            // The invisible digit gives the row its height; the label overlays it, so a label wider than a
-            // narrow slot ("15" over a month's bars) spills evenly to both sides instead of truncating.
-            // Labels stop growing at xxxLarge so neighbouring columns never overlap.
-            Text("0")
-                .font(.caption)
-                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                .hidden()
-                .frame(maxWidth: .infinity)
-                .overlay {
-                    Text(bar.label)
-                        .font(.caption)
-                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .fixedSize()
-                }
         }
-        .frame(maxWidth: .infinity)
     }
 
     private static func height(seconds: TimeInterval, maxSeconds: TimeInterval) -> CGFloat {
@@ -262,18 +240,80 @@ struct StatisticsBarChartCard: View, Equatable {
         return max(stubHeight, CGFloat(seconds / maxSeconds) * maxBarHeight)
     }
 
-    /// 7 bars are 28 pt wide; a month's days and a year's months fill their slot with a small gap.
-    private static func layout(barCount: Int) -> (gap: CGFloat, maxBarWidth: CGFloat) {
+    /// 7 bars are 30 pt wide; a month's days and a year's months fill their slot with a small gap.
+    private static func layout(barCount: Int) -> (gap: CGFloat, maxBarWidth: CGFloat, radius: CGFloat) {
         switch barCount {
-        case ...7: (0, 28)
-        case ...12: (3, .infinity)
-        default: (2, .infinity)
+        case ...7: (0, 30, 7)
+        case ...12: (4, .infinity, 5)
+        default: (2, .infinity, 2)
         }
     }
 
     private var spokenBars: String {
-        let listened = bars.filter { $0.seconds > 0 }
+        let listened = chart.bars.filter { $0.seconds > 0 }
         return listened.isEmpty ? "No listening" : listened.map(\.accessibilityLabel).joined(separator: ". ")
+    }
+}
+
+private struct Line: Shape {
+    func path(in rect: CGRect) -> Path {
+        Path { path in
+            path.move(to: CGPoint(x: rect.minX, y: rect.midY))
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+        }
+    }
+}
+
+// MARK: Tiles
+
+struct StatisticsTile: Equatable, Identifiable {
+    /// The tile's accessibility identifier.
+    let id: String
+    let title: String
+    let value: String
+    /// A second line under the value ("Sat 12 Dec").
+    var detail: String?
+}
+
+/// Two columns of small cards: a caption, a large value and an optional line under it. One column at
+/// accessibility sizes.
+struct StatisticsTileGrid: View, Equatable {
+    let tiles: [StatisticsTile]
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.tiles == rhs.tiles }
+
+    var body: some View {
+        let columns = Array(
+            repeating: GridItem(.flexible(), spacing: 12, alignment: .top),
+            count: dynamicTypeSize.isAccessibilitySize ? 1 : 2
+        )
+        LazyVGrid(columns: columns, spacing: 12) {
+            ForEach(tiles) { tile in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(tile.title)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Text(tile.value)
+                        .font(.title3.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                    Text(tile.detail ?? " ")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(14)
+                .statisticsCard()
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel([tile.title, tile.value, tile.detail ?? ""].filter { !$0.isEmpty }.joined(separator: ", "))
+                .accessibilityIdentifier(tile.id)
+            }
+        }
     }
 }
 
@@ -352,28 +392,22 @@ struct StatisticsShareBar: View, Equatable {
 
 #if DEBUG
 #Preview("Statistics components") {
-    ScrollView {
+    var counters = ListeningStatistics.Counters()
+    let calendar = Calendar.current
+    for offset in 0..<20 {
+        let day = calendar.date(byAdding: .day, value: -offset, to: Date()) ?? Date()
+        counters.secondsByDay[ListeningStatistics.dayKey(day, calendar: calendar)] = ["feed": Double(1_800 + offset * 400 % 5_000)]
+    }
+    let report = ListeningStatisticsReport(counters: counters, period: .week, scope: .all, now: Date(), calendar: calendar)
+    return ScrollView {
         VStack(spacing: 12) {
-            StatisticsTotalCard(
-                total: "12 h 45 m", periodLabel: "Week of 21 September",
-                comparison: "18% more than the week before", accessibilityIdentifier: "statistics.total"
-            )
-            StatisticsValueCard(rows: [
-                StatisticsValueRow(id: "a", label: "Episodes completed", value: "8"),
-                StatisticsValueRow(id: "b", label: "Longest listening day", value: "Saturday"),
-                StatisticsValueRow(id: "c", label: "Current streak", value: "6 days")
+            StatisticsSummaryCard(report: report, identifierPrefix: "statistics.", onPage: { _ in })
+            StatisticsTileGrid(tiles: [
+                StatisticsTile(id: "a", title: "Episodes finished", value: "8"),
+                StatisticsTile(id: "b", title: "Longest day", value: "2 h 18 m", detail: "Sat 12 Dec"),
+                StatisticsTile(id: "c", title: "Current streak", value: "6 days"),
+                StatisticsTile(id: "d", title: "Average session", value: "27 min")
             ])
-            StatisticsBarChartCard(
-                title: "Daily listening", callout: "Sat · 2 h 18 m",
-                bars: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].enumerated().map { index, label in
-                    let seconds: TimeInterval = [2400, 3600, 2900, 4800, 3300, 8280, 3900][index]
-                    return StatisticsBar(
-                        id: index, label: label, accessibilityLabel: "\(label), \(seconds)",
-                        seconds: seconds, isHighlighted: index == 5
-                    )
-                },
-                accessibilityIdentifier: "statistics.chart"
-            )
         }
         .padding(16)
     }

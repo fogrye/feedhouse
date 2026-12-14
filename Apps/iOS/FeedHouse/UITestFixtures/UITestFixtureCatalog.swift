@@ -1305,7 +1305,8 @@ extension UITestFixtureCatalog {
 }
 
 /// Listening history for the Listening Statistics screens (`--feedhouse-listening-statistics`), relative to `now`:
-/// every day of this week up to today plus the week before, and a few days ~40 and ~400 days back.
+/// every one of the last 14 days up to today (so Week and its previous page have data whatever the weekday),
+/// and a few days ~40 and ~400 days back.
 extension UITestFixtureCatalog {
     static func listeningStatisticsCounters(
         feedIDs: [FeedID], groupIDs: [UUID], now: Date, calendar: Calendar
@@ -1313,9 +1314,7 @@ extension UITestFixtureCatalog {
         var counters = ListeningStatistics.Counters()
         let today = calendar.startOfDay(for: now)
         func day(_ offset: Int) -> Date { calendar.date(byAdding: .day, value: -offset, to: today) ?? today }
-        let weekStart = calendar.dateInterval(of: .weekOfYear, for: now)?.start ?? today
-        let daysIntoWeek = max(0, calendar.dateComponents([.day], from: weekStart, to: today).day ?? 0)
-        let recent = Array(0 ... daysIntoWeek + 7)
+        let recent = Array(0 ... 13)
         let earlier = [40, 41, 400, 401]
 
         // The first feed always has the most time, then the second, then the rest.
@@ -1352,10 +1351,9 @@ extension UITestFixtureCatalog {
         ))
         counters.sessions = sessions.filter { !$0.feedID.isEmpty }.sorted { $0.start < $1.start }
 
-        // Three completions this week, more in earlier weeks.
+        // Three completions in the last 7 days, more before them.
         var completions: [ListeningStatistics.Completion] = []
-        let completionOffsets = [0, min(1, daysIntoWeek), daysIntoWeek] + [daysIntoWeek + 1, daysIntoWeek + 2,
-                                                                          daysIntoWeek + 4, 40, 400]
+        let completionOffsets = [0, 1, 3, 8, 9, 11, 40, 400]
         for (position, offset) in completionOffsets.enumerated() where !feedIDs.isEmpty {
             let date = offset == 0
                 ? today.addingTimeInterval(sinceMidnight / 2)

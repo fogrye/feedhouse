@@ -1,7 +1,7 @@
 import FeedHouseCore
 import SwiftUI
 
-/// One podcast's or group's listening for the period chosen on the overview (`StatisticsDetailRoute`).
+/// One podcast's or group's listening for the span chosen on the overview (`StatisticsDetailRoute`); pages on its own from there.
 struct ListeningStatisticsDetailView: View {
     let route: StatisticsDetailRoute
     let onPlaybackDockScroll: @MainActor @Sendable (PlaybackDockScrollDirection) -> Void
@@ -12,7 +12,7 @@ struct ListeningStatisticsDetailView: View {
     ) {
         self.route = route
         self.onPlaybackDockScroll = onPlaybackDockScroll
-        _viewModel = State(initialValue: ListeningStatisticsViewModel(period: route.period))
+        _viewModel = State(initialValue: ListeningStatisticsViewModel(period: route.period, offset: route.offset))
     }
 
     @Environment(ListeningStatistics.self) private var statistics
@@ -52,39 +52,47 @@ struct ListeningStatisticsDetailView: View {
     }
 
     private func content(_ report: ListeningStatisticsReport, header: StatisticsDetailHeader) -> some View {
-        ScrollView {
+        let footer = StatisticsFormat.footer(report, includesPrivacy: false)
+        let recent = report.mostRecentSession?.components(separatedBy: " · ")
+        let recentValue = recent?.first ?? "—"
+        let recentDetail: String? = recent.flatMap { $0.count > 1 ? $0.dropFirst().joined(separator: " · ") : nil }
+        let tiles = [
+            StatisticsTile(
+                id: "statistics.detail.episodesCompleted", title: "Episodes finished",
+                value: "\(report.episodesCompleted)"
+            ),
+            StatisticsTile(
+                id: "statistics.detail.longestDay", title: "Longest day",
+                value: report.longestDaySeconds.map(StatisticsFormat.total) ?? "—",
+                detail: report.longestDay
+            ),
+            StatisticsTile(
+                id: "statistics.detail.averageSession", title: "Average session",
+                value: report.averageSessionSeconds.map(StatisticsFormat.session) ?? "—"
+            ),
+            StatisticsTile(
+                id: "statistics.detail.recentSession", title: "Most recent",
+                value: recentValue, detail: recentDetail
+            )
+        ]
+        return ScrollView {
             VStack(spacing: 12) {
                 StatisticsDetailHeaderView(header: header)
                     .equatable()
-                StatisticsTotalCard(
-                    total: StatisticsFormat.total(report.totalSeconds),
-                    periodLabel: report.periodLabel,
-                    comparison: report.comparison,
-                    accessibilityIdentifier: "statistics.detail.total"
-                )
+                StatisticsSummaryCard(report: report, identifierPrefix: "statistics.detail.") { step in
+                    withAnimation(.snappy) { viewModel.page(by: step) }
+                }
                 .equatable()
-                StatisticsBarChartCard(
-                    title: report.chart.title,
-                    callout: report.chart.callout,
-                    bars: report.chart.bars,
-                    accessibilityIdentifier: "statistics.detail.chart"
-                )
-                .equatable()
-                StatisticsValueCard(rows: [
-                    StatisticsValueRow(
-                        id: "statistics.detail.averageSession", label: "Average session",
-                        value: report.averageSessionSeconds.map(StatisticsFormat.session) ?? "—"
-                    ),
-                    StatisticsValueRow(
-                        id: "statistics.detail.longestDay", label: "Longest listening day",
-                        value: report.longestDay ?? "—"
-                    ),
-                    StatisticsValueRow(
-                        id: "statistics.detail.recentSession", label: "Most recent session",
-                        value: report.mostRecentSession ?? "—"
-                    )
-                ])
-                .equatable()
+                StatisticsTileGrid(tiles: tiles)
+                    .equatable()
+                if !footer.isEmpty {
+                    Text(footer)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 6)
+                }
             }
             .padding(.horizontal, 16)
             .padding(.top, 16)

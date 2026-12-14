@@ -13,18 +13,31 @@ final class ListeningStatisticsUITests: FeedHouseUITestCase, @unchecked Sendable
         XCTAssertTrue(total.waitForExistence(timeout: 5))
         XCTAssertFalse(total.label.hasPrefix("0 m"), total.label)
         for identifier in ["statistics.episodesCompleted", "statistics.longestDay", "statistics.streak",
-                           "statistics.chart"] {
+                           "statistics.averageSession", "statistics.chart"] {
             XCTAssertTrue(element(identifier).exists, identifier)
         }
 
         let period = element("statistics.period")
         XCTAssertTrue(period.exists)
-        for title in ["Month", "All Time"] {
+        for title in ["Month", "Year"] {
             period.buttons[title].tap()
             XCTAssertTrue(total.waitForExistence(timeout: 5), title)
             XCTAssertFalse(total.label.hasPrefix("0 m"), "\(title): \(total.label)")
         }
         period.buttons["Week"].tap()
+
+        let next = element("statistics.next")
+        let range = element("statistics.range")
+        XCTAssertTrue(range.waitForExistence(timeout: 5))
+        XCTAssertFalse(next.isEnabled)
+        let currentRange = range.label
+        element("statistics.previous").tap()
+        XCTAssertNotEqual(range.label, currentRange)
+        XCTAssertTrue(total.waitForExistence(timeout: 5))
+        XCTAssertFalse(total.label.hasPrefix("0 m"), total.label)
+        XCTAssertTrue(next.isEnabled)
+        next.tap()
+        XCTAssertEqual(range.label, currentRange)
 
         let podcast = prefixed("statistics.podcast.", excluding: "statistics.podcasts.")
         scrollClearOfDock(podcast)
@@ -35,6 +48,7 @@ final class ListeningStatisticsUITests: FeedHouseUITestCase, @unchecked Sendable
         XCTAssertTrue(element("statistics.detail.header").exists)
         XCTAssertTrue(element("statistics.detail.averageSession").exists)
         XCTAssertTrue(element("statistics.detail.recentSession").exists)
+        XCTAssertTrue(element("statistics.detail.range").exists)
 
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(element("statistics.root").waitForExistence(timeout: 5))

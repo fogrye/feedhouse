@@ -2,10 +2,11 @@ import FeedHouseCore
 import Foundation
 import Observation
 
-/// A podcast's or group's statistics screen, pushed from the overview with the period chosen there.
+/// A podcast's or group's statistics screen, pushed from the overview with the span shown there.
 struct StatisticsDetailRoute: Hashable {
     let scope: StatisticsScope
     let period: StatisticsPeriod
+    var offset = 0
 }
 
 /// What the detail header shows for a podcast or a group.
@@ -17,15 +18,27 @@ struct StatisticsDetailHeader: Equatable {
 
 @MainActor @Observable
 final class ListeningStatisticsViewModel {
-    var period: StatisticsPeriod
+    /// Picking another period goes back to the span ending today.
+    var period: StatisticsPeriod {
+        didSet { if period != oldValue { offset = 0 } }
+    }
+    /// 0 is the span ending today; −1 the one before it.
+    private(set) var offset: Int
 
-    init(period: StatisticsPeriod = .week) {
+    init(period: StatisticsPeriod = .week, offset: Int = 0) {
         self.period = period
+        self.offset = min(0, offset)
+    }
+
+    /// Pages to an earlier (−1) or later (+1) span; never past today's.
+    func page(by step: Int) {
+        offset = min(0, offset + step)
     }
 
     private struct CacheKey: Equatable {
         let revision: Int
         let period: StatisticsPeriod
+        let offset: Int
         let scope: StatisticsScope
         let day: String
     }
@@ -43,12 +56,13 @@ final class ListeningStatisticsViewModel {
         let key = CacheKey(
             revision: statistics.revision,
             period: period,
+            offset: offset,
             scope: scope,
             day: ListeningStatistics.dayKey(now, calendar: calendar)
         )
         if let cached, cached.key == key { return cached.report }
         let report = ListeningStatisticsReport(
-            counters: statistics.counters, period: period, scope: scope, now: now, calendar: calendar
+            counters: statistics.counters, period: period, scope: scope, offset: offset, now: now, calendar: calendar
         )
         cached = (key, report)
         return report
