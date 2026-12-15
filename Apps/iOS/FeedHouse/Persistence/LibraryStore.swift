@@ -173,6 +173,7 @@ final class LibraryStore {
             if let changes = result.changes { apply(changes) }
             if let libraryList = result.libraryList { self.libraryList = libraryList }
             for request in result.syncRequests { onSyncNeeded?(request.domain) }
+            if !result.podcastGUIDChanges.isEmpty { onPodcastGUIDsChanged?(result.podcastGUIDChanges) }
             for change in result.listeningChanges {
                 onListeningStateChanged?(change)
                 onCompanionListeningChanged?(change)

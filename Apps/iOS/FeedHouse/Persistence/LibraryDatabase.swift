@@ -23,6 +23,8 @@ actor LibraryDatabase {
     private var publishedLibraryList: LibraryListProjection?
     private var syncRequests: [LibrarySyncRequest] = []
     private var listeningChanges: [EpisodeListeningChange] = []
+    /// Podcasts merged into another this transaction, keyed by the GUID that went → the one that stayed.
+    private var podcastGUIDMerges: [String: String] = [:]
     // Each submitted operation owns one commit; repository methods only request publication.
     private var pendingSave = false
     private var pendingSnapshot = false
@@ -236,7 +238,8 @@ actor LibraryDatabase {
             changes: nil,
             libraryList: initialList,
             syncRequests: [],
-            listeningChanges: []
+            listeningChanges: [],
+            podcastGUIDChanges: [:]
         )
     }
 
@@ -249,6 +252,7 @@ actor LibraryDatabase {
         publishedLibraryList = nil
         syncRequests.removeAll(keepingCapacity: true)
         listeningChanges.removeAll(keepingCapacity: true)
+        podcastGUIDMerges.removeAll()
         do {
             let value = try operation(self)
             if pendingSave {
@@ -299,7 +303,8 @@ actor LibraryDatabase {
                 changes: publishedChanges,
                 libraryList: publishedLibraryList,
                 syncRequests: syncRequests,
-                listeningChanges: listeningChanges
+                listeningChanges: listeningChanges,
+                podcastGUIDChanges: podcastGUIDMerges
             )
             publishedChanges = nil
             pendingSave = false
@@ -308,6 +313,7 @@ actor LibraryDatabase {
             publishedLibraryList = nil
             syncRequests.removeAll(keepingCapacity: true)
             listeningChanges.removeAll(keepingCapacity: true)
+            podcastGUIDMerges.removeAll()
             return result
         } catch {
             context.rollback()
@@ -318,6 +324,7 @@ actor LibraryDatabase {
             publishedLibraryList = nil
             syncRequests.removeAll(keepingCapacity: true)
             listeningChanges.removeAll(keepingCapacity: true)
+            podcastGUIDMerges.removeAll()
             throw error
         }
     }
@@ -399,6 +406,7 @@ actor LibraryDatabase {
         for address in additions {
             guard let url = URL(string: address) else { continue }
             let record = try podcastRecord(matching: url) ?? makePodcastStub(url: url)
+            try adoptProxiedAddress(record, from: url)
             try reconcileSubscription(record, incoming: true, generation: expectedGeneration)
             if record.isSubscribed { subscribed.append(FeedID(rawValue: record.feedID)) }
         }
@@ -407,11 +415,13 @@ actor LibraryDatabase {
             try reconcileSubscription(record, incoming: false, generation: expectedGeneration)
         }
         if isFullPull {
-            for record in records where !additions.contains(record.requestedURL)
-                && !additions.contains(record.effectiveURL) {
+            let covered = additions.union(additions.compactMap { URL(string: $0).flatMap(Self.originalAddress(of:)) })
+            for record in records where !covered.contains(record.requestedURL)
+                && !covered.contains(record.effectiveURL) {
                 try reconcileSubscription(record, incoming: false, generation: expectedGeneration)
             }
         }
+        try mergeDuplicatePodcasts()
         if let cursor {
             if isFullPull {
                 account.subscriptionCursor = cursor
@@ -509,9 +519,22 @@ actor LibraryDatabase {
         account.baselineComplete = true
         account.needsFullRepair = actions.serverTimestamp == nil
         context.insert(account)
+        var proxiedByOriginal: [String: URL] = [:]
+        for raw in serverURLs {
+            if let url = URL(string: raw), let original = Self.originalAddress(of: url) { proxiedByOriginal[original] = url }
+        }
         for podcast in podcasts {
-            let onServer = serverURLs.contains(podcast.requestedURL)
+            var onServer = serverURLs.contains(podcast.requestedURL)
                 || serverURLs.contains(podcast.effectiveURL)
+            // The server lists a proxied address for a podcast held under its original one: the same podcast.
+            if let proxied = Self.addresses(of: podcast).lazy.compactMap({ proxiedByOriginal[$0] }).first,
+               !serverURLs.contains(podcast.effectiveURL),
+               // A stub already holding that address is merged into this podcast below instead.
+               !podcasts.contains(where: { $0 !== podcast && ($0.requestedURL == proxied.absoluteString
+                   || $0.effectiveURL == proxied.absoluteString) }) {
+                try adoptProxiedAddress(podcast, from: proxied)
+                onServer = true
+            }
             if !podcast.isSubscribed && podcast.localSubscriptionRevision <= 0 && onServer {
                 podcast.isSubscribed = true
                 podcast.notificationBaselineReady = false
@@ -530,11 +553,13 @@ actor LibraryDatabase {
                 try setServerSubscription(record.feedID, membership: true, generation: generation)
             }
         }
+        try mergeDuplicatePodcasts()
         // Only listening that existed here before the merge is local work to upload; state the server
-        // just supplied must not be echoed back under this device.
+        // just supplied must not be echoed back under this device, nor history the server already holds.
         let locallyListened = try fetch(FetchDescriptor<StoredEpisodeRecord>(predicate: #Predicate {
             $0.furthestProgress > 0 || $0.playedState == true || $0.lastLocalExplicitAt != nil
         }), in: context).map(\.stableID)
+        let serverHolds = try episodesMatchingServer(actions.actions)
         _ = try applyRemoteActions(
             actions.actions, generation: generation, serverTime: actions.responseServerTime,
             activeEpisodeID: activeEpisodeID
@@ -542,7 +567,7 @@ actor LibraryDatabase {
         for episode in try fetch(
             FetchDescriptor<StoredEpisodeRecord>(predicate: #Predicate { locallyListened.contains($0.stableID) }),
             in: context
-        ) {
+        ) where !serverHolds.contains(episode.stableID) {
             let kind: String
             if episode.lastLocalExplicitAt != nil && episode.playedState != true
                 && episode.furthestProgress == 0 {
@@ -556,6 +581,31 @@ actor LibraryDatabase {
         }
         try saveAndPublish(publishLibraryList: true)
         return Self.syncAccountSnapshot(account)!
+    }
+
+    /// Local episodes whose listening state the server's newest action for them already states: nothing to upload.
+    private func episodesMatchingServer(_ actions: [GPodderEpisodeAction]) throws -> Set<String> {
+        guard !actions.isEmpty else { return [] }
+        let lookup = try remoteEpisodeActionLookup()
+        var newest: [String: GPodderEpisodeAction] = [:]
+        for action in actions where action.action == "play" || action.action == "new" {
+            let podcast = FeedURLNormalizer.normalize(action.podcast).flatMap { lookup.podcast(matching: $0.absoluteString) }
+            guard let episode = podcast.flatMap({ remoteEpisodeRecord(for: action, podcast: $0, lookup: lookup) })
+                ?? lookup.episodeAnywhere(for: action) else { continue }
+            if let prior = newest[episode.stableID], (prior.timestamp ?? 0) > (action.timestamp ?? 0) { continue }
+            newest[episode.stableID] = action
+        }
+        var matching = Set<String>()
+        for (id, action) in newest where action.action == "play" {
+            guard let episode = lookup.recordsByID[id] else { continue }
+            let position = action.position ?? 0
+            if episode.playedState == true {
+                if let total = action.total, total > 0, position >= total { matching.insert(id) }
+            } else if position == Self.wholeSeconds(episode.furthestProgress) {
+                matching.insert(id)
+            }
+        }
+        return matching
     }
 
     func importLegacySyncState(_ legacy: GPodderLegacyImportSnapshot) throws {
@@ -637,10 +687,30 @@ actor LibraryDatabase {
         let podcastsByFeedID: [String: StoredPodcastRecord]
         let recordsByID: [String: StoredEpisodeRecord]
         let recordsByFeedAndEnclosure: [String: [String: StoredEpisodeRecord]]
+        let recordsByEnclosure: [String: StoredEpisodeRecord]
+        let recordsByGUID: [String: [StoredEpisodeRecord]]
 
         /// The podcast `podcastRecord(matching:)` finds, without fetching the podcast and alias tables per action.
         func podcast(matching address: String) -> StoredPodcastRecord? {
-            podcastsByURL[address] ?? feedIDsByAlias[address].flatMap { podcastsByFeedID[$0] }
+            if let found = podcastsByURL[address] ?? feedIDsByAlias[address].flatMap({ podcastsByFeedID[$0] }) {
+                return found
+            }
+            // A proxied address names the podcast its original address names.
+            guard let url = URL(string: address), let original = LibraryDatabase.originalAddress(of: url) else {
+                return nil
+            }
+            return podcastsByURL[original] ?? feedIDsByAlias[original].flatMap { podcastsByFeedID[$0] }
+        }
+
+        /// The episode an action names by its URL, or its guid when that is unique, in any podcast.
+        func episodeAnywhere(for action: GPodderEpisodeAction) -> StoredEpisodeRecord? {
+            if let url = FeedURLNormalizer.normalize(action.episode), let record = recordsByEnclosure[url.absoluteString] {
+                return record
+            }
+            if let guid = action.guid, !guid.isEmpty, let candidates = recordsByGUID[guid], candidates.count == 1 {
+                return candidates[0]
+            }
+            return nil
         }
     }
 
@@ -657,6 +727,12 @@ actor LibraryDatabase {
             episodes = try fetch(FetchDescriptor<StoredEpisodeRecord>(), in: context)
         }
         let recordsByID = Dictionary(uniqueKeysWithValues: episodes.map { ($0.stableID, $0) })
+        var recordsByEnclosure: [String: StoredEpisodeRecord] = [:]
+        var recordsByGUID: [String: [StoredEpisodeRecord]] = [:]
+        for record in episodes {
+            if recordsByEnclosure[record.enclosureURL] == nil { recordsByEnclosure[record.enclosureURL] = record }
+            recordsByGUID[record.guid, default: []].append(record)
+        }
         var podcastsByURL: [String: StoredPodcastRecord] = [:]
         var recordsByFeedAndEnclosure: [String: [String: StoredEpisodeRecord]] = [:]
 
@@ -683,7 +759,9 @@ actor LibraryDatabase {
             feedIDsByAlias: feedIDsByAlias,
             podcastsByFeedID: Dictionary(podcasts.map { ($0.feedID, $0) }, uniquingKeysWith: { first, _ in first }),
             recordsByID: recordsByID,
-            recordsByFeedAndEnclosure: recordsByFeedAndEnclosure
+            recordsByFeedAndEnclosure: recordsByFeedAndEnclosure,
+            recordsByEnclosure: recordsByEnclosure,
+            recordsByGUID: recordsByGUID
         )
     }
 
@@ -1486,7 +1564,193 @@ actor LibraryDatabase {
         }
         let alias = try fetch(FetchDescriptor<SchemaV6.StoredURLAliasRecord>(), in: context)
             .first { $0.kindRaw == "feed" && $0.normalizedURL == address }
-        return podcasts.first { $0.feedID == alias?.targetID }
+        if let record = podcasts.first(where: { $0.feedID == alias?.targetID }) { return record }
+        // A proxied address names the podcast its original address names.
+        guard let original = Self.originalAddress(of: podcastURL) else { return nil }
+        return podcasts.first { Self.addresses(of: $0).contains(original) }
+    }
+
+    /// The normalized original address behind a proxied feed URL; nil for any other URL.
+    private static func originalAddress(of url: URL) -> String? {
+        ProxiedFeedURL.original(of: url).flatMap(FeedURLNormalizer.normalize)?.absoluteString
+    }
+
+    /// A podcast's own addresses, and the originals behind any that is proxied.
+    private static func addresses(of record: StoredPodcastRecord) -> Set<String> {
+        let own = [record.requestedURL, record.effectiveURL]
+        return Set(own + own.compactMap { URL(string: $0).flatMap(originalAddress(of:)) })
+    }
+
+    /// Points a podcast at the address the sync server lists for it, keeping its identity: same record, so
+    /// episodes, history, downloads and settings stay attached. The old address stays an alias.
+    private func repointFeed(_ record: StoredPodcastRecord, to url: URL) throws {
+        // Without a stored guid the identity would follow the address.
+        if record.podcastGUID == nil, let old = URL(string: record.effectiveURL) {
+            record.podcastGUID = PodcastGUID.derived(from: old)
+        }
+        try insertAlias(kind: "feed", url: url, feedID: nil, target: record.feedID)
+        Self.assign(\.effectiveURL, url.absoluteString, to: record)
+    }
+
+    /// Switches a podcast the server lists by a proxied address to that address, fetched next time.
+    private func adoptProxiedAddress(_ record: StoredPodcastRecord, from url: URL) throws {
+        guard ProxiedFeedURL.original(of: url) != nil, let normalized = FeedURLNormalizer.normalize(url),
+              record.effectiveURL != normalized.absoluteString else { return }
+        try repointFeed(record, to: normalized)
+        Self.assign(\.etag, nil, to: record)
+        Self.assign(\.lastModified, nil, to: record)
+        Self.assign(\.nextFeedAttemptAt, nil, to: record)
+    }
+
+    /// The proxied address a podcast holds, if any.
+    private static func proxiedURL(of record: StoredPodcastRecord) -> URL? {
+        for raw in [record.effectiveURL, record.requestedURL] {
+            if let url = URL(string: raw), originalAddress(of: url) != nil { return url }
+        }
+        return nil
+    }
+
+    private static func podcastGUID(of record: StoredPodcastRecord) -> String {
+        record.podcastGUID ?? URL(string: record.effectiveURL).map(PodcastGUID.derived(from:)) ?? record.feedID
+    }
+
+    /// The guid the feed declared itself. The record stores `podcast.guid`, which falls back to a guid derived from
+    /// the feed address, so a stored guid that is derived from one of the podcast's own addresses doesn't count.
+    private static func declaredGUID(of record: StoredPodcastRecord) -> String? {
+        guard let stored = record.podcastGUID else { return nil }
+        let derived = addresses(of: record).compactMap { URL(string: $0).map(PodcastGUID.derived(from:)) }
+        return derived.contains(stored) ? nil : stored
+    }
+
+    /// Merges podcasts that are one show: they declare the same guid, or the address one resolved to (or the
+    /// original behind it) is an address of the other. This is how stubs created for proxied addresses before the
+    /// migration meet the podcast they stand for, and how two proxied addresses of one show meet.
+    /// The one kept is the one with local listening, downloads or Up Next rows, else a podcast under its own
+    /// address, else the earlier one. The others merge into it only when they are subscribed and have none of
+    /// that: their episodes go, the kept podcast is subscribed if one was, and when it holds no proxied address it
+    /// takes the first merged one's. Podcasts with local data on both sides are left alone. Nothing is uploaded
+    /// for the merged podcast: its address now belongs to the kept one.
+    private func mergeDuplicatePodcasts() throws {
+        guard let account = try fetch(FetchDescriptor<StoredSyncAccountRecord>(), in: context).first,
+              let generation = UUID(uuidString: account.generation) else { return }
+        let records = try fetch(FetchDescriptor<StoredPodcastRecord>(), in: context)
+        guard records.count > 1 else { return }
+        var parent = Array(records.indices)
+        func root(_ index: Int) -> Int {
+            var index = index
+            while parent[index] != index { index = parent[index] }
+            return index
+        }
+        func join(_ first: Int, _ second: Int) { parent[root(first)] = root(second) }
+        var holders: [String: Int] = [:]
+        // Every podcast's stored guid can be matched; a podcast joins one only through a guid its own feed declared.
+        // So DOU's old address, whose feed now carries the guid derived from libsyn's final URL, joins the libsyn copy,
+        // while two derived guids only meet when their addresses are already equal.
+        var guidHolders: [String: Int] = [:]
+        for (index, record) in records.enumerated() {
+            for key in Self.addresses(of: record) where holders[key] == nil { holders[key] = index }
+            let guid = Self.podcastGUID(of: record)
+            if guidHolders[guid] == nil { guidHolders[guid] = index }
+        }
+        for (index, record) in records.enumerated() {
+            var own: Set<String> = [record.effectiveURL]
+            if let original = URL(string: record.effectiveURL).flatMap(Self.originalAddress(of:)) { own.insert(original) }
+            for key in own { if let other = holders[key], other != index { join(index, other) } }
+            if let guid = Self.declaredGUID(of: record), let other = guidHolders[guid], other != index {
+                join(index, other)
+            }
+        }
+        var components: [Int: [StoredPodcastRecord]] = [:]
+        for (index, record) in records.enumerated() { components[root(index), default: []].append(record) }
+        let related = components.values.filter { $0.count > 1 && $0.contains { $0.isSubscribed } }
+            .sorted { ($0.map(\.followedOrder).min() ?? 0) < ($1.map(\.followedOrder).min() ?? 0) }
+        guard !related.isEmpty else { return }
+        let current = try fetch(FetchDescriptor<StoredPlaybackRecord>(), in: context).first?.currentEpisodeKey
+        var markers: [StoredSyncMarkerRecord]?
+        var merged = false
+        for members in related {
+            var episodesByFeed: [String: [StoredEpisodeRecord]] = [:]
+            for member in members {
+                let feed = member.feedID
+                episodesByFeed[feed] = try fetch(FetchDescriptor<StoredEpisodeRecord>(
+                    predicate: #Predicate { $0.feedID == feed }
+                ), in: context)
+            }
+            // Computed up front so the sort below captures only a set of IDs, not the records.
+            let untouchedFeeds = Set(members.map(\.feedID).filter { feed in
+                (episodesByFeed[feed] ?? []).allSatisfy {
+                    $0.downloadRelativePath == nil && $0.queuePosition == nil && $0.stableID != current
+                        && $0.progress <= 0 && $0.furthestProgress <= 0 && $0.playedState == nil
+                        && $0.lastListenedAt == nil && $0.lastLocalExplicitAt == nil
+                }
+            })
+            func isStub(_ record: StoredPodcastRecord) -> Bool {
+                URL(string: record.requestedURL).flatMap(Self.originalAddress(of:)) != nil
+            }
+            let ordered = members.sorted {
+                let (first, second) = (untouchedFeeds.contains($0.feedID), untouchedFeeds.contains($1.feedID))
+                if first != second { return !first }
+                if isStub($0) != isStub($1) { return !isStub($0) }
+                return $0.followedOrder < $1.followedOrder
+            }
+            let survivor = ordered[0]
+            let survivorGUID = Self.podcastGUID(of: survivor)
+            var adopted = false
+            for removed in ordered.dropFirst() where removed.isSubscribed && untouchedFeeds.contains(removed.feedID) {
+                let feed = removed.feedID
+                let proxied = Self.proxiedURL(of: removed)
+                for episode in episodesByFeed[feed] ?? [] { context.delete(episode) }
+                for alias in try fetch(FetchDescriptor<SchemaV6.StoredURLAliasRecord>(
+                    predicate: #Predicate { $0.feedID == feed }
+                ), in: context) where alias.kindRaw == "episode" {
+                    context.delete(alias)
+                }
+                // The merged podcast's addresses now name the one that stays.
+                for alias in try fetch(FetchDescriptor<SchemaV6.StoredURLAliasRecord>(
+                    predicate: #Predicate { $0.kindRaw == "feed" && $0.targetID == feed }
+                ), in: context) {
+                    alias.targetID = survivor.feedID
+                }
+                for row in try fetch(FetchDescriptor<SchemaV6.StoredSyncSubscriptionRecord>(), in: context)
+                where row.generation == generation.uuidString && row.feedID == feed {
+                    context.delete(row)
+                }
+                for row in try fetch(FetchDescriptor<SchemaV6.StoredEpisodeNotificationRecord>(), in: context)
+                where row.feedID == feed {
+                    context.delete(row)
+                }
+                if markers == nil {
+                    markers = try fetch(FetchDescriptor<StoredSyncMarkerRecord>(), in: context).filter {
+                        $0.generation == generation.uuidString
+                            && $0.domainRaw == GPodderSyncDomain.subscriptions.rawValue && $0.batchID == nil
+                    }
+                }
+                for marker in markers ?? [] where marker.entityID == feed { context.delete(marker) }
+                let removedGUID = Self.podcastGUID(of: removed)
+                context.delete(removed)
+                var changed = false
+                if !survivor.isSubscribed {
+                    survivor.isSubscribed = true
+                    survivor.notificationBaselineReady = false
+                    survivor.localSubscriptionChangedAt = nil
+                    changed = true
+                }
+                if !adopted, let proxied {
+                    adopted = true
+                    if Self.proxiedURL(of: survivor) == nil {
+                        try adoptProxiedAddress(survivor, from: proxied)
+                        changed = true
+                    }
+                }
+                if changed {
+                    for marker in markers ?? [] where marker.entityID == survivor.feedID { context.delete(marker) }
+                }
+                try setServerSubscription(survivor.feedID, membership: true, generation: generation)
+                if removedGUID != survivorGUID { podcastGUIDMerges[removedGUID] = survivorGUID }
+                merged = true
+            }
+        }
+        if merged { try saveAndPublish(publishLibraryList: true) }
     }
     private func insertAlias(kind: String, url: URL, feedID: String?, target: String) throws {
         guard let normalized = FeedURLNormalizer.normalize(url)?.absoluteString else { return }
@@ -2470,7 +2734,7 @@ actor LibraryDatabase {
                 if kind == "feed" {
                     if let podcast = try fetch(FetchDescriptor<StoredPodcastRecord>(), in: context)
                         .first(where: { $0.feedID == row.entityID }) {
-                        podcast.effectiveURL = normalized.absoluteString
+                        try repointFeed(podcast, to: normalized)
                         changedURL = true
                     }
                 } else if let episode = try episodeRecord(stableID: row.entityID) {
@@ -2536,10 +2800,12 @@ actor LibraryDatabase {
         var headRows = try fetch(FetchDescriptor<SchemaV6.StoredRemoteActionHeadRecord>(), in: context)
         var deferredEpisodes = Set<EpisodeID>()
         for (row, action, event) in rows {
-            guard let url = URL(string: row.podcastURL),
-                  let podcast = lookup.podcast(matching: url.absoluteString),
-                  scopeFeedID == nil || podcast.feedID == scopeFeedID,
-                  let episode = remoteEpisodeRecord(for: action, podcast: podcast, lookup: lookup)
+            guard let url = URL(string: row.podcastURL) else { continue }
+            let podcast = lookup.podcast(matching: url.absoluteString)
+            let found = podcast.flatMap { remoteEpisodeRecord(for: action, podcast: $0, lookup: lookup) }
+            if scopeFeedID != nil, podcast?.feedID != scopeFeedID { continue }
+            // An action naming a podcast the library doesn't know by that address still reaches its episode.
+            guard let episode = found ?? (scopeFeedID == nil ? lookup.episodeAnywhere(for: action) : nil)
             else { continue }
             let episodeID = Self.episodeID(episode)
             if row.waitingReason == "activePlaybackBoundary" && boundaryEpisodeID != episodeID {
@@ -2718,8 +2984,16 @@ actor LibraryDatabase {
             Self.assign(\.websiteURL, podcast.websiteURL?.absoluteString, to: record)
             Self.assign(\.categoriesData, try JSONEncoder().encode(podcast.categories), to: record)
             Self.assign(\.copyright, podcast.copyright, to: record)
+            // A feed's guid can change: a publisher adds one, or migrates the show and keeps the old URL's guid, and a
+            // proxied feed now carries the publisher's. Take the feed's, and move the podcast's settings with it.
+            let proxied = URL(string: record.effectiveURL).flatMap(ProxiedFeedURL.original(of:)) != nil
+            let previousGUID = Self.podcastGUID(of: record)
             Self.assign(\.podcastGUID, podcast.guid, to: record)
-            if let url = FeedURLNormalizer.normalize(podcast.effectiveURL) {
+            let currentGUID = Self.podcastGUID(of: record)
+            if previousGUID != currentGUID { podcastGUIDMerges[previousGUID] = currentGUID }
+            // Refreshed from the original while the proxy was unreachable: the record keeps the proxied address.
+            let fellBack = proxied && ProxiedFeedURL.original(of: podcast.effectiveURL) == nil
+            if !fellBack, let url = FeedURLNormalizer.normalize(podcast.effectiveURL) {
                 let aliasID = ["feed", "", url.absoluteString].joined(separator: "|")
                 let aliased = try fetch(FetchDescriptor<SchemaV6.StoredURLAliasRecord>(
                     predicate: #Predicate { $0.stableID == aliasID }
@@ -2762,6 +3036,9 @@ actor LibraryDatabase {
             record.lastFeedCheckedAt = date
             record.feedFailureCount = 0
             record.nextFeedAttemptAt = date.addingTimeInterval(3600)
+        }
+        if case .modified = outcome, record.isSubscribed {
+            try mergeDuplicatePodcasts()
         }
         try saveAndPublish(publishLibraryList: true)
         return result

@@ -606,6 +606,8 @@ struct LibraryDatabaseResult<Value: Sendable>: Sendable {
     let libraryList: LibraryListProjection?
     let syncRequests: [LibrarySyncRequest]
     let listeningChanges: [EpisodeListeningChange]
+    /// Podcasts merged into another: the GUID that went → the one that stayed, for per-podcast settings.
+    let podcastGUIDChanges: [String: String]
 }
 
 enum GPodderSyncDomain: String, Codable, Sendable {

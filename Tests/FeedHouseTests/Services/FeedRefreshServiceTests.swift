@@ -245,6 +245,79 @@ final class FeedRefreshServiceTests: XCTestCase {
         XCTAssertEqual(store.feedSchedules[feedID]?.lastCheckedAt, date)
     }
 
+    private func proxiedFeed(_ original: URL) -> URL {
+        let encoded = Data(original.absoluteString.utf8).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        return URL(string: "https://proxy.example.com/u/token/feed/\(encoded).xml")!
+    }
+
+    /// A podcast switched to the proxy's address, with the original feed still reachable.
+    @MainActor
+    private func proxiedStore() async throws -> (LibraryStore, FeedID, URL, URL) {
+        let store = try await LibraryStore.open(storeURL: directory.appendingPathComponent("library.store"))
+        let feed = podcast(episodes: [episode("original")])
+        let feedID = try await store.followNew(feed)
+        let address = proxiedFeed(feed.effectiveURL)
+        let generation = UUID()
+        _ = try await store.commitSyncBaseline(
+            configuration: GPodderConfiguration(
+                serverURL: URL(string: "https://proxy.example.com")!, username: "listener", deviceID: "phone"
+            ),
+            generation: generation, credentialKey: "account.\(generation.uuidString).secret",
+            serverKindRaw: "standard", actionCursorSupported: true,
+            subscriptions: GPodderSubscriptionPullResult(add: [address.absoluteString], remove: [], timestamp: 1),
+            actions: GPodderEpisodeActionPullResult(actions: [], serverTimestamp: 1), activeEpisodeID: nil, at: date
+        )
+        return (store, feedID, feed.effectiveURL, address)
+    }
+
+    @MainActor
+    func testUnreachableProxyFallsBackToTheOriginalWithoutChangingTheStoredAddress() async throws {
+        let (store, feedID, original, address) = try await proxiedStore()
+        XCTAssertEqual(store.podcast(feedID: feedID)?.effectiveURL, address)
+        let recorder = FeedRequestRecorder()
+        let date = self.date
+        let updated = podcast(episodes: [episode("original"), episode("fresh")])
+        let service = FeedRefreshService(libraryStore: store, now: { date }, fetch: { url, validators, _ in
+            await recorder.record(validators, url: url)
+            return url == original ? .modified(updated, FeedResponseMetadata(etag: "direct")) : .failure(.httpStatus(503))
+        })
+        let summary = await service.refresh(feedID: feedID, reason: .manual)
+        XCTAssertEqual(summary.succeeded, 1)
+        XCTAssertEqual(summary.failed, 0)
+        let urls = await recorder.urls
+        XCTAssertEqual(urls, [address, original])
+        XCTAssertNotNil(store.episode(id: EpisodeID(feedID: feedID, guid: "fresh")))
+        XCTAssertEqual(store.podcast(feedID: feedID)?.effectiveURL, address)
+    }
+
+    @MainActor
+    func testFailureIsReportedOnlyWhenTheProxyAndTheOriginalBothFail() async throws {
+        let (store, feedID, _, _) = try await proxiedStore()
+        let date = self.date
+        let service = FeedRefreshService(libraryStore: store, now: { date }, fetch: { url, _, _ in
+            .failure(.transport(.notConnectedToInternet))
+        })
+        let summary = await service.refresh(feedID: feedID, reason: .manual)
+        XCTAssertEqual(summary.failed, 1)
+    }
+
+    @MainActor
+    func testProxyAnswerOtherThanServerErrorDoesNotFallBack() async throws {
+        let (store, feedID, _, address) = try await proxiedStore()
+        let recorder = FeedRequestRecorder()
+        let date = self.date
+        let service = FeedRefreshService(libraryStore: store, now: { date }, fetch: { url, validators, _ in
+            await recorder.record(validators, url: url)
+            return .failure(.httpStatus(404))
+        })
+        let summary = await service.refresh(feedID: feedID, reason: .manual)
+        XCTAssertEqual(summary.failed, 1)
+        let urls = await recorder.urls
+        XCTAssertEqual(urls, [address])
+    }
+
     private func episode(_ guid: String) -> Episode {
         Episode(guid: guid, title: guid, enclosureURL: URL(string: "https://example.com/\(guid).mp3")!)
     }

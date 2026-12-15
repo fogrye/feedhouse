@@ -594,6 +594,329 @@ final class LibraryWorkTests: XCTestCase {
         XCTAssertEqual(store.snapshotRevision, revision)
     }
 
+    // MARK: Connecting to a FeedHouse sync proxy
+
+    private func proxied(_ original: String) -> URL {
+        let encoded = Data(original.utf8).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        return URL(string: "https://proxy.example.com/u/token_1/feed/\(encoded).xml")!
+    }
+
+    @MainActor
+    private func baseline(
+        _ store: LibraryStore, generation: UUID, subscriptions: [URL], actions: [GPodderEpisodeAction]
+    ) async throws {
+        _ = try await store.commitSyncBaseline(
+            configuration: GPodderConfiguration(
+                serverURL: URL(string: "https://proxy.example.com")!, username: "listener", deviceID: "phone"
+            ),
+            generation: generation, credentialKey: "account.\(generation.uuidString).secret",
+            serverKindRaw: "standard", actionCursorSupported: true,
+            subscriptions: GPodderSubscriptionPullResult(add: subscriptions.map(\.absoluteString), remove: [], timestamp: 1),
+            actions: GPodderEpisodeActionPullResult(actions: actions, serverTimestamp: 1, responseServerTime: start),
+            activeEpisodeID: nil, at: start
+        )
+    }
+
+    /// A followed `show` with e1 played and e2 paused at 30 s, as a library connecting to the proxy holds it.
+    @MainActor
+    private func listenedShow(_ store: LibraryStore) async throws -> FeedID {
+        let followed = try await store.follow(podcast("show", guids: ["e0", "e1", "e2"]), at: start)
+        let feedID = try XCTUnwrap(followed.newFeedID)
+        try await store.setPlayed(EpisodeID(feedID: feedID, guid: "e1"), isPlayed: true)
+        let started = try await store.selectPlaybackEpisode(EpisodeID(feedID: feedID, guid: "e2"))
+        try await store.enqueuePlaybackCheckpoint(PlaybackCheckpoint(
+            token: try XCTUnwrap(started).token, position: 30, mediaDuration: 600, occurredAt: start, reason: .pause
+        ), metadata: noMetadata).value
+        return feedID
+    }
+
+    private func serverAction(_ podcast: URL, _ guid: String, position: Int) -> GPodderEpisodeAction {
+        GPodderEpisodeAction(
+            podcast: podcast.absoluteString, episode: "https://example.com/show/\(guid).mp3", guid: guid,
+            action: "play", timestamp: Int(start.timeIntervalSince1970) + 5, position: position, started: 0, total: 600
+        )
+    }
+
+    @MainActor
+    func testBaselineMergesAProxiedServerListingWithTheOriginalsAndUploadsNothingTheServerHolds() async throws {
+        let store = try await LibraryStore.open(inMemory: true)
+        let feedID = try await listenedShow(store)
+        let original = URL(string: "https://example.com/show.xml")!
+        let address = proxied(original.absoluteString)
+        let guid = try XCTUnwrap(store.podcasts.first?.podcastGUID)
+        let generation = UUID()
+        try await baseline(store, generation: generation, subscriptions: [address], actions: [
+            serverAction(address, "e1", position: 600), serverAction(address, "e2", position: 30)
+        ])
+
+        XCTAssertEqual(store.podcasts.count, 1)
+        let merged = try XCTUnwrap(store.podcasts.first)
+        XCTAssertEqual(merged.feedID, feedID)
+        XCTAssertEqual(merged.effectiveURL, address)
+        XCTAssertEqual(merged.requestedURL, original)
+        XCTAssertEqual(merged.podcastGUID, guid)
+        XCTAssertEqual(store.allEpisodes.filter { $0.id.feedID == feedID }.count, 3)
+        XCTAssertTrue(try XCTUnwrap(store.episode(id: EpisodeID(feedID: feedID, guid: "e1"))).isPlayed)
+        let upload = try await store.captureSyncBatch(domain: .playback, limit: 100, expectedGeneration: generation)
+        XCTAssertNil(upload)
+        let subscriptions = try await store.captureSyncBatch(domain: .subscriptions, limit: 100, expectedGeneration: generation)
+        XCTAssertNil(subscriptions)
+    }
+
+    @MainActor
+    func testBaselineWithOriginalURLsStillUploadsNothingTheServerHolds() async throws {
+        let store = try await LibraryStore.open(inMemory: true)
+        _ = try await listenedShow(store)
+        let original = URL(string: "https://example.com/show.xml")!
+        let generation = UUID()
+        try await baseline(store, generation: generation, subscriptions: [original], actions: [
+            serverAction(original, "e1", position: 600), serverAction(original, "e2", position: 30)
+        ])
+        XCTAssertEqual(store.podcasts.first?.effectiveURL, original)
+        let upload = try await store.captureSyncBatch(domain: .playback, limit: 100, expectedGeneration: generation)
+        XCTAssertNil(upload)
+    }
+
+    /// What the listener has and the server lacks is uploaded under the podcast's address after the switch.
+    @MainActor
+    func testListeningTheServerLacksUploadsUnderTheProxiedAddress() async throws {
+        let store = try await LibraryStore.open(inMemory: true)
+        _ = try await listenedShow(store)
+        let address = proxied("https://example.com/show.xml")
+        let generation = UUID()
+        try await baseline(store, generation: generation, subscriptions: [address], actions: [
+            serverAction(address, "e1", position: 600)
+        ])
+        let batch = try await store.captureSyncBatch(domain: .playback, limit: 100, expectedGeneration: generation)
+        let actions = try JSONDecoder().decode([GPodderEpisodeAction].self, from: try XCTUnwrap(batch).body)
+        XCTAssertEqual(actions.count, 1)
+        let action = try XCTUnwrap(actions.first)
+        XCTAssertEqual(action.podcast, address.absoluteString)
+        XCTAssertEqual(action.episode, "https://example.com/show/e2.mp3")
+        XCTAssertEqual(action.guid, "e2")
+        XCTAssertEqual(action.position, 30)
+        XCTAssertEqual(action.started, 0)
+        XCTAssertEqual(action.total, 600)
+    }
+
+    @MainActor
+    func testIncrementalProxiedAdditionSwitchesTheOriginalAndRemovalRemovesIt() async throws {
+        let store = try await LibraryStore.open(inMemory: true)
+        let feedID = try await listenedShow(store)
+        let original = URL(string: "https://example.com/show.xml")!
+        let address = proxied(original.absoluteString)
+        let generation = UUID()
+        try await baseline(store, generation: generation, subscriptions: [original], actions: [
+            serverAction(original, "e1", position: 600), serverAction(original, "e2", position: 30)
+        ])
+        let added = try await store.commitRemoteSubscriptions(
+            additions: [address], removals: [], cursor: 2, pulledAt: start, expectedGeneration: generation
+        )
+        XCTAssertEqual(added, [feedID])
+        XCTAssertEqual(store.podcasts.count, 1)
+        XCTAssertEqual(store.podcasts.first?.effectiveURL, address)
+        XCTAssertEqual(store.allEpisodes.filter { $0.id.feedID == feedID }.count, 3)
+
+        _ = try await store.commitRemoteSubscriptions(
+            additions: [], removals: [address], cursor: 3, pulledAt: start, expectedGeneration: generation
+        )
+        XCTAssertTrue(store.podcasts.isEmpty)
+        XCTAssertNotNil(store.unfollowedPodcasts[feedID])
+    }
+
+    @MainActor
+    func testRemoteActionsNamingTheProxiedAddressReachTheOriginalsEpisodes() async throws {
+        let store = try await LibraryStore.open(inMemory: true)
+        let followed = try await store.follow(podcast("show", guids: ["e0", "e1", "e2"]), at: start)
+        let feedID = try XCTUnwrap(followed.newFeedID)
+        let address = proxied("https://example.com/show.xml")
+        let generation = UUID()
+        try await baseline(store, generation: generation, subscriptions: [address], actions: [])
+        // Neither the podcast address nor the guid is known to the library: only the episode URL matches.
+        let stray = GPodderEpisodeAction(
+            podcast: "https://proxy.example.com/u/other/feed/bm90LWtub3du.xml",
+            episode: "https://example.com/show/e1.mp3", guid: nil, action: "play",
+            timestamp: Int(start.timeIntervalSince1970) + 5, position: 120, started: 0, total: 600
+        )
+        try await store.commitRemoteEpisodeActions(
+            [serverAction(address, "e0", position: 90), stray], cursor: 2, responseServerTime: start, pulledAt: start,
+            isFullPull: false, activeEpisodeID: nil, expectedGeneration: generation
+        )
+        XCTAssertEqual(store.episode(id: EpisodeID(feedID: feedID, guid: "e0"))?.progress, 90)
+        XCTAssertEqual(store.episode(id: EpisodeID(feedID: feedID, guid: "e1"))?.progress, 120)
+    }
+
+    // MARK: Stubs created for proxied addresses before the migration
+
+    private func show(_ requested: URL, _ effective: URL, title: String) -> Podcast {
+        Podcast(
+            requestedURL: requested, effectiveURL: effective, title: title,
+            episodes: ["e0", "e1", "e2"].map { guid in
+                Episode(guid: guid, title: "Episode \(guid)", description: "Notes for \(guid)",
+                        enclosureURL: URL(string: "https://example.com/\(title)/\(guid).mp3")!,
+                        publicationDate: start, duration: 600)
+            }
+        )
+    }
+
+    /// The DOU state: the original podcast with history, and a stub per proxied address the server lists.
+    @MainActor
+    private func douLibrary(
+        stubs: [URL]
+    ) async throws -> (store: LibraryStore, original: FeedID, stubs: [FeedID], generation: UUID) {
+        let store = try await LibraryStore.open(inMemory: true)
+        let generation = UUID()
+        try await baseline(store, generation: generation, subscriptions: [], actions: [])
+        let original = URL(string: "http://podcast.dou.ua/rss")!
+        let effective = URL(string: "https://rss.libsyn.com/shows/307949/destinations/2467640.xml")!
+        let followed = try await store.follow(show(original, effective, title: "dou"), at: start)
+        let originalID = try XCTUnwrap(followed.newFeedID)
+        try await store.setPlayed(EpisodeID(feedID: originalID, guid: "e1"), isPlayed: true)
+        var stubIDs: [FeedID] = []
+        for address in stubs {
+            let stub = try await store.follow(show(address, address, title: "stub\(stubIDs.count)"), at: start)
+            stubIDs.append(try XCTUnwrap(stub.newFeedID))
+        }
+        XCTAssertEqual(store.podcasts.count, 1 + stubs.count)
+        return (store, originalID, stubIDs, generation)
+    }
+
+    @MainActor
+    func testASyncMergesAnUntouchedProxyStubIntoTheOriginalPodcast() async throws {
+        let address = proxied("http://podcast.dou.ua/rss")
+        let (store, originalID, _, generation) = try await douLibrary(stubs: [address])
+        _ = try await store.commitRemoteSubscriptions(
+            additions: [address], removals: [], cursor: 2, pulledAt: start, expectedGeneration: generation
+        )
+
+        XCTAssertEqual(store.podcasts.count, 1)
+        let merged = try XCTUnwrap(store.podcasts.first)
+        XCTAssertEqual(merged.feedID, originalID)
+        XCTAssertEqual(merged.effectiveURL, address)
+        XCTAssertEqual(merged.requestedURL, URL(string: "http://podcast.dou.ua/rss")!)
+        XCTAssertEqual(store.allEpisodes.count, 3)
+        XCTAssertTrue(try XCTUnwrap(store.episode(id: EpisodeID(feedID: originalID, guid: "e1"))).isPlayed)
+        let uploads = try await store.captureSyncBatch(domain: .subscriptions, limit: 100, expectedGeneration: generation)
+        XCTAssertNil(uploads)
+
+        let revision = store.snapshotRevision
+        _ = try await store.commitRemoteSubscriptions(
+            additions: [address], removals: [], cursor: 3, pulledAt: start, expectedGeneration: generation
+        )
+        XCTAssertEqual(store.podcasts.count, 1)
+        XCTAssertEqual(store.snapshotRevision, revision)
+    }
+
+    @MainActor
+    func testAProxyStubWithListeningIsNotMerged() async throws {
+        let address = proxied("http://podcast.dou.ua/rss")
+        let (store, originalID, stubIDs, generation) = try await douLibrary(stubs: [address])
+        try await store.setPlayed(EpisodeID(feedID: stubIDs[0], guid: "e0"), isPlayed: true)
+        _ = try await store.commitRemoteSubscriptions(
+            additions: [address], removals: [], cursor: 2, pulledAt: start, expectedGeneration: generation
+        )
+
+        XCTAssertEqual(Set(store.podcasts.map(\.feedID)), [originalID, stubIDs[0]])
+        XCTAssertEqual(store.allEpisodes.count, 6)
+        XCTAssertTrue(try XCTUnwrap(store.episode(id: EpisodeID(feedID: stubIDs[0], guid: "e0"))).isPlayed)
+    }
+
+    @MainActor
+    func testStubsForTheRequestedAndTheEffectiveAddressBothMergeIntoTheOriginal() async throws {
+        let first = proxied("http://podcast.dou.ua/rss")
+        let second = proxied("https://rss.libsyn.com/shows/307949/destinations/2467640.xml")
+        let (store, originalID, _, generation) = try await douLibrary(stubs: [first, second])
+        _ = try await store.commitRemoteSubscriptions(
+            additions: [first, second], removals: [], cursor: 2, pulledAt: start, expectedGeneration: generation
+        )
+
+        XCTAssertEqual(store.podcasts.count, 1)
+        let merged = try XCTUnwrap(store.podcasts.first)
+        XCTAssertEqual(merged.feedID, originalID)
+        XCTAssertEqual(merged.effectiveURL, first)
+        XCTAssertEqual(store.allEpisodes.count, 3)
+        XCTAssertTrue(try XCTUnwrap(store.episode(id: EpisodeID(feedID: originalID, guid: "e1"))).isPlayed)
+        let uploads = try await store.captureSyncBatch(domain: .subscriptions, limit: 100, expectedGeneration: generation)
+        XCTAssertNil(uploads)
+    }
+
+    /// Connects an empty library to a proxy listing `addresses`: a subscribed stub per address, in library order.
+    @MainActor
+    private func connectedStubs(_ addresses: [URL]) async throws -> (LibraryStore, [(id: FeedID, url: URL)], UUID) {
+        let store = try await LibraryStore.open(inMemory: true)
+        let generation = UUID()
+        try await baseline(store, generation: generation, subscriptions: addresses, actions: [])
+        XCTAssertEqual(Set(store.podcasts.map(\.requestedURL)), Set(addresses))
+        return (store, store.podcasts.map { ($0.feedID, $0.requestedURL) }, generation)
+    }
+
+    @MainActor
+    private func refresh(
+        _ store: LibraryStore, _ feedID: FeedID, requested: URL, effective: URL, guid: String? = nil
+    ) async throws {
+        let episodes = show(requested, effective, title: "show").episodes
+        let feed = Podcast(requestedURL: requested, effectiveURL: effective, title: "show", declaredGUID: guid,
+                           episodes: episodes)
+        _ = try await store.commitFeedRefresh(
+            feedID: feedID, outcome: .modified(feed, FeedResponseMetadata()), at: start, alertsAuthorized: false
+        )
+    }
+
+    @MainActor
+    func testTwoProxiedAddressesOfOneShowMergeOnceTheirFeedsDeclareTheSameGUID() async throws {
+        let (store, stubs, generation) = try await connectedStubs([
+            proxied("https://a.example/feed.xml"), proxied("https://b.example/feed.xml")
+        ])
+        try await refresh(store, stubs[0].id, requested: stubs[0].url, effective: stubs[0].url, guid: "publisher-guid")
+        XCTAssertEqual(store.podcasts.count, 2)
+        try await refresh(store, stubs[1].id, requested: stubs[1].url, effective: stubs[1].url, guid: "publisher-guid")
+
+        XCTAssertEqual(store.podcasts.map(\.feedID), [stubs[0].id])
+        XCTAssertEqual(store.podcasts.first?.effectiveURL, stubs[0].url)
+        XCTAssertEqual(store.allEpisodes.count, 3)
+        let uploads = try await store.captureSyncBatch(domain: .subscriptions, limit: 100, expectedGeneration: generation)
+        XCTAssertNil(uploads)
+    }
+
+    /// One feed declares no guid, so its record holds the guid derived from its own address; the other feed
+    /// declares that same value (a guid derived from the final URL after redirects).
+    @MainActor
+    func testAFeedDeclaringTheGUIDAnotherRecordDerivedMergesWithIt() async throws {
+        let (store, stubs, generation) = try await connectedStubs([
+            proxied("https://a.example/feed.xml"), proxied("https://b.example/feed.xml")
+        ])
+        try await refresh(store, stubs[0].id, requested: stubs[0].url, effective: stubs[0].url)
+        let derived = try XCTUnwrap(store.podcasts.first { $0.feedID == stubs[0].id }?.podcastGUID)
+        XCTAssertEqual(derived, PodcastGUID.derived(from: stubs[0].url))
+        XCTAssertEqual(store.podcasts.count, 2)
+        try await refresh(store, stubs[1].id, requested: stubs[1].url, effective: stubs[1].url, guid: derived)
+
+        XCTAssertEqual(store.podcasts.map(\.feedID), [stubs[0].id])
+        XCTAssertEqual(store.podcasts.first?.effectiveURL, stubs[0].url)
+        XCTAssertEqual(store.allEpisodes.count, 3)
+        let uploads = try await store.captureSyncBatch(domain: .subscriptions, limit: 100, expectedGeneration: generation)
+        XCTAssertNil(uploads)
+    }
+
+    @MainActor
+    func testTwoProxiedAddressesWhoseFeedsResolveToEachOtherMerge() async throws {
+        let (store, stubs, generation) = try await connectedStubs([
+            proxied("http://podcast.dou.ua/rss"),
+            proxied("https://rss.libsyn.com/shows/307949/destinations/2467640.xml")
+        ])
+        // The redirect behind the first address leads to the second: its effective address is the other's.
+        try await refresh(store, stubs[0].id, requested: stubs[0].url, effective: stubs[1].url)
+
+        XCTAssertEqual(store.podcasts.map(\.feedID), [stubs[0].id])
+        XCTAssertEqual(store.podcasts.first?.requestedURL, stubs[0].url)
+        XCTAssertEqual(store.podcasts.first?.effectiveURL, stubs[1].url)
+        XCTAssertEqual(store.allEpisodes.count, 3)
+        let uploads = try await store.captureSyncBatch(domain: .subscriptions, limit: 100, expectedGeneration: generation)
+        XCTAssertNil(uploads)
+    }
+
     /// A follow that arrives by sync isn't dated: the date the record still holds is the earlier local unfollow.
     @MainActor
     func testAFollowArrivingBySyncHasNoFollowDate() async throws {

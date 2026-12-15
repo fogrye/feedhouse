@@ -135,10 +135,23 @@ final class FeedRefreshService {
                             let remaining = deadline.map { $0.timeIntervalSince(date) } ?? timeout
                             let requestDeadline = Date().addingTimeInterval(min(timeout, remaining))
                             do {
-                                let outcome = try await Self.fetchUntil(
+                                var outcome = try await Self.fetchUntil(
                                     requestDeadline, url: candidate.url, validators: candidate.validators,
                                     date: date, fetch: fetch
                                 )
+                                if Self.proxyIsUnreachable(outcome), let original = ProxiedFeedURL.original(of: candidate.url) {
+                                    // The proxy is down: this attempt reads the original feed. The stored address stays.
+                                    let fallbackDeadline = Date().addingTimeInterval(
+                                        min(timeout, deadline.map { $0.timeIntervalSinceNow } ?? timeout)
+                                    )
+                                    if fallbackDeadline.timeIntervalSinceNow > 0,
+                                       let direct = try? await Self.fetchUntil(
+                                        fallbackDeadline, url: original, validators: FeedRequestValidators(),
+                                        date: date, fetch: fetch
+                                       ) {
+                                        outcome = Self.withoutValidators(direct, primary: outcome)
+                                    }
+                                }
                                 switch outcome {
                                 case .modified(let podcast, let metadata):
                                     return (candidate.feedID, .modified(podcast, metadata))
@@ -205,6 +218,30 @@ final class FeedRefreshService {
                 + "\(summary.newEpisodes) new · \(summary.queuedAlerts) alerts queued\(summary.cancelled ? " · cancelled" : "")")
         }
         return summary
+    }
+
+    /// A network error or a 5xx from a proxied address; anything else is the feed's own answer.
+    private nonisolated static func proxyIsUnreachable(_ outcome: FeedFetchOutcome) -> Bool {
+        guard case .failure(let failure, _) = outcome else { return false }
+        switch failure {
+        case .transport: return true
+        case .httpStatus(let status): return (500...599).contains(status)
+        default: return false
+        }
+    }
+
+    /// The original's answer, without validators: its ETag belongs to a different resource than the proxied feed's.
+    private nonisolated static func withoutValidators(_ direct: FeedFetchOutcome, primary: FeedFetchOutcome) -> FeedFetchOutcome {
+        func bare(_ metadata: FeedResponseMetadata?) -> FeedResponseMetadata {
+            FeedResponseMetadata(cacheExpiration: metadata?.cacheExpiration, retryAfter: metadata?.retryAfter)
+        }
+        switch direct {
+        case .modified(let podcast, let metadata): return .modified(podcast, bare(metadata))
+        case .notModified(let metadata): return .notModified(bare(metadata))
+        case .failure(let failure, let metadata):
+            if case .failure(_, let first) = primary { return .failure(failure, metadata ?? first) }
+            return direct
+        }
     }
 
     private static func fetchUntil(
