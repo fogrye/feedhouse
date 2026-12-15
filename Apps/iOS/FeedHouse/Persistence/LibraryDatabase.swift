@@ -7,7 +7,7 @@ import SwiftData
 // swiftlint:disable:next type_body_length
 actor LibraryDatabase {
     private typealias StoredPodcastRecord = SchemaV8.StoredPodcastRecord
-    private typealias StoredEpisodeRecord = SchemaV11.StoredEpisodeRecord
+    private typealias StoredEpisodeRecord = SchemaV12.StoredEpisodeRecord
     private typealias StoredPlaybackRecord = SchemaV7.StoredPlaybackRecord
     private typealias StoredSyncMarkerRecord = SchemaV6.StoredSyncMarkerRecord
     private typealias StoredSyncAccountRecord = SchemaV6.StoredSyncAccountRecord
@@ -74,7 +74,7 @@ actor LibraryDatabase {
         followDatesSince: Date? = nil
     ) throws -> LibraryDatabaseResult<LibrarySnapshot> {
         precondition(openedContext == nil, "LibraryDatabase can only be opened once")
-        let schema = Schema(versionedSchema: SchemaV11.self)
+        let schema = Schema(versionedSchema: SchemaV12.self)
         let configuration: ModelConfiguration
         if inMemory {
             configuration = ModelConfiguration(
@@ -1444,6 +1444,7 @@ actor LibraryDatabase {
             )
             Self.assign(\.language, language, to: record)
             Self.assign(\.episodeTypeRaw, episode.episodeType?.rawValue, to: record)
+            Self.assign(\.segmentsURL, episode.segmentsURL?.absoluteString, to: record)
             insertAlias(
                 kind: "episode", url: episode.enclosureURL,
                 feedID: feedID, target: stableID, known: &knownAliases
@@ -2055,7 +2056,8 @@ actor LibraryDatabase {
             language: record.language,
             generatedChaptersData: record.generatedChaptersData,
             generatedChaptersOrigin: record.generatedChaptersOrigin.flatMap(ChapterOrigin.init(rawValue:)),
-            episodeType: record.episodeTypeRaw.flatMap(EpisodeType.init(rawValue:))
+            episodeType: record.episodeTypeRaw.flatMap(EpisodeType.init(rawValue:)),
+            segmentsURL: record.segmentsURL.flatMap(URL.init(string:))
         )
     }
     private static let fallbackPassNamespace = UUID(uuidString: "8d1c6f3e-5b2a-4c7e-9f10-3a6b2d4e5f71")!

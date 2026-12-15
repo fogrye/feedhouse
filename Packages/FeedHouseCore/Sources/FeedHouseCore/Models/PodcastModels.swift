@@ -102,6 +102,8 @@ public struct Episode: Codable, Hashable, Sendable {
     public let transcripts: [TranscriptLink]
     /// The feed's `<itunes:episodeType>`; nil when absent or not one of the known values.
     public let episodeType: EpisodeType?
+    /// The feed's `<feedhouse:segments url>`: where the episode's published sections can be fetched.
+    public let segmentsURL: URL?
 
     public init(
         guid: String,
@@ -114,7 +116,8 @@ public struct Episode: Codable, Hashable, Sendable {
         artworkURL: URL? = nil,
         chapters: [Chapter] = [],
         transcripts: [TranscriptLink] = [],
-        episodeType: EpisodeType? = nil
+        episodeType: EpisodeType? = nil,
+        segmentsURL: URL? = nil
     ) {
         self.guid = guid
         self.title = title
@@ -127,11 +130,12 @@ public struct Episode: Codable, Hashable, Sendable {
         self.chapters = chapters
         self.transcripts = transcripts
         self.episodeType = episodeType
+        self.segmentsURL = segmentsURL
     }
 
     private enum CodingKeys: String, CodingKey {
         case guid, title, author, description, enclosureURL, publicationDate, duration, artworkURL, chapters
-        case transcripts, episodeType
+        case transcripts, episodeType, segmentsURL
     }
 
     public init(from decoder: Decoder) throws {
@@ -147,6 +151,7 @@ public struct Episode: Codable, Hashable, Sendable {
         chapters = try container.decodeIfPresent([Chapter].self, forKey: .chapters) ?? []
         transcripts = try container.decodeIfPresent([TranscriptLink].self, forKey: .transcripts) ?? []
         episodeType = try container.decodeIfPresent(EpisodeType.self, forKey: .episodeType)
+        segmentsURL = try container.decodeIfPresent(URL.self, forKey: .segmentsURL)
     }
 
     public func id(for feedID: FeedID) -> EpisodeID {

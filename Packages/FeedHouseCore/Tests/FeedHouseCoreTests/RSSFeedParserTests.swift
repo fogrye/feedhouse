@@ -36,6 +36,22 @@ final class RSSFeedParserTests: XCTestCase {
         }
     }
 
+    func testFeedHouseSegmentsURLIsReadPerItem() throws {
+        let feed = """
+        <rss xmlns:feedhouse="https://feedhouse.app/ns/1.0"><channel><title>Show</title>
+        <item><guid>a</guid><title>A</title><enclosure url="https://example.com/a.mp3" type="audio/mpeg"/>
+        <feedhouse:segments url="https://example.com/a.json" type="application/json"/></item>
+        <item><guid>b</guid><title>B</title><enclosure url="https://example.com/b.mp3" type="audio/mpeg"/></item>
+        <item><guid>c</guid><title>C</title><enclosure url="https://example.com/c.mp3" type="audio/mpeg"/>
+        <feedhouse:segments url="not a url"/></item>
+        </channel></rss>
+        """
+        guard case .success(let podcast) = RSSFeedParser().parse(
+            Data(feed.utf8), requestedURL: URL(string: "https://example.com/feed.xml")!
+        ) else { return XCTFail("Expected a valid podcast") }
+        XCTAssertEqual(podcast.episodes.map(\.segmentsURL), [URL(string: "https://example.com/a.json"), nil, nil])
+    }
+
     func testParserMapsRSSAndITunesFields() {
         let result = RSSFeedParser().parse(
             Data(richFeed.utf8),

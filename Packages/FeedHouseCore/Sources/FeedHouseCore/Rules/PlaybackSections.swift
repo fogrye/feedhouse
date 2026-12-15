@@ -1,0 +1,72 @@
+import Foundation
+
+/// What to do when playback reaches a section that isn't the episode's content.
+public enum SectionAction: String, Codable, Sendable, CaseIterable {
+    case play, speedUp, skip
+}
+
+public struct SectionPlaybackSettings: Equatable, Sendable {
+    public var insertedAds: SectionAction = .skip
+    public var promotions: SectionAction = .speedUp
+    public var speedUpRate: Double = 2.0
+
+    public static let insertedAdsKey = "playback.sections.insertedAds"
+    public static let promotionsKey = "playback.sections.promotions"
+    public static let speedUpRateKey = "playback.sections.speedUpRate"
+
+    public init(insertedAds: SectionAction = .skip, promotions: SectionAction = .speedUp, speedUpRate: Double = 2.0) {
+        self.insertedAds = insertedAds
+        self.promotions = promotions
+        self.speedUpRate = speedUpRate
+    }
+
+    /// Reads the keys, falling back to the defaults for anything missing or unreadable.
+    public init(defaults: UserDefaults) {
+        let fallback = SectionPlaybackSettings(insertedAds: .skip, promotions: .speedUp, speedUpRate: 2.0)
+        insertedAds = defaults.string(forKey: Self.insertedAdsKey).flatMap(SectionAction.init(rawValue:))
+            ?? fallback.insertedAds
+        promotions = defaults.string(forKey: Self.promotionsKey).flatMap(SectionAction.init(rawValue:))
+            ?? fallback.promotions
+        let rate = defaults.object(forKey: Self.speedUpRateKey) as? Double
+        speedUpRate = rate.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? fallback.speedUpRate
+    }
+}
+
+/// A section of the ad-free timeline with what to do there; built from promotions (inserted ads are session-time
+/// and handled with the ad map).
+public struct PlaybackSection: Equatable, Hashable, Sendable {
+    public let range: Range<TimeInterval>
+    public let action: SectionAction
+
+    public init(range: Range<TimeInterval>, action: SectionAction) {
+        self.range = range
+        self.action = action
+    }
+}
+
+public enum PlaybackSections {
+    /// Promotions (`hostReadAd`, `selfPromotion`) with the promotions action; `.play` drops them. Overlapping or
+    /// touching ranges merge into one section.
+    public static func promotions(
+        _ segments: [ListeningSegment], settings: SectionPlaybackSettings
+    ) -> [PlaybackSection] {
+        guard settings.promotions != .play else { return [] }
+        let ranges = segments
+            .filter { $0.kind == .hostReadAd || $0.kind == .selfPromotion }
+            .map { $0.start..<$0.end }
+        let merged = merge(ranges)
+        return merged.map { PlaybackSection(range: $0, action: settings.promotions) }
+    }
+
+    private static func merge(_ ranges: [Range<TimeInterval>]) -> [Range<TimeInterval>] {
+        var result = [Range<TimeInterval>]()
+        for range in ranges.sorted(by: { $0.lowerBound < $1.lowerBound }) {
+            if let last = result.last, range.lowerBound <= last.upperBound {
+                result[result.count - 1] = last.lowerBound..<max(last.upperBound, range.upperBound)
+            } else {
+                result.append(range)
+            }
+        }
+        return result
+    }
+}

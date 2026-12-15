@@ -1,0 +1,63 @@
+{
+  "feed": "vergecast",
+  "enclosure_url": "https://www.podtrac.com/pts/redirect.mp3/pdst.fm/e/pscrb.fm/rss/p/mgln.ai/e/257/traffic.megaphone.fm/VMP2945849493.mp3",
+  "chain": [
+    {
+      "status": 302,
+      "url": "https://www.podtrac.com/pts/redirect.mp3/pdst.fm/e/pscrb.fm/rss/p/mgln.ai/e/257/traffic.megaphone.fm/VMP2945849493.mp3"
+    },
+    {
+      "status": 302,
+      "url": "https://pdst.fm/e/pscrb.fm/rss/p/mgln.ai/e/257/traffic.megaphone.fm/VMP2945849493.mp3"
+    },
+    {
+      "status": 302,
+      "url": "https://pscrb.fm/rss/p/mgln.ai/e/257/traffic.megaphone.fm/VMP2945849493.mp3"
+    },
+    {
+      "status": 302,
+      "url": "https://mgln.ai/e/257/traffic.megaphone.fm/VMP2945849493.mp3"
+    },
+    {
+      "status": 302,
+      "url": "https://traffic.megaphone.fm/VMP2945849493.mp3"
+    },
+    {
+      "status": 200,
+      "url": "https://dcs-cached.megaphone.fm/VMP2945849493.mp3?key=REDACTED&request_event_id=REDACTED&session_id=REDACTED&timetoken=REDACTED"
+    }
+  ],
+  "final_url": "https://dcs-cached.megaphone.fm/VMP2945849493.mp3?key=REDACTED&request_event_id=REDACTED&session_id=REDACTED&timetoken=REDACTED",
+  "content_length": 107256168,
+  "headers": {
+    "x-megaphone-payload": "de53d192-f585-11f1-99ca-1ffe499c7579#1274260@ce430836-c3c7-11f0-8340-efa4fb5c478e",
+    "x-megaphone-payload-2": "de53d192-f585-11f1-99ca-1ffe499c7579#1274259#pre#1#72627#1e00888a-f586-11f1-9ab5-772c8ca91b29#false#false,#45420675#mid#1#44819338##true#true,#67888592#mid#2#67287255##true#true,#107256167#post#1#106654830##true#true@ce430836-c3c7-11f0-8340-efa4fb5c478e#160000#72627"
+  },
+  "expected": {
+    "spans": [
+      [
+        0,
+        72627
+      ],
+      [
+        1274260,
+        44819338
+      ],
+      [
+        45420676,
+        67287255
+      ],
+      [
+        67888593,
+        106654830
+      ]
+    ],
+    "episode_bytes": 104250521,
+    "span_start_bytes_hex": [
+      "49443303",
+      "fffba044",
+      "fffba064",
+      "fffba264"
+    ]
+  }
+}

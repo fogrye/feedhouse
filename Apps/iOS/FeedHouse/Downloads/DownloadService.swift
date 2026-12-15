@@ -16,6 +16,9 @@ final class DownloadService {
     @ObservationIgnored private let session: URLSession
     @ObservationIgnored let delegate: DownloadSessionDelegate
     @ObservationIgnored private var tasks: [EpisodeID: URLSessionDownloadTask] = [:]
+    /// Megaphone enclosures being resolved to their session before a transfer starts.
+    @ObservationIgnored private var resolutions: [EpisodeID: Task<Void, Never>] = [:]
+    @ObservationIgnored private let resolveMegaphone: MegaphoneResolution
     @ObservationIgnored private var generations: [EpisodeID: UInt64] = [:]
     @ObservationIgnored private var backgroundEventsCompletions: [() -> Void] = []
     @ObservationIgnored private var backgroundEventsFinished = false
@@ -32,7 +35,8 @@ final class DownloadService {
         library: LibraryStore,
         directory: URL? = nil,
         sessionConfiguration: URLSessionConfiguration? = nil,
-        freeBytes: (@Sendable () -> Int64)? = nil
+        freeBytes: (@Sendable () -> Int64)? = nil,
+        resolveMegaphone: @escaping MegaphoneResolution = MegaphoneSessions.live
     ) throws {
         let fileManager = FileManager.default
         let rootDirectory = try directory ?? fileManager
@@ -64,14 +68,17 @@ final class DownloadService {
         self.filesystem = filesystem
         self.freeBytesProvider = freeBytesProvider
         self.delegate = delegate
+        self.resolveMegaphone = resolveMegaphone
         self.session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
         storageSummary = StorageSummary(downloadedBytes: 0, freeBytes: 0)
         delegate.bind(self)
     }
 
     /// `allowsCellular: false` keeps the transfer waiting until Wi-Fi; automatic downloads use it for Wi-Fi only.
+    /// A Megaphone enclosure is resolved to its session first and the transfer downloads that session's file, whose
+    /// ad map is saved beside it; when resolving fails the enclosure itself downloads, with no map.
     func start(_ episode: StoredEpisode, allowsCellular: Bool = true) {
-        guard tasks[episode.id] == nil, episodeOperations[episode.id] == nil else { return }
+        guard tasks[episode.id] == nil, resolutions[episode.id] == nil, episodeOperations[episode.id] == nil else { return }
         if let localURL = localURL(for: episode.id), let metadata = library.downloads[episode.id] {
             publish(
                 episode.id,
@@ -90,19 +97,40 @@ final class DownloadService {
         }
 
         generations[episode.id, default: 0] &+= 1
-        var request = URLRequest(url: episode.enclosureURL)
+        let enclosure = episode.enclosureURL
+        guard MegaphoneResolver.mightBeMegaphone(enclosure) else {
+            begin(episode.id, from: enclosure, map: nil, allowsCellular: allowsCellular)
+            return
+        }
+        let episodeID = episode.id
+        let generation = generations[episodeID, default: 0]
+        publish(episodeID, state: .queued)
+        resolutions[episodeID] = Task { [weak self, resolveMegaphone] in
+            let session = await resolveMegaphone(enclosure)
+            // Cancelling or removing the download meanwhile moved the generation on.
+            guard let self, self.generations[episodeID] == generation else { return }
+            self.resolutions.removeValue(forKey: episodeID)
+            self.begin(episodeID, from: session?.sessionURL ?? enclosure, map: session?.map, allowsCellular: allowsCellular)
+        }
+        refreshStorageSummary()
+    }
+
+    private func begin(_ episodeID: EpisodeID, from url: URL, map: MegaphoneAdMap?, allowsCellular: Bool) {
+        var request = URLRequest(url: url)
         request.allowsCellularAccess = allowsCellular
         let task = session.downloadTask(with: request)
-        task.taskDescription = Self.taskDescription(for: episode.id)
-        tasks[episode.id] = task
-        publish(episode.id, state: .queued)
+        // The map travels with the transfer, which a background session can finish after the app was relaunched.
+        task.taskDescription = Self.taskDescription(for: episodeID, map: map)
+        tasks[episodeID] = task
+        publish(episodeID, state: .queued)
         task.resume()
-        publish(episode.id, state: .downloading(progress: 0))
+        publish(episodeID, state: .downloading(progress: 0))
         refreshStorageSummary()
     }
 
     func cancel(_ episodeID: EpisodeID) {
         generations[episodeID, default: 0] &+= 1
+        resolutions.removeValue(forKey: episodeID)?.cancel()
         tasks.removeValue(forKey: episodeID)?.cancel()
         publish(episodeID, state: .cancelled)
     }
@@ -144,6 +172,7 @@ final class DownloadService {
 
     func remove(_ episodeID: EpisodeID) async {
         generations[episodeID, default: 0] &+= 1
+        resolutions.removeValue(forKey: episodeID)?.cancel()
         tasks.removeValue(forKey: episodeID)?.cancel()
         await serialize(episodeID) { await self.removeFileAndMetadata(episodeID) }
     }
@@ -242,6 +271,11 @@ final class DownloadService {
     func completeBackgroundEvents(_ completion: @escaping () -> Void) {
         backgroundEventsCompletions.append(completion)
         completeBackgroundEventsIfReady()
+    }
+
+    /// The ad map saved with the episode's download; nil without a download, or for one made without a map.
+    func megaphoneMap(for episodeID: EpisodeID) -> MegaphoneAdMap? {
+        localURL(for: episodeID).flatMap(DownloadFilesystem.adMap(forFileAt:))
     }
 
     func localURL(for episodeID: EpisodeID) -> URL? {
@@ -380,9 +414,23 @@ final class DownloadService {
         let previousMetadata = library.downloads[episodeID]
         let committed: (relativePath: String, url: URL, byteCount: Int64)
         let ext = Self.fileExtension(enclosureURL: library.episode(id: episodeID)?.enclosureURL, mimeType: mimeType)
+        let adMap = Self.megaphoneMap(from: task?.taskDescription)
         do {
             committed = try await Task.detached { [filesystem] in
-                try filesystem.commit(stagedURL, fileExtension: ext)
+                let saved = try filesystem.commit(stagedURL, fileExtension: ext)
+                if let adMap {
+                    // The map describes the session's file; a file of another size isn't that session.
+                    if adMap.contentLength == saved.byteCount {
+                        do {
+                            try filesystem.writeAdMap(adMap, forFileAt: saved.url)
+                        } catch {
+                            Logger.downloads.error("ad map not saved: \(error.localizedDescription, privacy: .public)")
+                        }
+                    } else {
+                        Logger.downloads.notice("ad map dropped: the file is not the session it describes")
+                    }
+                }
+                return saved
             }.value
         } catch {
             if generations[episodeID] == generation {
@@ -601,19 +649,38 @@ final class DownloadService {
         return .persistence
     }
 
-    nonisolated static func taskDescription(for episodeID: EpisodeID) -> String {
+    /// `map` is the ad map of the Megaphone session the transfer downloads, carried after a `|`.
+    nonisolated static func taskDescription(for episodeID: EpisodeID, map: MegaphoneAdMap? = nil) -> String {
         let data = try? JSONEncoder().encode(episodeID)
-        return "feedhouse.download.\(data?.base64EncodedString() ?? "")"
+        var description = "\(taskDescriptionPrefix)\(data?.base64EncodedString() ?? "")"
+        if let map, let mapData = try? JSONEncoder().encode(map) {
+            description += "|\(mapData.base64EncodedString())"
+        }
+        return description
     }
+
+    private nonisolated static let taskDescriptionPrefix = "feedhouse.download."
 
     nonisolated static func episodeID(from taskDescription: String?) -> EpisodeID? {
         guard let taskDescription,
-              taskDescription.hasPrefix("feedhouse.download."),
-              let data = Data(base64Encoded: String(taskDescription.dropFirst("feedhouse.download.".count)))
+              taskDescription.hasPrefix(taskDescriptionPrefix),
+              let payload = taskDescription.dropFirst(taskDescriptionPrefix.count)
+                .split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false).first,
+              let data = Data(base64Encoded: String(payload))
         else {
             return nil
         }
         return try? JSONDecoder().decode(EpisodeID.self, from: data)
+    }
+
+    nonisolated static func megaphoneMap(from taskDescription: String?) -> MegaphoneAdMap? {
+        guard let taskDescription, taskDescription.hasPrefix(taskDescriptionPrefix),
+              let separator = taskDescription.firstIndex(of: "|"),
+              let data = Data(base64Encoded: String(taskDescription[taskDescription.index(after: separator)...]))
+        else {
+            return nil
+        }
+        return try? JSONDecoder().decode(MegaphoneAdMap.self, from: data)
     }
 
 }

@@ -1,9 +1,36 @@
 import Foundation
 import FeedHouseCore
 
-struct PlaybackEngineItem: Sendable {
+/// What the engine plays. With an `adMap` the file is a Megaphone session: the engine reports and accepts positions on
+/// the ad-free timeline and applies `insertedAdAction` to the inserted ads. `sections` are the episode's promotions
+/// on the ad-free timeline with what to do in each; playback speeds up in a section at `speedUpRate` or skips it.
+struct PlaybackEngineItem: Sendable, Equatable {
     let episodeID: EpisodeID
     let mediaURL: URL
+    let adMap: MegaphoneAdMap?
+    let sections: [PlaybackSection]
+    let insertedAdAction: SectionAction
+    let speedUpRate: Double
+
+    init(
+        episodeID: EpisodeID,
+        mediaURL: URL,
+        adMap: MegaphoneAdMap? = nil,
+        sections: [PlaybackSection] = [],
+        insertedAdAction: SectionAction = .skip,
+        speedUpRate: Double = 2
+    ) {
+        self.episodeID = episodeID
+        self.mediaURL = mediaURL
+        self.adMap = adMap
+        self.sections = sections
+        self.insertedAdAction = insertedAdAction
+        self.speedUpRate = speedUpRate
+    }
+
+    var sectionPlan: PlaybackSectionPlan {
+        PlaybackSectionPlan(sections: sections, insertedAds: insertedAdAction, speedUpRate: speedUpRate)
+    }
 }
 
 enum PlaybackEngineEvent: Sendable {
@@ -31,10 +58,15 @@ protocol PlaybackEngine: AnyObject {
     )
     func play(rate: Double)
     func pause()
+    /// The listener's speed. Inside a section that speeds up, playback runs at the larger of this and the plan's
+    /// speed-up rate, and goes back to this when it leaves.
     func setRate(_ rate: Double)
     func seek(to position: TimeInterval, identity: PlaybackIdentity, seekGeneration: UInt64)
     func stop()
     func currentPosition() -> TimeInterval?
+    /// Changes what the current item does in its sections without restarting playback. Where playback is now counts
+    /// as the listener's own choice: nothing is skipped or sped up until it reaches another section.
+    func updateSections(_ plan: PlaybackSectionPlan, identity: PlaybackIdentity)
 }
 
 @MainActor
@@ -50,6 +82,10 @@ final class ManualPlaybackEngine: PlaybackEngine {
 
     var eventHandler: (@MainActor (PlaybackEngineEvent) -> Void)?
     private(set) var commands: [Command] = []
+    /// Every item handed to `replaceCurrentItem`, in order.
+    private(set) var items: [PlaybackEngineItem] = []
+    /// Every plan handed to `updateSections` for the playing item, in order. Kept apart from `commands`.
+    private(set) var sectionUpdates: [PlaybackSectionPlan] = []
     private(set) var currentIdentity: PlaybackIdentity?
     private(set) var currentPositionValue: TimeInterval?
     private var automaticallyPrepare: Bool
@@ -74,6 +110,7 @@ final class ManualPlaybackEngine: PlaybackEngine {
     ) {
         currentIdentity = identity
         currentPositionValue = position
+        items.append(item)
         commands.append(.replace(identity, position: position, rate: rate, shouldPlay: shouldPlay))
         isPrepared = automaticallyPrepare
         pendingPlay = shouldPlay
@@ -115,6 +152,11 @@ final class ManualPlaybackEngine: PlaybackEngine {
 
     func currentPosition() -> TimeInterval? {
         currentPositionValue
+    }
+
+    func updateSections(_ plan: PlaybackSectionPlan, identity: PlaybackIdentity) {
+        guard identity == currentIdentity else { return }
+        sectionUpdates.append(plan)
     }
 
     func setCurrentPositionForTesting(_ position: TimeInterval) {

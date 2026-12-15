@@ -211,6 +211,8 @@ enum UITestFixtureCatalog {
                 PlaybackPreferences.headphoneControlsKey,
                 PlaybackPreferences.podcastRatesKey, PlaybackPreferences.learnsPodcastRatesKey,
                 PlaybackPreferences.podcastRateChoicesKey,
+                SectionPlaybackSettings.insertedAdsKey, SectionPlaybackSettings.promotionsKey,
+                SectionPlaybackSettings.speedUpRateKey,
                 GroupPreferences.groupsKey, GroupPreferences.dismissedSuggestionsKey,
                 GroupPreferences.dismissedBannersKey, GroupPreferences.planKey
             ] + CloudModelPreferences.keys {

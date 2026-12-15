@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import FeedHouseCore
 import OSLog
 
 @MainActor
@@ -18,6 +19,18 @@ final class AVPlayerPlaybackEngine: PlaybackEngine {
     private var pendingStartPosition: TimeInterval?
     private var pendingSeekGeneration: UInt64?
     private var timeObserver: Any?
+    /// The file's own timeline against the one reported: only a Megaphone session differs. Every conversion goes
+    /// through it.
+    private var timeline = PlaybackTimeline(map: nil)
+    /// The sections of the current item and what to do in them (`SectionCursor`). Where playback goes through them
+    /// is decided there; this class only reads the player's time at boundaries and does what the cursor answers.
+    private var plan = PlaybackSectionPlan()
+    private var cursor = SectionCursor(entries: [])
+    private var sectionObserver: Any?
+    /// Whether playback is inside a section it speeds up in. The player's rate is then `effectiveRate`.
+    private var isSpedUp = false
+    /// What a seek or the start landed on, applied once the player can: a skip, when the file opens with a section.
+    private var pendingReaction = SectionCursor.Reaction.none
     private var endObserver: NSObjectProtocol?
     private var interruptionObserver: NSObjectProtocol?
     private var statusObservation: NSKeyValueObservation?
@@ -95,13 +108,20 @@ final class AVPlayerPlaybackEngine: PlaybackEngine {
         pendingRate = rate
         didEmitPrepared = false
         emittedBuffering = nil
-        pendingStartPosition = position > 0 ? position : nil
+        timeline = PlaybackTimeline(map: item.adMap, insertedAds: item.insertedAdAction)
+        plan = item.sectionPlan
+        cursor = SectionCursor(entries: timeline.entries(for: plan))
+        pendingReaction = cursor.landed(at: timeline.session(adFree: position))
+        isSpedUp = pendingReaction.speedUp
+        // A mapped file that opens with an ad starts after it, so it needs a seek even from 0.
+        pendingStartPosition = position > 0 || timeline.session(adFree: 0) > 0 ? position : nil
         pendingSeekGeneration = nil
         seekToken &+= 1
         resumesAfterSeek = false
 
         let playerItem: AVPlayerItem
-        if let mediaCache, !item.mediaURL.isFileURL {
+        // A mapped session streams directly: the cache keys bytes by URL and a session's layout is its own.
+        if let mediaCache, !item.mediaURL.isFileURL, !timeline.isMapped {
             playerItem = AVPlayerItem(asset: mediaCache.asset(for: item.mediaURL))
             directFallbackURL = item.mediaURL
         } else {
@@ -109,6 +129,7 @@ final class AVPlayerPlaybackEngine: PlaybackEngine {
             directFallbackURL = nil
         }
         installItemObservers(for: playerItem, identity: identity)
+        installSectionObserver(for: playerItem)
         player.replaceCurrentItem(with: playerItem)
     }
 
@@ -122,6 +143,7 @@ final class AVPlayerPlaybackEngine: PlaybackEngine {
         resumesAfterSeek = false
         let playerItem = AVPlayerItem(url: url)
         installItemObservers(for: playerItem, identity: identity)
+        installSectionObserver(for: playerItem)
         player.replaceCurrentItem(with: playerItem)
     }
 
@@ -129,7 +151,7 @@ final class AVPlayerPlaybackEngine: PlaybackEngine {
         pendingAutoplay = true
         pendingRate = rate
         guard player.currentItem?.status == .readyToPlay, let identity else { return }
-        player.playImmediately(atRate: Float(rate))
+        player.playImmediately(atRate: Float(effectiveRate))
         eventHandler?(.transport(identity, isPlaying: true))
         updateBuffering()
     }
@@ -146,12 +168,28 @@ final class AVPlayerPlaybackEngine: PlaybackEngine {
     func setRate(_ rate: Double) {
         pendingRate = rate
         if player.rate != 0 {
-            player.rate = Float(rate)
+            player.rate = Float(effectiveRate)
+        }
+    }
+
+    /// The listener's speed, or the speed-up rate when that is faster and playback is in a section it speeds up in.
+    private var effectiveRate: Double {
+        isSpedUp ? max(pendingRate, plan.speedUpRate) : pendingRate
+    }
+
+    private func setSpeedUp(_ spedUp: Bool) {
+        guard isSpedUp != spedUp else { return }
+        isSpedUp = spedUp
+        if player.rate != 0 {
+            player.rate = Float(effectiveRate)
         }
     }
 
     func seek(to position: TimeInterval, identity: PlaybackIdentity, seekGeneration: UInt64) {
         guard self.identity == identity else { return }
+        // Where a seek lands is the listener's own choice: a section it lands inside is left alone.
+        pendingReaction = cursor.landed(at: timeline.session(adFree: position))
+        isSpedUp = pendingReaction.speedUp
         guard player.currentItem?.status == .readyToPlay else {
             pendingStartPosition = position
             pendingSeekGeneration = seekGeneration
@@ -163,19 +201,22 @@ final class AVPlayerPlaybackEngine: PlaybackEngine {
             resumesAfterSeek = true
             player.pause()
         }
-        player.seek(to: CMTime(seconds: position, preferredTimescale: 600)) { [weak self] finished in
+        seekPlayer(toAdFree: position) { [weak self] finished in
             Task { @MainActor [weak self] in
                 guard let self, self.identity == identity else { return }
                 // A newer seek cancels this one and resumes playback when it lands.
-                if token == self.seekToken, self.resumesAfterSeek {
-                    self.resumesAfterSeek = false
-                    if self.pendingAutoplay {
-                        // A paused seek lands before the new audio arrives; play() waits for it,
-                        // which reports buffering instead of silently "playing" an empty buffer.
-                        self.player.defaultRate = Float(self.pendingRate)
-                        self.player.play()
-                        self.updateBuffering()
+                if token == self.seekToken {
+                    if self.resumesAfterSeek {
+                        self.resumesAfterSeek = false
+                        if self.pendingAutoplay {
+                            // A paused seek lands before the new audio arrives; play() waits for it,
+                            // which reports buffering instead of silently "playing" an empty buffer.
+                            self.player.defaultRate = Float(self.effectiveRate)
+                            self.player.play()
+                            self.updateBuffering()
+                        }
                     }
+                    self.applyPendingReaction()
                 }
                 self.eventHandler?(.seekCompleted(identity, seekGeneration: seekGeneration, position: position, succeeded: finished))
             }
@@ -192,12 +233,28 @@ final class AVPlayerPlaybackEngine: PlaybackEngine {
         player.replaceCurrentItem(with: nil)
         directFallbackURL = nil
         identity = nil
+        isSpedUp = false
+        pendingReaction = .none
+        plan = PlaybackSectionPlan()
+        cursor = SectionCursor(entries: [])
     }
 
     func currentPosition() -> TimeInterval? {
         if let pendingStartPosition { return pendingStartPosition }
+        guard player.currentItem != nil else { return nil }
         let seconds = CMTimeGetSeconds(player.currentTime())
-        return seconds.isFinite ? seconds : nil
+        return seconds.isFinite ? timeline.adFree(session: seconds) : nil
+    }
+
+    /// `position` is on the reported timeline; the player is given the file's.
+    private func seekPlayer(toAdFree position: TimeInterval, completion: @escaping @Sendable (Bool) -> Void) {
+        let time = CMTime(seconds: timeline.session(adFree: position), preferredTimescale: 600)
+        if timeline.isMapped {
+            // Exact, so a seek out of an ad never lands inside it.
+            player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero, completionHandler: completion)
+        } else {
+            player.seek(to: time, completionHandler: completion)
+        }
     }
 
     private func configureAudioSession() {
@@ -214,12 +271,74 @@ final class AVPlayerPlaybackEngine: PlaybackEngine {
             forInterval: CMTime(seconds: 0.5, preferredTimescale: 600),
             queue: .main
         ) { [weak self] time in
-            let position = CMTimeGetSeconds(time)
+            let seconds = CMTimeGetSeconds(time)
             Task { @MainActor [weak self] in
                 guard let self, let identity = self.identity else { return }
-                self.eventHandler?(.time(identity, position))
+                self.eventHandler?(.time(identity, self.timeline.adFree(session: seconds)))
             }
         }
+    }
+
+    /// Sections are acted on as playback reaches them: boundaries at each section's start and at the end of each one
+    /// that speeds up; nothing polls. A skip is the engine's own seek, not one anyone asked for, so it reports
+    /// nothing; times reported meanwhile stay at the ad-free time of the cut.
+    private func installSectionObserver(for item: AVPlayerItem) {
+        removeSectionObserver()
+        let boundaries = cursor.boundaries
+        guard !boundaries.isEmpty else { return }
+        let times = boundaries.map { NSValue(time: CMTime(seconds: $0, preferredTimescale: 600)) }
+        sectionObserver = player.addBoundaryTimeObserver(forTimes: times, queue: .main) { [weak self, weak item] in
+            Task { @MainActor [weak self, weak item] in
+                guard let self, let item, self.player.currentItem === item else { return }
+                self.sectionBoundaryReached()
+            }
+        }
+    }
+
+    private func removeSectionObserver() {
+        if let sectionObserver {
+            player.removeTimeObserver(sectionObserver)
+            self.sectionObserver = nil
+        }
+    }
+
+    private func sectionBoundaryReached() {
+        let now = CMTimeGetSeconds(player.currentTime())
+        guard now.isFinite else { return }
+        let reaction = cursor.reached(at: now)
+        if let end = reaction.skipTo { skip(toSession: end) }
+        setSpeedUp(reaction.speedUp)
+    }
+
+    private func skip(toSession end: TimeInterval) {
+        player.seek(to: CMTime(seconds: end, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    /// The skip a seek or the start landed on, once the player is ready for it.
+    private func applyPendingReaction() {
+        let reaction = pendingReaction
+        pendingReaction = .none
+        if let end = reaction.skipTo { skip(toSession: end) }
+    }
+
+    func updateSections(_ plan: PlaybackSectionPlan, identity: PlaybackIdentity) {
+        guard self.identity == identity, plan != self.plan, let item = player.currentItem else { return }
+        self.plan = plan
+        timeline = PlaybackTimeline(map: timeline.map, insertedAds: plan.insertedAds)
+        cursor = SectionCursor(entries: timeline.entries(for: plan))
+        // Wherever playback is now is the listener's own place: only sections reached from here on apply.
+        if let pendingStartPosition {
+            pendingReaction = cursor.landed(at: timeline.session(adFree: pendingStartPosition))
+            isSpedUp = pendingReaction.speedUp
+        } else {
+            let playhead = CMTimeGetSeconds(player.currentTime())
+            if playhead.isFinite {
+                pendingReaction = cursor.landed(at: playhead)
+                applyPendingReaction()
+                setSpeedUp(false)
+            }
+        }
+        installSectionObserver(for: item)
     }
 
     private func installItemObservers(for item: AVPlayerItem, identity: PlaybackIdentity) {
@@ -272,14 +391,14 @@ final class AVPlayerPlaybackEngine: PlaybackEngine {
         guard self.identity == identity, !didEmitPrepared else { return }
         didEmitPrepared = true
         let seconds = CMTimeGetSeconds(item.duration)
-        let duration = seconds.isFinite && seconds > 0 ? seconds : nil
+        let duration = seconds.isFinite && seconds > 0 ? timeline.adFree(session: seconds) : nil
         eventHandler?(.prepared(identity, duration: duration))
         guard let start = pendingStartPosition else {
             startIfPending(identity: identity)
             return
         }
         let seekGeneration = pendingSeekGeneration
-        player.seek(to: CMTime(seconds: start, preferredTimescale: 600)) { [weak self] finished in
+        seekPlayer(toAdFree: start) { [weak self] finished in
             Task { @MainActor [weak self] in
                 guard let self, self.identity == identity, self.player.currentItem === item else { return }
                 self.pendingStartPosition = nil
@@ -295,8 +414,9 @@ final class AVPlayerPlaybackEngine: PlaybackEngine {
     }
 
     private func startIfPending(identity: PlaybackIdentity) {
+        applyPendingReaction()
         if pendingAutoplay {
-            player.playImmediately(atRate: Float(pendingRate))
+            player.playImmediately(atRate: Float(effectiveRate))
             eventHandler?(.transport(identity, isPlaying: true))
             updateBuffering()
         } else {
@@ -318,6 +438,7 @@ final class AVPlayerPlaybackEngine: PlaybackEngine {
     }
 
     private func resetItemObservers() {
+        removeSectionObserver()
         statusObservation?.invalidate()
         statusObservation = nil
         bufferObservation?.invalidate()

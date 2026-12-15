@@ -70,8 +70,33 @@ struct DownloadFilesystem: Sendable {
         return staged
     }
 
+    /// Removes the file and its Megaphone ad map, if it has one.
     func discard(_ url: URL) {
         try? FileManager.default.removeItem(at: url)
+        try? FileManager.default.removeItem(at: Self.adMapURL(forFileAt: url))
+    }
+
+    // MARK: Megaphone ad map sidecar
+
+    static let adMapSuffix = ".admap.json"
+
+    /// Where the ad map of the session saved at `url` lives: next to it, so it is staged, restored and removed with it.
+    static func adMapURL(forFileAt url: URL) -> URL {
+        URL(fileURLWithPath: url.path + adMapSuffix)
+    }
+
+    /// The ad map saved with the download at `url`; nil for a download without one, or an unreadable one.
+    static func adMap(forFileAt url: URL) -> MegaphoneAdMap? {
+        guard let data = try? Data(contentsOf: adMapURL(forFileAt: url)) else { return nil }
+        return try? JSONDecoder().decode(MegaphoneAdMap.self, from: data)
+    }
+
+    func writeAdMap(_ map: MegaphoneAdMap, forFileAt url: URL) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let sidecar = Self.adMapURL(forFileAt: url)
+        try encoder.encode(map).write(to: sidecar, options: .atomic)
+        Self.excludeFromBackup(sidecar)
     }
 
     func commit(_ stagedURL: URL, fileExtension: String) throws -> (relativePath: String, url: URL, byteCount: Int64) {
@@ -85,17 +110,35 @@ struct DownloadFilesystem: Sendable {
 
     func stageRemoval(of url: URL) throws -> URL {
         let staged = removalDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("removing")
-        try FileManager.default.moveItem(at: url, to: staged)
+        let sidecar = Self.adMapURL(forFileAt: url)
+        let hasSidecar = FileManager.default.fileExists(atPath: sidecar.path)
+        if hasSidecar {
+            try FileManager.default.moveItem(at: sidecar, to: Self.adMapURL(forFileAt: staged))
+        }
+        do {
+            try FileManager.default.moveItem(at: url, to: staged)
+        } catch {
+            if hasSidecar { try? FileManager.default.moveItem(at: Self.adMapURL(forFileAt: staged), to: sidecar) }
+            throw error
+        }
         return staged
     }
 
     func rollbackRemoval(from staged: URL, to original: URL) {
         // Keep the mapping unchanged when restoration fails; a missing file is not playable.
         try? FileManager.default.moveItem(at: staged, to: original)
+        let stagedSidecar = Self.adMapURL(forFileAt: staged)
+        if FileManager.default.fileExists(atPath: stagedSidecar.path) {
+            try? FileManager.default.moveItem(at: stagedSidecar, to: Self.adMapURL(forFileAt: original))
+        }
     }
 
     func remove(_ url: URL) throws {
         try FileManager.default.removeItem(at: url)
+        let sidecar = Self.adMapURL(forFileAt: url)
+        if FileManager.default.fileExists(atPath: sidecar.path) {
+            try FileManager.default.removeItem(at: sidecar)
+        }
     }
 
     func downloadedBytes(_ downloads: [EpisodeID: DownloadMetadata]) -> Int64 {
@@ -111,8 +154,15 @@ struct DownloadFilesystem: Sendable {
         return [filesDirectory, stagingDirectory, removalDirectory].flatMap { directory in
             (try? FileManager.default.contentsOfDirectory(
                 at: directory, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]
-            ))?.filter { !referenced.contains($0.standardizedFileURL) && isRegularFile(at: $0) } ?? []
+            ))?.filter { !referenced.contains($0.standardizedFileURL) && isRegularFile(at: $0) && !isAdMapOfExistingFile($0) }
+                ?? []
         }.sorted { $0.path < $1.path }
+    }
+
+    /// A sidecar belongs to the file it sits next to and is listed, removed and kept with it.
+    private func isAdMapOfExistingFile(_ url: URL) -> Bool {
+        guard url.lastPathComponent.hasSuffix(Self.adMapSuffix) else { return false }
+        return FileManager.default.fileExists(atPath: String(url.path.dropLast(Self.adMapSuffix.count)))
     }
 
     func reconcile(downloads: [EpisodeID: DownloadMetadata]) -> DownloadReconciliation {

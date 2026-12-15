@@ -25,6 +25,29 @@ final class PlaybackController {
     /// Without a queue ordering (tests, previews), whether the current episode came from Up Next, for this session
     /// only.
     private var currentStartedFromUpNext = false
+    /// Finds the Megaphone session behind a streamed enclosure before the engine gets it.
+    private let resolveMegaphone: MegaphoneResolution
+    /// Sessions found this run, so playing an episode again doesn't repeat the redirect chain. One that stopped
+    /// working is dropped when its item fails.
+    private var megaphoneSessions: [EpisodeID: MegaphoneSession] = [:]
+    /// The session the engine's current item streams; nil for downloads and everything that isn't a Megaphone stream.
+    private var itemSession: MegaphoneSession?
+    /// A failed session is resolved again once per started item.
+    private var didRetryMegaphone = false
+    private var itemLoad: Task<Void, Never>?
+    /// Where the item starts while its session is still being found; the engine holds nothing until then.
+    private var pendingItemPosition: TimeInterval?
+    /// Where the episodes' promotions come from, and the listener's settings for them. The engine acts on both; this
+    /// class only hands them over, at each item and whenever either changes.
+    private let segmentStore: SegmentStore
+    private let defaults: UserDefaults
+    private var sectionSettings: SectionPlaybackSettings
+    /// The segments of the engine's current item, as known so far.
+    private var itemSegments: [ListeningSegment] = []
+    /// What the engine was last given for the current item.
+    private var appliedSectionPlan = PlaybackSectionPlan()
+    private var segmentsLoad: Task<Void, Never>?
+    private nonisolated(unsafe) var settingsObserver: NSObjectProtocol?
     private var queue = QueueState<EpisodeID>() {
         didSet {
             // Every path that changes the queue (actions, restore, adopting the Watch's session) ends up ordered by
@@ -101,7 +124,10 @@ final class PlaybackController {
         engine: any PlaybackEngine,
         statistics: ListeningStatistics = ListeningStatistics(),
         defaultRate: @escaping (EpisodeID) -> Double = { _ in 1 },
-        now: @escaping () -> Date = Date.init
+        now: @escaping () -> Date = Date.init,
+        resolveMegaphone: @escaping MegaphoneResolution = MegaphoneSessions.live,
+        segmentStore: SegmentStore = SegmentStore(),
+        defaults: UserDefaults = .standard
     ) {
         self.library = library
         self.defaultRate = defaultRate
@@ -110,6 +136,10 @@ final class PlaybackController {
         self.engine = engine
         self.listeningStatistics = statistics
         self.now = now
+        self.resolveMegaphone = resolveMegaphone
+        self.segmentStore = segmentStore
+        self.defaults = defaults
+        self.sectionSettings = SectionPlaybackSettings(defaults: defaults)
         engine.eventHandler = { [weak self] event in
             self?.receive(event)
         }
@@ -151,7 +181,18 @@ final class PlaybackController {
         }
         scheduleSleepTask()
         bindListeningStateChanges()
+        // The listener's settings for ads and promotions apply to what is playing as soon as they change.
+        settingsObserver = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification, object: defaults, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.sectionSettingsMayHaveChanged() }
+        }
     }
+
+    deinit {
+        if let settingsObserver { NotificationCenter.default.removeObserver(settingsObserver) }
+    }
+
     func bindListeningStateChanges() {
         library.onListeningStateChanged = { [weak self] change in
             self?.handleListeningChange(change)
@@ -268,10 +309,10 @@ final class PlaybackController {
         statisticsCheckpoint()
         listeningStatistics.suspendForSeek()
         let generation = seekState.beginUser(paused: state == .paused)
-        engine.seek(
+        seekEngine(
             to: ProgressRules.clampedPosition(target, duration: duration),
             identity: identity,
-            seekGeneration: generation
+            generation: generation
         )
         publish()
     }
@@ -633,14 +674,10 @@ final class PlaybackController {
         }
         publish()
         guard let identity else { return }
+        didRetryMegaphone = false
+        cancelItemLoad()
         if !replay {
-            engine.replaceCurrentItem(
-                with: PlaybackEngineItem(episodeID: source.episodeID, mediaURL: source.mediaURL),
-                identity: identity,
-                position: self.position,
-                rate: rate,
-                shouldPlay: shouldPlay
-            )
+            loadItem(source, identity: identity, position: self.position)
         }
         if !restoring { persist() }
     }
@@ -696,7 +733,7 @@ final class PlaybackController {
                 // One rewind per long pause; pausing before the seek lands starts a new one.
                 pausedAt = nil
                 if preparedIdentity != identity { state = .loading }
-                engine.seek(to: target, identity: identity, seekGeneration: generation)
+                seekEngine(to: target, identity: identity, generation: generation)
                 publish()
                 return
             }
@@ -855,6 +892,19 @@ final class PlaybackController {
     private func handleFailure(identity eventIdentity: PlaybackIdentity, failure playbackFailure: PlaybackFailure) {
         guard isCurrent(eventIdentity) else { return }
         Logger.playback.error("failed: \(String(describing: playbackFailure), privacy: .private)")
+        if itemSession != nil, let current {
+            // Whatever happens next, the failed session isn't played again.
+            megaphoneSessions[current.episodeID] = nil
+            if !didRetryMegaphone {
+                // The session has probably expired: find a new one and carry on from the same ad-free position.
+                didRetryMegaphone = true
+                Logger.playback.notice("megaphone session failed, resolving again")
+                state = shouldAutoplay ? .loading : .paused
+                publish()
+                loadItem(current, identity: eventIdentity, position: position, freshSession: true)
+                return
+            }
+        }
         statisticsCheckpoint()
         state = .failed
         statisticsCheckpoint()
@@ -1012,6 +1062,7 @@ final class PlaybackController {
         sleepTask?.cancel()
         sleepTask = nil
         clockRevision &+= 1
+        cancelItemLoad()
         engine.stop()
         scheduleSelection(nil, replay: false, generation: itemGeneration)
         persist()
@@ -1166,7 +1217,7 @@ final class PlaybackController {
         publish()
         guard let identity else { return }
         let generation = seekState.beginListeningReset(resumeAfterSeek: wasPlaying)
-        engine.seek(to: target, identity: identity, seekGeneration: generation)
+        seekEngine(to: target, identity: identity, generation: generation)
     }
 
     private func statisticsCheckpoint(position: TimeInterval? = nil) {
@@ -1221,16 +1272,7 @@ final class PlaybackController {
                     if result.didReachEnd { self.didReachEnd = true }
                     if let deferredReplaySource, let identity = self.identity {
                         self.pendingReplayGeneration = nil
-                        self.engine.replaceCurrentItem(
-                            with: PlaybackEngineItem(
-                                episodeID: deferredReplaySource.episodeID,
-                                mediaURL: deferredReplaySource.mediaURL
-                            ),
-                            identity: identity,
-                            position: result.position,
-                            rate: self.rate,
-                            shouldPlay: self.shouldAutoplay
-                        )
+                        self.loadItem(deferredReplaySource, identity: identity, position: result.position)
                     }
                 }
                 return result
@@ -1357,10 +1399,13 @@ final class PlaybackController {
     /// Streams the playing episode in full and the next Up Next episodes ahead of time; downloads need neither.
     private func updateMediaCachePlan() {
         guard let mediaCache else { return }
-        let streamed = current.map(\.mediaURL).flatMap { $0.isFileURL ? nil : $0 }
+        // A Megaphone enclosure has a session of its own per play; caching its bytes under the enclosure's URL
+        // would be another session's layout, and a mapped session streams around the cache.
+        let streamed = current.map(\.mediaURL).flatMap { $0.isFileURL || MegaphoneResolver.mightBeMegaphone($0) ? nil : $0 }
         let upcoming = queue.upcoming.lazy
             .filter { self.downloads?.localURL(for: $0) == nil }
             .compactMap { self.library.episode(id: $0)?.enclosureURL }
+            .filter { !MegaphoneResolver.mightBeMegaphone($0) }
             .prefix(MediaCache.preloadedEpisodeCount)
         mediaCache.updatePlan(
             current: streamed,
@@ -1395,6 +1440,125 @@ final class PlaybackController {
             podcastTitle: podcast?.title ?? episode.author ?? "",
             artworkURL: episode.artworkURL ?? podcast?.artworkURL
         )
+    }
+
+    /// Hands the engine the item for `source`. A stream whose enclosure may be a Megaphone one is resolved to its
+    /// session first (nothing plays meanwhile) and plays that session with its ad map; a download plays with the map
+    /// saved beside it. Without a map the engine plays the enclosure as it always did. `freshSession` skips the
+    /// sessions found earlier.
+    private func loadItem(
+        _ source: PlaybackSource, identity: PlaybackIdentity, position: TimeInterval, freshSession: Bool = false
+    ) {
+        cancelItemLoad()
+        guard !source.mediaURL.isFileURL, MegaphoneResolver.mightBeMegaphone(source.mediaURL) else {
+            handOver(source, session: nil, identity: identity, position: position)
+            return
+        }
+        if !freshSession, let session = megaphoneSessions[source.episodeID] {
+            handOver(source, session: session, identity: identity, position: position)
+            return
+        }
+        // Silences what played before; seeks made until the session is found move pendingItemPosition.
+        engine.stop()
+        pendingItemPosition = position
+        let resolve = resolveMegaphone
+        itemLoad = Task { [weak self] in
+            let session = await resolve(source.mediaURL)
+            guard let self, !Task.isCancelled, self.identity == identity else { return }
+            self.itemLoad = nil
+            let start = self.pendingItemPosition ?? position
+            self.pendingItemPosition = nil
+            if let session {
+                self.megaphoneSessions[source.episodeID] = session
+            } else if freshSession {
+                // The session that was playing failed and no new one can be found.
+                self.handleFailure(identity: identity, failure: .unavailable)
+                return
+            }
+            self.handOver(source, session: session, identity: identity, position: start)
+        }
+    }
+
+    private func handOver(
+        _ source: PlaybackSource, session: MegaphoneSession?, identity: PlaybackIdentity, position: TimeInterval
+    ) {
+        itemSession = session
+        // Segments already known (this run's, or kept from an earlier one) go with the item; the rest follow when
+        // they arrive, without restarting playback.
+        itemSegments = library.episode(id: source.episodeID).flatMap(segmentStore.cachedSegments(for:)) ?? []
+        let plan = sectionPlan(for: itemSegments)
+        appliedSectionPlan = plan
+        let item = session.map {
+            PlaybackEngineItem(
+                episodeID: source.episodeID, mediaURL: $0.sessionURL, adMap: $0.map,
+                sections: plan.sections, insertedAdAction: plan.insertedAds, speedUpRate: plan.speedUpRate
+            )
+        } ?? PlaybackEngineItem(
+            episodeID: source.episodeID,
+            mediaURL: source.mediaURL,
+            adMap: source.mediaURL.isFileURL ? downloads?.megaphoneMap(for: source.episodeID) : nil,
+            sections: plan.sections,
+            insertedAdAction: plan.insertedAds,
+            speedUpRate: plan.speedUpRate
+        )
+        engine.replaceCurrentItem(with: item, identity: identity, position: position, rate: rate, shouldPlay: shouldAutoplay)
+        loadSegments(for: source.episodeID, identity: identity)
+    }
+
+    private func sectionPlan(for segments: [ListeningSegment]) -> PlaybackSectionPlan {
+        PlaybackSectionPlan(
+            sections: PlaybackSections.promotions(segments, settings: sectionSettings),
+            insertedAds: sectionSettings.insertedAds,
+            speedUpRate: sectionSettings.speedUpRate
+        )
+    }
+
+    /// Fetches the episode's segments when they aren't known yet, and hands the engine what changed.
+    private func loadSegments(for episodeID: EpisodeID, identity: PlaybackIdentity) {
+        segmentsLoad?.cancel()
+        segmentsLoad = nil
+        guard let episode = library.episode(id: episodeID), episode.segmentsURL != nil else { return }
+        segmentsLoad = Task { [weak self, segmentStore] in
+            let segments = await segmentStore.segments(for: episode)
+            guard let self, !Task.isCancelled, self.identity == identity, self.itemSegments != segments else { return }
+            self.itemSegments = segments
+            self.applySectionPlan()
+        }
+    }
+
+    private func sectionSettingsMayHaveChanged() {
+        let updated = SectionPlaybackSettings(defaults: defaults)
+        guard updated != sectionSettings else { return }
+        sectionSettings = updated
+        applySectionPlan()
+    }
+
+    private func applySectionPlan() {
+        guard let identity else { return }
+        let plan = sectionPlan(for: itemSegments)
+        guard plan != appliedSectionPlan else { return }
+        appliedSectionPlan = plan
+        engine.updateSections(plan, identity: identity)
+    }
+
+    private func cancelItemLoad() {
+        itemLoad?.cancel()
+        itemLoad = nil
+        pendingItemPosition = nil
+        itemSession = nil
+        segmentsLoad?.cancel()
+        segmentsLoad = nil
+    }
+
+    /// While the item's session is still being found the engine has nothing to seek; the seek lands at once and the
+    /// item starts there.
+    private func seekEngine(to target: TimeInterval, identity: PlaybackIdentity, generation: UInt64) {
+        guard pendingItemPosition != nil else {
+            engine.seek(to: target, identity: identity, seekGeneration: generation)
+            return
+        }
+        pendingItemPosition = target
+        receive(.seekCompleted(identity, seekGeneration: generation, position: target, succeeded: true))
     }
 
     private func source(for episodeID: EpisodeID) -> PlaybackSource? {

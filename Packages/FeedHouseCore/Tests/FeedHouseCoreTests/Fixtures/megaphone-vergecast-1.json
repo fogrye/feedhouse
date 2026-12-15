@@ -1,0 +1,63 @@
+{
+  "feed": "vergecast",
+  "enclosure_url": "https://www.podtrac.com/pts/redirect.mp3/pdst.fm/e/pscrb.fm/rss/p/mgln.ai/e/257/traffic.megaphone.fm/VMP7426545367.mp3",
+  "chain": [
+    {
+      "status": 302,
+      "url": "https://www.podtrac.com/pts/redirect.mp3/pdst.fm/e/pscrb.fm/rss/p/mgln.ai/e/257/traffic.megaphone.fm/VMP7426545367.mp3"
+    },
+    {
+      "status": 302,
+      "url": "https://pdst.fm/e/pscrb.fm/rss/p/mgln.ai/e/257/traffic.megaphone.fm/VMP7426545367.mp3"
+    },
+    {
+      "status": 302,
+      "url": "https://pscrb.fm/rss/p/mgln.ai/e/257/traffic.megaphone.fm/VMP7426545367.mp3"
+    },
+    {
+      "status": 302,
+      "url": "https://mgln.ai/e/257/traffic.megaphone.fm/VMP7426545367.mp3"
+    },
+    {
+      "status": 302,
+      "url": "https://traffic.megaphone.fm/VMP7426545367.mp3"
+    },
+    {
+      "status": 200,
+      "url": "https://dcs-cached.megaphone.fm/VMP7426545367.mp3?key=REDACTED&request_event_id=REDACTED&session_id=REDACTED&timetoken=REDACTED"
+    }
+  ],
+  "final_url": "https://dcs-cached.megaphone.fm/VMP7426545367.mp3?key=REDACTED&request_event_id=REDACTED&session_id=REDACTED&timetoken=REDACTED",
+  "content_length": 46284874,
+  "headers": {
+    "x-megaphone-payload": "4db78cac-d968-11f1-895b-77cf9a841576#46284874,50542628-d968-11f1-8603-336fbd4b2ef7#40882230@4ccbe688-6e7b-11f1-94bf-9f79ba133458",
+    "x-megaphone-payload-2": "4db78cac-d968-11f1-895b-77cf9a841576#546555#pre#1#61201#4e73cf8e-d968-11f1-aaeb-8be444625967#false#false,4db78cac-d968-11f1-895b-77cf9a841576#21393837#mid#1#20410589#4f065700-d968-11f1-bf71-fb8506dee0a4#false#false,50542628-d968-11f1-8603-336fbd4b2ef7#40882229#mid#2#39898981#50ede196-d968-11f1-8040-433e0776fc56#false#false,4db78cac-d968-11f1-895b-77cf9a841576#46284873#post#1#45848107#4f8e813e-d968-11f1-a473-bfbb35e064b8#false#false@4ccbe688-6e7b-11f1-94bf-9f79ba133458#160000#61201"
+  },
+  "expected": {
+    "spans": [
+      [
+        0,
+        61201
+      ],
+      [
+        546556,
+        20410589
+      ],
+      [
+        21393838,
+        39898981
+      ],
+      [
+        40882230,
+        45848107
+      ]
+    ],
+    "episode_bytes": 43396254,
+    "span_start_bytes_hex": [
+      "49443303",
+      "fffba064",
+      "fffba064",
+      "fffba064"
+    ]
+  }
+}

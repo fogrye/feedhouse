@@ -121,22 +121,25 @@ final class TranscriptService {
         }
     }
 
-    /// Transcribes the episode's downloaded audio on the device.
+    /// Transcribes the episode's downloaded audio on the device. For a Megaphone session the engines time cues on
+    /// the file's own audio, ads included; the saved cues are on the ad-free timeline like everything else.
     func transcribe(_ episode: StoredEpisode, audioURL: URL) {
         let episodeID = episode.id
         guard tasks[episodeID] == nil else { return }
         let store = store
         let transcriber = transcriber
+        let adMap = DownloadFilesystem.adMap(forFileAt: audioURL)
         run(episodeID, initialState: .preparingModel(fraction: nil)) { report in
-            let document = try await transcriber.transcribe(
+            var document = try await transcriber.transcribe(
                 audioURL: audioURL,
                 language: episode.language,
-                duration: episode.duration
+                duration: adMap?.sessionDuration ?? episode.duration
             ) { phase in
                 Task { @MainActor in report(phase) }
             } note: { message in
                 Task { @MainActor in Diagnostics.log(.transcripts, message) }
             }
+            if let adMap { document = document.onAdFreeTimeline(of: adMap) }
             try store.save(document, for: episodeID)
             return document
         }

@@ -1,0 +1,63 @@
+{
+  "feed": "waveform",
+  "enclosure_url": "https://www.podtrac.com/pts/redirect.mp3/pdst.fm/e/pscrb.fm/rss/p/mgln.ai/e/257/traffic.megaphone.fm/VMP6538186128.mp3",
+  "chain": [
+    {
+      "status": 302,
+      "url": "https://www.podtrac.com/pts/redirect.mp3/pdst.fm/e/pscrb.fm/rss/p/mgln.ai/e/257/traffic.megaphone.fm/VMP6538186128.mp3"
+    },
+    {
+      "status": 302,
+      "url": "https://pdst.fm/e/pscrb.fm/rss/p/mgln.ai/e/257/traffic.megaphone.fm/VMP6538186128.mp3"
+    },
+    {
+      "status": 302,
+      "url": "https://pscrb.fm/rss/p/mgln.ai/e/257/traffic.megaphone.fm/VMP6538186128.mp3"
+    },
+    {
+      "status": 302,
+      "url": "https://mgln.ai/e/257/traffic.megaphone.fm/VMP6538186128.mp3"
+    },
+    {
+      "status": 302,
+      "url": "https://traffic.megaphone.fm/VMP6538186128.mp3"
+    },
+    {
+      "status": 200,
+      "url": "https://dcs-cached.megaphone.fm/VMP6538186128.mp3?key=REDACTED&request_event_id=REDACTED&session_id=REDACTED&timetoken=REDACTED"
+    }
+  ],
+  "final_url": "https://dcs-cached.megaphone.fm/VMP6538186128.mp3?key=REDACTED&request_event_id=REDACTED&session_id=REDACTED&timetoken=REDACTED",
+  "content_length": 121611370,
+  "headers": {
+    "x-megaphone-payload": "72bcd5fc-c1c6-11f1-80e9-e7879ca6e12d#47202098,e9c78610-d7a1-11f1-9039-db27688d5fc4#89488073,398ef0be-d70e-11f1-89b1-e3e6a28546bf#90561183,5abaf47a-d968-11f1-8941-432828302dfb#91458750,de53d192-f585-11f1-99ca-1ffe499c7579#1245397,f7d7871e-e805-11f0-a99b-4febef04738a#44524025,76867242-c32e-11f1-ad5a-d3f05022cd3c#45716776@82ade53e-b5cc-11f0-92f1-173f38d73dcf",
+    "x-megaphone-payload-2": "de53d192-f585-11f1-99ca-1ffe499c7579#1245396#pre#1#43764#1e00888a-f586-11f1-9ab5-772c8ca91b29#false#false,#1846734#pre#2#1245397##true#true,#1846734#pre#3#1846735###,f7d7871e-e805-11f0-a99b-4febef04738a#44524024#mid#1#43267535#f7e610fe-e805-11f0-a99b-dbd468477cdd#false#false,76867242-c32e-11f1-ad5a-d3f05022cd3c#45716775#mid#2#44524025#795253ce-c32e-11f1-93b1-9b18c99d3106#false#false,72bcd5fc-c1c6-11f1-80e9-e7879ca6e12d#47202097#mid#3#45716776#7344ea6e-c1c6-11f1-bc07-9365229444f1#false#false,e9c78610-d7a1-11f1-9039-db27688d5fc4#89488072#mid#4#88497510#ea5f7466-d7a1-11f1-95f7-b347682aa6aa#false#false,398ef0be-d70e-11f1-89b1-e3e6a28546bf#90561182#mid#5#89488073#3ca1fac6-d70e-11f1-86bb-5718aba5aeee#false#false,5abaf47a-d968-11f1-8941-432828302dfb#91458749#mid#6#90561183#5b50f506-d968-11f1-8343-8fb9832c5367#false#false,#121611369#post#1#121010032##true#true,#121611369#post#2#121611370###@82ade53e-b5cc-11f0-92f1-173f38d73dcf#160000#43764"
+  },
+  "expected": {
+    "spans": [
+      [
+        0,
+        43764
+      ],
+      [
+        1846735,
+        43267535
+      ],
+      [
+        47202098,
+        88497510
+      ],
+      [
+        91458750,
+        121010032
+      ]
+    ],
+    "episode_bytes": 112311258,
+    "span_start_bytes_hex": [
+      "49443303",
+      "fffba064",
+      "fffba044",
+      "fffba264"
+    ]
+  }
+}

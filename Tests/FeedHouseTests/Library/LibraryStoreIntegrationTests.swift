@@ -245,6 +245,50 @@ final class LibraryStoreIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testV11StoreOpensUnderV12KeepingEpisodesAndTakingSegmentsURLs() async throws {
+        do {
+            let schema = Schema(versionedSchema: SchemaV11.self)
+            let configuration = ModelConfiguration("Library", schema: schema, url: storeURL, cloudKitDatabase: .none)
+            let container = try ModelContainer(for: schema, configurations: [configuration])
+            let context = ModelContext(container)
+            context.insert(SchemaV8.StoredPodcastRecord(
+                feedID: "v11-feed", requestedURL: "https://example.com/v11.xml",
+                effectiveURL: "https://example.com/v11.xml", title: "Retained Podcast",
+                author: nil, podcastDescription: nil, artworkURL: nil, followedOrder: 0
+            ))
+            let episode = SchemaV11.StoredEpisodeRecord()
+            episode.stableID = "8:v11-feede1"
+            episode.feedID = "v11-feed"
+            episode.guid = "e1"
+            episode.title = "Retained episode"
+            episode.enclosureURL = "https://example.com/v11/e1.mp3"
+            episode.progress = 5
+            context.insert(episode)
+            try context.save()
+        }
+
+        let migrated = try await LibraryStore.open(storeURL: storeURL)
+        let stored = try XCTUnwrap(migrated.allEpisodes.first)
+        XCTAssertEqual(stored.title, "Retained episode")
+        XCTAssertEqual(stored.progress, 5)
+        XCTAssertNil(stored.segmentsURL)
+        let url = URL(string: "https://example.com/v11.xml")!
+        let segments = URL(string: "https://example.com/v11/e1.json")!
+        _ = try await migrated.commitFeedRefresh(
+            feedID: stored.id.feedID,
+            outcome: .modified(Podcast(
+                requestedURL: url, effectiveURL: url, title: "Retained Podcast",
+                episodes: [Episode(guid: "e1", title: "Retained episode",
+                                   enclosureURL: URL(string: "https://example.com/v11/e1.mp3")!,
+                                   segmentsURL: segments)]
+            ), FeedResponseMetadata()),
+            at: Date(), alertsAuthorized: false
+        )
+        let reopened = try await LibraryStore.open(storeURL: storeURL)
+        XCTAssertEqual(reopened.episode(id: stored.id)?.segmentsURL, segments)
+    }
+
+    @MainActor
     func testHistoricalV5StoreMigratesFromPreV6BinaryFixture() async throws {
         let fixture = try XCTUnwrap(
             Bundle(for: LibraryStoreIntegrationTests.self)

@@ -31,6 +31,35 @@ final class WatchPlayer {
     @ObservationIgnored private var hasReadyPosition = false
     /// Seek target requested before the item was ready; re-applied at `.readyToPlay` until a seek lands.
     @ObservationIgnored private var pendingSeek: TimeInterval?
+    /// Megaphone: the ad layout of the installed item. While it is set the engine runs on the session file's
+    /// timeline and everything this player reports, accepts or saves (position, duration, seeks, checkpoints,
+    /// handoffs) is on the ad-free timeline; inserted ads get the Settings action (skip, speed up or play).
+    @ObservationIgnored private var adMap: MegaphoneAdMap?
+    /// What to do in inserted ads and promotions, read when an item is installed.
+    @ObservationIgnored private var sectionSettings = SectionPlaybackSettings(defaults: .standard)
+    /// A section to act on, on the engine's timeline.
+    private struct WatchSection: Hashable {
+        let range: Range<TimeInterval>
+        let action: SectionAction
+    }
+    /// Every installed section with an action, inserted ads and promotions.
+    @ObservationIgnored private var sections: [WatchSection] = []
+    /// Boundary observers (start, and end for speed up) of the inserted ads, apart from those of the promotions
+    /// and from `firstAudioObserver`.
+    @ObservationIgnored private var adObservers: [Any] = []
+    /// Boundary observers of the promotions, installed once their segments are loaded.
+    @ObservationIgnored private var promotionObservers: [Any] = []
+    @ObservationIgnored private var promotionsTask: Task<Void, Never>?
+    @ObservationIgnored private let segments = WatchSegmentLoader()
+    /// Sections playback is inside of at a sped-up rate.
+    @ObservationIgnored private var activeSpeedUps: Set<WatchSection> = []
+    /// The section the last seek landed in: playback didn't reach it naturally, so it is left alone.
+    @ObservationIgnored private var respectedSection: WatchSection?
+    /// The last stream session resolved, so resuming the same episode doesn't resolve again.
+    @ObservationIgnored private var resolvedSession: (episodeID: EpisodeID, session: MegaphoneSession)?
+    /// A mapped stream is re-resolved once per `play`; a second failure is reported.
+    @ObservationIgnored private var hasRetriedMappedStream = false
+    @ObservationIgnored private let megaphone = MegaphoneResolver()
     @ObservationIgnored private var lastCheckpointPosition: TimeInterval = 0
     @ObservationIgnored private var lastCheckpointAt = Date.distantPast
     /// What Now Playing was last told: the system extrapolates from it until the next update.
@@ -66,7 +95,7 @@ final class WatchPlayer {
         let cached = position
         guard hasReadyPosition else { return cached }
         let seconds = engine.currentTime().seconds
-        return seconds.isFinite && seconds >= 0 ? seconds : cached
+        return seconds.isFinite && seconds >= 0 ? adFree(seconds) : cached
     }
 
     init(library: LibraryStore, downloads: DownloadService) {
@@ -84,7 +113,9 @@ final class WatchPlayer {
                                             controlRevision: episode.controlRevision, passID: episode.listening.passID),
                 position: saved.position, didReachEnd: saved.didReachEnd
             )
-            if let url = downloads.localURL(for: id) { install(url: url, at: position) }
+            if let url = downloads.localURL(for: id) {
+                install(url: url, map: downloads.megaphoneMap(for: id), at: position)
+            }
         }
         periodicObserver = engine.addPeriodicTimeObserver(forInterval: CMTime(seconds: 5, preferredTimescale: 600),
                                                           queue: .main) { [weak self] time in
@@ -134,6 +165,8 @@ final class WatchPlayer {
 
     isolated deinit {
         if let periodicObserver { engine.removeTimeObserver(periodicObserver) }
+        for observer in adObservers + promotionObservers { engine.removeTimeObserver(observer) }
+        promotionsTask?.cancel()
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         if let interruptionObserver { NotificationCenter.default.removeObserver(interruptionObserver) }
         if let routeObserver { NotificationCenter.default.removeObserver(routeObserver) }
@@ -150,7 +183,7 @@ final class WatchPlayer {
         guard CompanionPlaybackRate.isValid(requested) else { return }
         rate = requested
         engine.defaultRate = Float(requested)
-        if isPlaying { engine.rate = Float(requested) }
+        if isPlaying { engine.rate = Float(effectiveRate) }
         do {
             try await library.enqueuePlaybackMetadata(metadata()).value
         } catch { self.error = error.localizedDescription }
@@ -201,15 +234,27 @@ final class WatchPlayer {
         engine.pause()
         selection = nil
         isPlaying = false
+        // An enclosure that may be Megaphone is resolved to its session before the stream opens, and plays on the
+        // ad-free timeline; a download's map sits next to its file. Unresolved plays the enclosure as it is.
+        hasRetriedMappedStream = false
+        var session: MegaphoneSession?
+        if localURL == nil, MegaphoneResolver.mightBeMegaphone(url) {
+            session = await mappedSession(for: id, enclosure: url)
+            guard currentGeneration == generation else {
+                return Self.log("play superseded while resolving (\(Self.milliseconds(since: started)) ms)")
+            }
+        }
+        let map = localURL != nil ? downloads.megaphoneMap(for: id) : session?.map
+        let playURL = localURL ?? session?.sessionURL ?? url
         let isSameEpisode = episodeID == id
         episodeID = id
         requestedEpisodeID = nil
         // The same episode reinstalls at the live position (a download replacing a stream, a failed item).
         let savedPosition = episode.isPlayed ? 0 : (isSameEpisode ? position : episode.progress)
         position = savedPosition
-        duration = episode.duration ?? 0
+        duration = map?.adFreeDuration ?? episode.duration ?? 0
         isStreaming = localURL == nil
-        install(url: url, at: savedPosition)
+        install(url: playURL, map: map, at: savedPosition)
         do {
             if episode.isPlayed { _ = try await library.beginListeningPass(id, at: Date()) }
             selection = try await library.selectPlaybackEpisode(id)
@@ -241,7 +286,7 @@ final class WatchPlayer {
     /// seconds after `engine.play()`. Read from a device run.
     private func logFirstAudio(from start: TimeInterval, since started: ContinuousClock.Instant) {
         if let firstAudioObserver { engine.removeTimeObserver(firstAudioObserver) }
-        let mark = CMTime(seconds: start + 0.5, preferredTimescale: 600)
+        let mark = CMTime(seconds: engineSeconds(adFree: start) + 0.5, preferredTimescale: 600)
         firstAudioObserver = engine.addBoundaryTimeObserver(forTimes: [NSValue(time: mark)], queue: .main) { [weak self] in
             Task { @MainActor [weak self] in
                 Self.log("audio advancing after \(Self.milliseconds(since: started)) ms")
@@ -272,7 +317,7 @@ final class WatchPlayer {
         let localURL = downloads.localURL(for: id)
         isStreaming = localURL == nil
         // A stream is created only once audio is active (`play`), so none is kept from the previous episode.
-        if let localURL { install(url: localURL, at: start) } else { removeItem() }
+        if let localURL { install(url: localURL, map: downloads.megaphoneMap(for: id), at: start) } else { removeItem() }
         do {
             let selected = try await library.selectPlaybackEpisode(id)
             guard currentGeneration == generation else { return }
@@ -462,8 +507,9 @@ final class WatchPlayer {
         position = change.newState.position
         hasReadyPosition = false
         pendingSeek = position
+        noteSeek(toEngine: engineSeconds(adFree: position))
         if let item = engine.currentItem {
-            engine.seek(to: CMTime(seconds: position, preferredTimescale: 600),
+            engine.seek(to: CMTime(seconds: engineSeconds(adFree: position), preferredTimescale: 600),
                         toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak item] succeeded in
                 Task { @MainActor [weak self, weak item] in
                     guard let self, let item, self.engine.currentItem === item else { return }
@@ -496,6 +542,7 @@ final class WatchPlayer {
             engine.play()
             isPlaying = true
             isLoading = false
+            if !activeSpeedUps.isEmpty { applySectionRate() }
             error = nil
             issue = nil
             ownsNowPlaying = true
@@ -509,13 +556,20 @@ final class WatchPlayer {
         }
     }
 
-    private func install(url: URL, at start: TimeInterval) {
+    private func install(url: URL, map: MegaphoneAdMap? = nil, at start: TimeInterval) {
         hasReadyPosition = false
-        pendingSeek = start > 0 ? start : nil
+        adMap = map
+        sectionSettings = SectionPlaybackSettings(defaults: .standard)
+        removeSections()
+        let target = engineSeconds(adFree: start)
+        pendingSeek = target > 0 ? start : nil
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         statusObserver = nil
         let item = AVPlayerItem(url: url)
         engine.replaceCurrentItem(with: item)
+        installSections(in: item)
+        noteSeek(toEngine: target)
+        loadPromotions(in: item)
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime,
                                                                object: item, queue: .main) { [weak self, weak item] _ in
             Task { @MainActor [weak self, weak item] in
@@ -528,6 +582,12 @@ final class WatchPlayer {
                 guard let self, self.engine.currentItem === item else { return }
                 if item.status == .failed {
                     Self.log("item failed: \(item.error?.localizedDescription ?? "unknown")")
+                    if self.isStreaming, self.adMap != nil, !self.hasRetriedMappedStream,
+                       await self.recoverMappedStream(failed: item) {
+                        self.updateNowPlaying()
+                        return
+                    }
+                    guard self.engine.currentItem === item else { return }
                     self.engine.pause()
                     self.isPlaying = false
                     self.isLoading = false
@@ -546,15 +606,16 @@ final class WatchPlayer {
                     }
                     let measured = item.duration.seconds
                     if measured.isFinite && measured > 0 {
-                        self.duration = measured
-                        if let id = self.episodeID { try? await self.library.recordMediaDuration(measured, for: id) }
+                        let adFreeDuration = self.adFree(measured)
+                        self.duration = adFreeDuration
+                        if let id = self.episodeID { try? await self.library.recordMediaDuration(adFreeDuration, for: id) }
                     }
                 }
                 self.updateNowPlaying()
             }
         }
-        if start > 0 {
-            engine.seek(to: CMTime(seconds: start, preferredTimescale: 600)) { [weak self, weak item] succeeded in
+        if target > 0 {
+            engine.seek(to: CMTime(seconds: target, preferredTimescale: 600)) { [weak self, weak item] succeeded in
                 Task { @MainActor [weak self, weak item] in
                     guard let self, let item, self.engine.currentItem === item else { return }
                     self.hasReadyPosition = succeeded
@@ -566,7 +627,206 @@ final class WatchPlayer {
         }
     }
 
+    /// A mapped stream failed (a Megaphone session expires): resolves the enclosure again once and resumes on the
+    /// new session at the same ad-free position. True when handled, false when the failure should be reported.
+    private func recoverMappedStream(failed item: AVPlayerItem) async -> Bool {
+        hasRetriedMappedStream = true
+        guard let id = episodeID, let episode = library.episode(id: id), let enclosure = streamURL(for: episode) else {
+            return false
+        }
+        let resumeAt = max(position, livePosition)
+        let wasPlaying = isPlaying || isLoading
+        let currentGeneration = generation
+        resolvedSession = nil
+        Self.log("mapped stream failed: resolving again")
+        isPlaying = false
+        isLoading = wasPlaying
+        let fresh = await mappedSession(for: id, enclosure: enclosure)
+        guard currentGeneration == generation, engine.currentItem === item else { return true }
+        guard let fresh else { return false }
+        position = resumeAt
+        duration = fresh.map.adFreeDuration
+        install(url: fresh.sessionURL, map: fresh.map, at: resumeAt)
+        await seekEngine(to: resumeAt)
+        guard currentGeneration == generation else { return true }
+        if wasPlaying {
+            engine.play()
+            isPlaying = true
+            isLoading = false
+        }
+        Self.log("mapped stream: resumed on a new session")
+        return true
+    }
+
+    /// The session an enclosure currently redirects to, nil when it isn't Megaphone or can't be resolved in time
+    /// (the caller then plays the enclosure itself, unmapped).
+    private func mappedSession(for id: EpisodeID, enclosure: URL) async -> MegaphoneSession? {
+        if let resolvedSession, resolvedSession.episodeID == id { return resolvedSession.session }
+        let resolver = megaphone
+        let session = await withTaskGroup(of: MegaphoneSession?.self) { group in
+            group.addTask { await resolver.resolve(enclosure) }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(10))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+        resolvedSession = session.map { (id, $0) }
+        return session
+    }
+
+    private func adFree(_ engineSeconds: TimeInterval) -> TimeInterval {
+        adMap?.adFreeTime(session: engineSeconds) ?? engineSeconds
+    }
+
+    private func engineSeconds(adFree seconds: TimeInterval) -> TimeInterval {
+        adMap?.sessionTime(adFree: seconds) ?? seconds
+    }
+
+    /// Inserted ads with an action get boundary observers at their start (an ad at 0 is left by the start seek).
+    /// They belong to the engine, not the item, so each install replaces them.
+    private func installSections(in item: AVPlayerItem) {
+        guard let map = adMap, sectionSettings.insertedAds != .play else { return }
+        let ads = map.insertedRanges.map { WatchSection(range: $0, action: sectionSettings.insertedAds) }
+        sections += ads
+        adObservers = observers(for: ads, in: item)
+    }
+
+    /// Promotions come from the episode's segments, which are fetched or read from the cache once per item.
+    private func loadPromotions(in item: AVPlayerItem) {
+        promotionsTask?.cancel()
+        promotionsTask = nil
+        guard sectionSettings.promotions != .play, let id = episodeID,
+              let url = library.episode(id: id)?.segmentsURL else { return }
+        let loader = segments
+        promotionsTask = Task { [weak self, weak item] in
+            let found = await loader.segments(for: id, url: url)
+            guard !Task.isCancelled, let self, let item, self.engine.currentItem === item, self.episodeID == id else {
+                return
+            }
+            self.installPromotions(found, in: item)
+        }
+    }
+
+    private func installPromotions(_ found: [ListeningSegment], in item: AVPlayerItem) {
+        let promotions = PlaybackSections.promotions(found, settings: sectionSettings).compactMap { section -> WatchSection? in
+            let range = engineSeconds(adFree: section.range.lowerBound)..<engineSeconds(adFree: section.range.upperBound)
+            return range.isEmpty ? nil : WatchSection(range: range, action: section.action)
+        }
+        guard !promotions.isEmpty else { return }
+        sections += promotions
+        promotionObservers = observers(for: promotions, in: item)
+    }
+
+    /// A boundary observer at each section's start, and at its end when it speeds up. Playback arriving there
+    /// acts; nothing polls.
+    private func observers(for list: [WatchSection], in item: AVPlayerItem) -> [Any] {
+        var handles: [Any] = []
+        for section in list {
+            if section.range.lowerBound > 0 {
+                let mark = CMTime(seconds: section.range.lowerBound, preferredTimescale: 600)
+                handles.append(engine.addBoundaryTimeObserver(forTimes: [NSValue(time: mark)], queue: .main) {
+                    [weak self, weak item] in
+                    MainActor.assumeIsolated {
+                        guard let self, let item, self.engine.currentItem === item else { return }
+                        self.arrive(at: section)
+                    }
+                })
+            }
+            if section.action == .speedUp {
+                let mark = CMTime(seconds: section.range.upperBound, preferredTimescale: 600)
+                handles.append(engine.addBoundaryTimeObserver(forTimes: [NSValue(time: mark)], queue: .main) {
+                    [weak self, weak item] in
+                    MainActor.assumeIsolated {
+                        guard let self, let item, self.engine.currentItem === item else { return }
+                        if self.activeSpeedUps.remove(section) != nil { self.applySectionRate() }
+                    }
+                })
+            }
+        }
+        return handles
+    }
+
+    private func removeSections() {
+        for observer in adObservers + promotionObservers { engine.removeTimeObserver(observer) }
+        adObservers = []
+        promotionObservers = []
+        promotionsTask?.cancel()
+        promotionsTask = nil
+        sections = []
+        activeSpeedUps = []
+        respectedSection = nil
+    }
+
+    /// A seek (the listener's, a remote one or the start position) is about to land at `seconds`: a section it
+    /// lands in is left alone until playback leaves it, and a speed-up in progress ends.
+    private func noteSeek(toEngine seconds: TimeInterval) {
+        respectedSection = sections.first { $0.range.contains(seconds) }
+        if !activeSpeedUps.isEmpty {
+            activeSpeedUps = []
+            applySectionRate()
+        }
+    }
+
+    /// Playback reached the start of `section` by playing. A seek that crossed the mark and landed inside the
+    /// section, or past it, doesn't act.
+    private func arrive(at section: WatchSection) {
+        let now = engine.currentTime().seconds
+        guard now.isFinite, now >= section.range.lowerBound - 0.5, now < section.range.upperBound,
+              respectedSection != section else { return }
+        switch section.action {
+        case .skip: skipSection(section)
+        case .speedUp:
+            activeSpeedUps.insert(section)
+            applySectionRate()
+        case .play: break
+        }
+    }
+
+    /// Jumps to the end of `section` (and of skipped sections that follow it directly), or ends the episode when
+    /// they are its last bytes. This is not a seek by the listener: nothing is saved as one.
+    private func skipSection(_ section: WatchSection) {
+        var end = section.range.upperBound
+        while let next = sections.first(where: {
+            $0.action == .skip && $0.range.lowerBound <= end + 0.05 && end < $0.range.upperBound
+        }) {
+            end = next.range.upperBound
+        }
+        if end >= engineDuration - 0.1 {
+            guard isPlaying else { return }
+            engine.pause()
+            Task { await finish() }
+            return
+        }
+        let before = activeSpeedUps.count
+        activeSpeedUps = activeSpeedUps.filter { $0.range.contains(end) }
+        if activeSpeedUps.count != before { applySectionRate() }
+        engine.seek(to: CMTime(seconds: end, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    /// The end of the item on the engine's timeline.
+    private var engineDuration: TimeInterval {
+        if let map = adMap { return map.sessionDuration }
+        let item = engine.currentItem?.duration.seconds
+        if let item, item.isFinite, item > 0 { return item }
+        return duration
+    }
+
+    /// The listener's rate, or the faster of it and the speed-up rate inside a section set to speed up.
+    private var effectiveRate: Double {
+        activeSpeedUps.isEmpty ? rate : max(rate, sectionSettings.speedUpRate)
+    }
+
+    private func applySectionRate() {
+        if isPlaying { engine.rate = Float(effectiveRate) }
+        updateNowPlaying()
+    }
+
     private func removeItem() {
+        removeSections()
+        adMap = nil
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         endObserver = nil
         statusObserver = nil
@@ -577,7 +837,8 @@ final class WatchPlayer {
 
     private func seekEngine(to seconds: TimeInterval) async {
         pendingSeek = seconds
-        let completed = await engine.seek(to: CMTime(seconds: seconds, preferredTimescale: 600),
+        noteSeek(toEngine: engineSeconds(adFree: seconds))
+        let completed = await engine.seek(to: CMTime(seconds: engineSeconds(adFree: seconds), preferredTimescale: 600),
                                           toleranceBefore: .zero, toleranceAfter: .zero)
         if completed {
             hasReadyPosition = true
@@ -590,7 +851,7 @@ final class WatchPlayer {
     /// corrected only when the engine has drifted from that (a stalled stream that still counts as playing).
     private func receiveTime(_ time: CMTime) {
         guard isPlaying, time.seconds.isFinite, time.seconds >= 0 else { return }
-        position = time.seconds
+        position = adFree(time.seconds)
         if let anchor = nowPlayingAnchor {
             let expected = anchor.position + Date().timeIntervalSince(anchor.at) * anchor.rate
             if abs(position - expected) > 2 { updateNowPlaying() }
@@ -608,7 +869,7 @@ final class WatchPlayer {
     private func checkpoint(reason: PlaybackCheckpointReason) async {
         guard let selection, !isHandingOff else { return }
         let seconds = engine.currentTime().seconds
-        if hasReadyPosition && seconds.isFinite && seconds >= 0 { position = seconds }
+        if hasReadyPosition && seconds.isFinite && seconds >= 0 { position = adFree(seconds) }
         let checkpoint = PlaybackCheckpoint(token: selection.token, position: position,
                                             mediaDuration: duration > 0 ? duration : nil,
                                             occurredAt: Date(), reason: reason)
@@ -719,7 +980,7 @@ final class WatchPlayer {
             return
         }
         let elapsed = livePosition
-        let playbackRate = isPlaying ? rate : 0
+        let playbackRate = isPlaying ? effectiveRate : 0
         nowPlayingAnchor = (elapsed, Date(), playbackRate)
         var info: [String: Any] = [MPMediaItemPropertyTitle: episode.title,
                                     MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed,

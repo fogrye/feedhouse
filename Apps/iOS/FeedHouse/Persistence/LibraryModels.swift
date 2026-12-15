@@ -68,6 +68,8 @@ struct StoredEpisode: Equatable, Sendable {
     let language: String?
     /// The feed's `<itunes:episodeType>`; nil when it doesn't say.
     let episodeType: EpisodeType?
+    /// The feed's `<feedhouse:segments url>`: where the episode's published sections are fetched.
+    let segmentsURL: URL?
     var isPlayed: Bool { listening.isPlayed }
     var isListened: Bool { listening.isPlayed || listening.furthestPosition > 0 }
 
@@ -118,7 +120,8 @@ struct StoredEpisode: Equatable, Sendable {
         language: String? = nil,
         generatedChaptersData: Data? = nil,
         generatedChaptersOrigin: ChapterOrigin? = nil,
-        episodeType: EpisodeType? = nil
+        episodeType: EpisodeType? = nil,
+        segmentsURL: URL? = nil
     ) {
         self.id = id
         self.title = title
@@ -138,6 +141,7 @@ struct StoredEpisode: Equatable, Sendable {
         transcriptStorage = StoredEpisodeDecodedStorage(data: transcriptsData)
         self.language = language
         self.episodeType = episodeType
+        self.segmentsURL = segmentsURL
     }
 }
 

@@ -1,4 +1,5 @@
 import Foundation
+import FeedHouseCore
 
 /// Playback settings kept in user defaults. The player's current speed belongs to the playback session
 /// (stored with the library); a new episode starts at the default speed.
@@ -92,6 +93,9 @@ enum SyncedSettings {
         PlaybackPreferences.headphoneControlsKey,
         PlaybackPreferences.podcastRatesKey,
         PlaybackPreferences.learnsPodcastRatesKey,
+        SectionPlaybackSettings.insertedAdsKey,
+        SectionPlaybackSettings.promotionsKey,
+        SectionPlaybackSettings.speedUpRateKey,
         NotificationPreferences.enabledPodcastsKey,
     ]).union(DownloadPreferences.syncedKeys).union(GroupPreferences.syncedKeys)
 

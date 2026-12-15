@@ -70,7 +70,8 @@ public struct RSSFeedParser: Sendable {
                 artworkURL: item.artworkURL,
                 chapters: explicitChapters.isEmpty ? notes?.chapters ?? [] : explicitChapters,
                 transcripts: item.transcripts,
-                episodeType: item.episodeType.flatMap { EpisodeType(rawValue: $0.lowercased()) }
+                episodeType: item.episodeType.flatMap { EpisodeType(rawValue: $0.lowercased()) },
+                segmentsURL: item.segmentsURL
             ))
             if let episodeLimit, episodes.count >= episodeLimit {
                 reachedEpisodeLimit = true
@@ -187,6 +188,7 @@ private final class Delegate: NSObject, XMLParserDelegate {
         var chapterAttributes = [(title: String, start: String)]()
         var transcripts = [TranscriptLink]()
         var episodeType: String?
+        var segmentsURL: URL?
     }
 
     var channel = Channel()
@@ -248,6 +250,9 @@ private final class Delegate: NSObject, XMLParserDelegate {
                 language: attributeDict["language"]?.nonEmpty?.lowercased(),
                 rel: attributeDict["rel"]?.nonEmpty
             ))
+        } else if elements == ["rss", "channel", "item", "feedhouse:segments"],
+                  let url = URL(string: attributeDict["url"]?.nonEmpty ?? ""), url.scheme != nil {
+            currentItem?.segmentsURL = url
         }
 
     }

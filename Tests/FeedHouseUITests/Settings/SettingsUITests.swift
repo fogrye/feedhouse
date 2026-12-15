@@ -7,8 +7,12 @@ final class SettingsUITests: FeedHouseUITestCase, @unchecked Sendable {
         openSettings()
 
         let export = app.buttons["settings.subscriptions.export"]
+        // The row sits below the first screen of Settings; the list only builds it once it scrolls near.
+        for _ in 0 ..< 4 where !export.exists {
+            app.descendants(matching: .any)["settings.root"].swipeUp()
+        }
         XCTAssertTrue(export.waitForExistence(timeout: 5))
-        // The row starts under the floating dock; scroll it clear so the tap reaches it.
+        // The row may still sit under the floating dock; scroll it clear so the tap reaches it.
         scrollClearOfDock(export)
         export.tap()
         // The share sheet's Save to Files action is a cell or button depending on the iOS version.

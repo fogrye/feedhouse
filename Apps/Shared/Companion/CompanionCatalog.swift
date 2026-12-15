@@ -214,7 +214,7 @@ private extension Podcast {
                     guid: $0.guid, title: $0.title, author: $0.author, description: nil,
                     enclosureURL: $0.enclosureURL, publicationDate: $0.publicationDate, duration: $0.duration,
                     artworkURL: $0.artworkURL, chapters: $0.chapters, transcripts: $0.transcripts,
-                    episodeType: $0.episodeType
+                    episodeType: $0.episodeType, segmentsURL: $0.segmentsURL
                 )
             }
         )
