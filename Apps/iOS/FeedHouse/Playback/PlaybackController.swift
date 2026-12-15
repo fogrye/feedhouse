@@ -42,6 +42,8 @@ final class PlaybackController {
     private let segmentStore: SegmentStore
     private let defaults: UserDefaults
     private var sectionSettings: SectionPlaybackSettings
+    /// Each podcast's own choices over `sectionSettings`, by podcast GUID.
+    private var sectionOverrides: [String: PodcastSectionOverride]
     /// The segments of the engine's current item, as known so far.
     private var itemSegments: [ListeningSegment] = []
     /// What the engine was last given for the current item.
@@ -140,6 +142,7 @@ final class PlaybackController {
         self.segmentStore = segmentStore
         self.defaults = defaults
         self.sectionSettings = SectionPlaybackSettings(defaults: defaults)
+        self.sectionOverrides = PodcastSectionOverride.overrides(in: defaults)
         engine.eventHandler = { [weak self] event in
             self?.receive(event)
         }
@@ -1486,7 +1489,7 @@ final class PlaybackController {
         // Segments already known (this run's, or kept from an earlier one) go with the item; the rest follow when
         // they arrive, without restarting playback.
         itemSegments = library.episode(id: source.episodeID).flatMap(segmentStore.cachedSegments(for:)) ?? []
-        let plan = sectionPlan(for: itemSegments)
+        let plan = sectionPlan(for: itemSegments, episodeID: source.episodeID)
         appliedSectionPlan = plan
         let item = session.map {
             PlaybackEngineItem(
@@ -1505,11 +1508,15 @@ final class PlaybackController {
         loadSegments(for: source.episodeID, identity: identity)
     }
 
-    private func sectionPlan(for segments: [ListeningSegment]) -> PlaybackSectionPlan {
-        PlaybackSectionPlan(
-            sections: PlaybackSections.promotions(segments, settings: sectionSettings),
-            insertedAds: sectionSettings.insertedAds,
-            speedUpRate: sectionSettings.speedUpRate
+    private func sectionPlan(for segments: [ListeningSegment], episodeID: EpisodeID?) -> PlaybackSectionPlan {
+        let guid = episodeID.flatMap { library.storedPodcast(feedID: $0.feedID)?.podcastGUID }
+        let settings = PodcastSectionOverride.effective(
+            settings: sectionSettings, override: guid.flatMap { sectionOverrides[$0] }
+        )
+        return PlaybackSectionPlan(
+            sections: PlaybackSections.promotions(segments, settings: settings),
+            insertedAds: settings.insertedAds,
+            speedUpRate: settings.speedUpRate
         )
     }
 
@@ -1528,14 +1535,16 @@ final class PlaybackController {
 
     private func sectionSettingsMayHaveChanged() {
         let updated = SectionPlaybackSettings(defaults: defaults)
-        guard updated != sectionSettings else { return }
+        let updatedOverrides = PodcastSectionOverride.overrides(in: defaults)
+        guard updated != sectionSettings || updatedOverrides != sectionOverrides else { return }
         sectionSettings = updated
+        sectionOverrides = updatedOverrides
         applySectionPlan()
     }
 
     private func applySectionPlan() {
         guard let identity else { return }
-        let plan = sectionPlan(for: itemSegments)
+        let plan = sectionPlan(for: itemSegments, episodeID: identity.episodeID)
         guard plan != appliedSectionPlan else { return }
         appliedSectionPlan = plan
         engine.updateSections(plan, identity: identity)

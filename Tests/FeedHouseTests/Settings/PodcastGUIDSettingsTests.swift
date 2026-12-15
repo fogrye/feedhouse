@@ -70,6 +70,10 @@ final class PodcastGUIDSettingsTests: XCTestCase {
         defaults.set(GroupPreferences.encode([group]), forKey: GroupPreferences.groupsKey)
         defaults.set(GroupPreferences.encode(["old", "other"]), forKey: GroupPreferences.dismissedBannersKey)
         PlaybackPreferences.setPodcastRates(["old": 1.5, "other": 2], in: defaults)
+        PodcastSectionOverride.setOverrides(
+            ["old": PodcastSectionOverride(insertedAds: .play), "other": PodcastSectionOverride(promotions: .skip)],
+            in: defaults
+        )
 
         SyncedSettings.movePodcastSettings(["old": "new"], in: defaults)
 
@@ -80,6 +84,9 @@ final class PodcastGUIDSettingsTests: XCTestCase {
             ["new", "other"]
         )
         XCTAssertEqual(PlaybackPreferences.podcastRates(in: defaults), ["new": 1.5, "other": 2])
+        XCTAssertEqual(PodcastSectionOverride.overrides(in: defaults), [
+            "new": PodcastSectionOverride(insertedAds: .play), "other": PodcastSectionOverride(promotions: .skip),
+        ])
     }
 
     private func podcast(declaredGUID: String?) -> Podcast {

@@ -32,6 +32,52 @@ public struct SectionPlaybackSettings: Equatable, Sendable {
     }
 }
 
+/// One podcast's own choices for the two actions; nil means the global setting applies. The speed-up rate stays global.
+public struct PodcastSectionOverride: Codable, Equatable, Sendable {
+    public var insertedAds: SectionAction?
+    public var promotions: SectionAction?
+
+    public init(insertedAds: SectionAction? = nil, promotions: SectionAction? = nil) {
+        self.insertedAds = insertedAds
+        self.promotions = promotions
+    }
+
+    public var isEmpty: Bool { insertedAds == nil && promotions == nil }
+
+    /// Defaults key: JSON `[podcastGUID: PodcastSectionOverride]`. Synced; empty overrides are never stored.
+    public static let storageKey = "playback.sections.podcastOverrides"
+
+    public static func decode(_ data: Data?) -> [String: PodcastSectionOverride] {
+        guard let data, let stored = try? JSONDecoder().decode([String: PodcastSectionOverride].self, from: data)
+        else { return [:] }
+        return stored.filter { !$0.value.isEmpty }
+    }
+
+    public static func encode(_ overrides: [String: PodcastSectionOverride]) -> Data? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return try? encoder.encode(overrides.filter { !$0.value.isEmpty })
+    }
+
+    public static func overrides(in defaults: UserDefaults) -> [String: PodcastSectionOverride] {
+        decode(defaults.data(forKey: storageKey))
+    }
+
+    public static func setOverrides(_ overrides: [String: PodcastSectionOverride], in defaults: UserDefaults) {
+        defaults.set(encode(overrides), forKey: storageKey)
+    }
+
+    /// The settings that apply to a podcast: its own choices over the global ones.
+    public static func effective(
+        settings: SectionPlaybackSettings, override: PodcastSectionOverride?
+    ) -> SectionPlaybackSettings {
+        var result = settings
+        if let action = override?.insertedAds { result.insertedAds = action }
+        if let action = override?.promotions { result.promotions = action }
+        return result
+    }
+}
+
 /// A section of the ad-free timeline with what to do there; built from promotions (inserted ads are session-time
 /// and handled with the ad map).
 public struct PlaybackSection: Equatable, Hashable, Sendable {

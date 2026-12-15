@@ -95,6 +95,7 @@ enum SyncedSettings {
         PlaybackPreferences.learnsPodcastRatesKey,
         SectionPlaybackSettings.insertedAdsKey,
         SectionPlaybackSettings.promotionsKey,
+        PodcastSectionOverride.storageKey,
         SectionPlaybackSettings.speedUpRateKey,
         NotificationPreferences.enabledPodcastsKey,
     ]).union(DownloadPreferences.syncedKeys).union(GroupPreferences.syncedKeys)
@@ -128,6 +129,13 @@ enum SyncedSettings {
             if movedRates[new] == nil { movedRates[new] = rate }
         }
         if movedRates != rates { PlaybackPreferences.setPodcastRates(movedRates, in: defaults) }
+        let sections = PodcastSectionOverride.overrides(in: defaults)
+        var movedSections = sections
+        for (old, new) in changes {
+            guard let value = movedSections.removeValue(forKey: old) else { continue }
+            if movedSections[new] == nil { movedSections[new] = value }
+        }
+        if movedSections != sections { PodcastSectionOverride.setOverrides(movedSections, in: defaults) }
         let included = DownloadPreferences.decodeIncludedPodcasts(
             defaults.data(forKey: DownloadPreferences.includedPodcastsKey)
         )

@@ -410,6 +410,7 @@ struct FollowingMenu: View {
                 podcastGUID: podcastGUID, title: "Playback Speed", accessibilityIdentifier: "podcast.playbackSpeed"
             )
             .tint(.primary)
+            PodcastSectionMenu(podcastGUID: podcastGUID)
             Divider()
             Button("Unfollow", systemImage: "minus.circle", role: .destructive) {
                 viewModel.unfollow(feedID, library: libraryStore,

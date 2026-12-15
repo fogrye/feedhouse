@@ -404,4 +404,50 @@ final class SectionPlaybackWiringTests: XCTestCase {
 
         XCTAssertEqual(engine.sectionUpdates.count, 1)
     }
+
+    @MainActor
+    func testThePlayingPodcastsOwnChoicesReachTheEngineAndFollowLiveChanges() async throws {
+        let (controller, engine, episode, store, library) = try await makeEnvironment()
+        _ = await store.segments(for: try XCTUnwrap(library.episode(id: episode)))
+        let guid = try XCTUnwrap(library.storedPodcast(feedID: episode.feedID)?.podcastGUID)
+        PodcastSectionOverride.setOverrides(
+            [guid: PodcastSectionOverride(insertedAds: .play, promotions: .skip)], in: defaults
+        )
+
+        controller.playEpisode(episode)
+
+        XCTAssertEqual(engine.items[0].insertedAdAction, .play)
+        XCTAssertEqual(engine.items[0].sections.map(\.action), [.skip, .skip])
+        XCTAssertEqual(engine.items[0].speedUpRate, 2)
+
+        PodcastSectionOverride.setOverrides([guid: PodcastSectionOverride(promotions: .play)], in: defaults)
+        try await waitUntil("override cleared for ads") { engine.sectionUpdates.last?.insertedAds == .skip }
+        XCTAssertEqual(engine.sectionUpdates.last?.sections, [])
+        XCTAssertEqual(engine.items.count, 1)
+    }
+}
+
+final class PodcastSectionOverrideTests: XCTestCase {
+    func testOverridesReplaceOnlyTheActionsTheyName() {
+        let global = SectionPlaybackSettings(insertedAds: .skip, promotions: .speedUp, speedUpRate: 3)
+        XCTAssertEqual(PodcastSectionOverride.effective(settings: global, override: nil), global)
+        XCTAssertEqual(
+            PodcastSectionOverride.effective(settings: global, override: PodcastSectionOverride(promotions: .play)),
+            SectionPlaybackSettings(insertedAds: .skip, promotions: .play, speedUpRate: 3)
+        )
+        XCTAssertEqual(
+            PodcastSectionOverride.effective(
+                settings: global, override: PodcastSectionOverride(insertedAds: .speedUp, promotions: .skip)
+            ),
+            SectionPlaybackSettings(insertedAds: .speedUp, promotions: .skip, speedUpRate: 3)
+        )
+    }
+
+    func testStorageRoundTripDropsEmptyEntriesAndGarbage() throws {
+        let stored = ["a": PodcastSectionOverride(insertedAds: .play), "b": PodcastSectionOverride()]
+        let data = PodcastSectionOverride.encode(stored)
+        XCTAssertEqual(PodcastSectionOverride.decode(data), ["a": PodcastSectionOverride(insertedAds: .play)])
+        XCTAssertEqual(PodcastSectionOverride.decode(Data("nope".utf8)), [:])
+        XCTAssertEqual(PodcastSectionOverride.decode(nil), [:])
+    }
 }

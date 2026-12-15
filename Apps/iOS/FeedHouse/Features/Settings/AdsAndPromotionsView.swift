@@ -53,6 +53,8 @@ struct AdsAndPromotionsView: View {
             } footer: {
                 Text("Speed Up plays a section at this speed, or at your own speed if that is faster, and goes back when the section ends.")
             }
+
+            PodcastSectionOverridesSection()
         }
         .playbackDockScrollBehavior(onDirection: onPlaybackDockScroll)
         .navigationTitle("Ads and Promotions")
