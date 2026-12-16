@@ -539,6 +539,12 @@ final class LibraryStore {
         try await submit { try $0.purgeUnfollowed() }.value
     }
 
+    /// Applies artifact links announced by a FeedHouse proxy. Returns how many episodes changed.
+    @discardableResult
+    func applyProxyArtifacts(_ updates: [ProxyEpisodeArtifacts]) async throws -> Int {
+        try await submit { try $0.applyProxyArtifacts(updates) }.value
+    }
+
     func feedRefreshCandidates(
         now: Date, feedIDs: Set<FeedID>? = nil, force: Bool = false
     ) async throws -> [FeedRefreshCandidate] {

@@ -95,6 +95,9 @@ struct TranscriptView: View {
         .task(id: episodeID) {
             transcripts.show(episode)
         }
+        .onChange(of: TranscriptLink.preferred(in: episode.transcripts)?.url) {
+            transcripts.load(episode)
+        }
         .onDisappear {
             transcripts.hide(episodeID)
         }

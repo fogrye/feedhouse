@@ -124,6 +124,48 @@ actor GPodderClient {
             serverTimestamp: response.timestamp?.value
         )
     }
+
+    /// The FeedHouse proxy's identity; nil for a plain server (404, non-proxy body) and for Nextcloud.
+    func feedhouseInfo() async throws -> FeedHouseServerInfo? {
+        let api = try await detectAPI()
+        guard api == .standard else { return nil }
+        try await ensureAuthenticated(for: api)
+        do {
+            return FeedHouseServerInfo.decode(try await get(feedhouseURL(["info.json"])))
+        } catch GPodderError.http(let status) where status == 404 || status == 405 {
+            return nil
+        }
+    }
+
+    func feedhouseUpdates(since: Int) async throws -> FeedHouseUpdates {
+        let api = try await detectAPI()
+        guard api == .standard else { throw GPodderError.malformedResponse }
+        try await ensureAuthenticated(for: api)
+        let data = try await get(feedhouseURL(
+            ["updates", "\(configuration.username).json"],
+            queryItems: [URLQueryItem(name: "since", value: String(max(0, since)))]
+        ))
+        guard let updates = try? JSONDecoder().decode(FeedHouseUpdates.self, from: data) else {
+            throw GPodderError.malformedResponse
+        }
+        return updates
+    }
+
+    func feedhousePriority(_ episodes: [ProxyPriorityEpisode]) async throws -> [ProxyPriorityResult] {
+        let api = try await detectAPI()
+        guard api == .standard else { throw GPodderError.malformedResponse }
+        try await ensureAuthenticated(for: api)
+        struct Body: Encodable { let episodes: [ProxyPriorityEpisode] }
+        struct Response: Decodable { let episodes: [ProxyPriorityResult] }
+        let data = try await post(
+            feedhouseURL(["priority", "\(configuration.username).json"]),
+            body: JSONEncoder().encode(Body(episodes: episodes))
+        )
+        guard let response = try? JSONDecoder().decode(Response.self, from: data) else {
+            throw GPodderError.malformedResponse
+        }
+        return response.episodes
+    }
     private static let pushableActions: Set<String> = ["play", "new", "download", "delete"]
 
     /// Best-effort session teardown for the standard API. Never logs in again; every error is ignored.
@@ -307,6 +349,10 @@ private extension GPodderClient {
         case .nextcloud: return try endpoint(["index.php", "apps", "gpoddersync", "episode_action", "create"])
         case .standard: return try endpoint(["api", "2", "episodes", "\(configuration.username).json"])
         }
+    }
+
+    func feedhouseURL(_ components: [String], queryItems: [URLQueryItem] = []) throws -> URL {
+        try endpoint(["api", "feedhouse", "v1"] + components, queryItems: queryItems)
     }
 
     func nextcloudSubscriptionURL(since: Int) throws -> URL {

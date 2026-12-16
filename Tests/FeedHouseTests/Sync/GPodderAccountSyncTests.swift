@@ -411,6 +411,9 @@ private actor ScriptedTransport: GPodderTransport {
     }
 
     func logout() async {}
+    func feedhouseInfo() async throws -> FeedHouseServerInfo? { nil }
+    func feedhouseUpdates(since: Int) async throws -> FeedHouseUpdates { throw GPodderError.malformedResponse }
+    func feedhousePriority(_ episodes: [ProxyPriorityEpisode]) async throws -> [ProxyPriorityResult] { [] }
     func pushEpisodeActions(body: Data) async throws -> GPodderEpisodeActionPushResult {
         events.append(.pushActions)
         uploadedActions.append(try JSONDecoder().decode([GPodderEpisodeAction].self, from: body))

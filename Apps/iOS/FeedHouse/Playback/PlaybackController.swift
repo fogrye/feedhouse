@@ -46,12 +46,15 @@ final class PlaybackController {
     private var sectionOverrides: [String: PodcastSectionOverride]
     /// The segments of the engine's current item, as known so far.
     private var itemSegments: [ListeningSegment] = []
+    /// Promotion sections of the current episode for the seek bar and chapter lists.
+    private var adMarks: [AdMark] = []
     /// What the engine was last given for the current item.
     private var appliedSectionPlan = PlaybackSectionPlan()
     private var segmentsLoad: Task<Void, Never>?
     private let chaptersStore: ChaptersStore
     private var chaptersLoad: Task<Void, Never>?
     private var chaptersObservation = 0
+    private var segmentsObservation = 0
     private nonisolated(unsafe) var settingsObserver: NSObjectProtocol?
     private var queue = QueueState<EpisodeID>() {
         didSet {
@@ -1361,7 +1364,8 @@ final class PlaybackController {
                     publicationDate: source.publicationDate,
                     duration: source.duration,
                     artworkURL: source.artworkURL,
-                    chapters: source.chapters
+                    chapters: source.chapters,
+                    adMarks: adMarks
                 )
             }
         }
@@ -1495,6 +1499,7 @@ final class PlaybackController {
         // Segments already known (this run's, or kept from an earlier one) go with the item; the rest follow when
         // they arrive, without restarting playback.
         itemSegments = library.episode(id: source.episodeID).flatMap(segmentStore.cachedSegments(for:)) ?? []
+        adMarks = marks(for: itemSegments, episodeID: source.episodeID)
         let plan = sectionPlan(for: itemSegments, episodeID: source.episodeID)
         appliedSectionPlan = plan
         let item = session.map {
@@ -1514,11 +1519,19 @@ final class PlaybackController {
         loadSegments(for: source.episodeID, identity: identity)
     }
 
-    private func sectionPlan(for segments: [ListeningSegment], episodeID: EpisodeID?) -> PlaybackSectionPlan {
+    private func effectiveSectionSettings(episodeID: EpisodeID?) -> SectionPlaybackSettings {
         let guid = episodeID.flatMap { library.storedPodcast(feedID: $0.feedID)?.podcastGUID }
-        let settings = PodcastSectionOverride.effective(
+        return PodcastSectionOverride.effective(
             settings: sectionSettings, override: guid.flatMap { sectionOverrides[$0] }
         )
+    }
+
+    private func marks(for segments: [ListeningSegment], episodeID: EpisodeID?) -> [AdMark] {
+        AdMark.make(segments, action: effectiveSectionSettings(episodeID: episodeID).promotions)
+    }
+
+    private func sectionPlan(for segments: [ListeningSegment], episodeID: EpisodeID?) -> PlaybackSectionPlan {
+        let settings = effectiveSectionSettings(episodeID: episodeID)
         return PlaybackSectionPlan(
             sections: PlaybackSections.promotions(segments, settings: settings),
             insertedAds: settings.insertedAds,
@@ -1565,16 +1578,45 @@ final class PlaybackController {
         }
     }
 
-    /// Fetches the episode's segments when they aren't known yet, and hands the engine what changed.
+    /// Fetches the episode's segments when they aren't known yet, and hands the engine what changed. The
+    /// observation repeats it when sync gives the current episode a new segments URL.
     private func loadSegments(for episodeID: EpisodeID, identity: PlaybackIdentity) {
         segmentsLoad?.cancel()
         segmentsLoad = nil
-        guard let episode = library.episode(id: episodeID), episode.segmentsURL != nil else { return }
+        let episode = library.episode(id: episodeID)
+        observeSegmentsURL(of: episodeID, identity: identity, requested: episode?.segmentsURL)
+        guard let episode, episode.segmentsURL != nil else {
+            if !itemSegments.isEmpty, self.identity == identity {
+                itemSegments = []
+                applySectionPlan()
+            }
+            return
+        }
         segmentsLoad = Task { [weak self, segmentStore] in
             let segments = await segmentStore.segments(for: episode)
             guard let self, !Task.isCancelled, self.identity == identity, self.itemSegments != segments else { return }
             self.itemSegments = segments
             self.applySectionPlan()
+        }
+    }
+
+    /// Watches the current episode's record; a changed segments URL loads its segments. Only the latest
+    /// registration acts.
+    private func observeSegmentsURL(of episodeID: EpisodeID, identity: PlaybackIdentity, requested: URL?) {
+        segmentsObservation &+= 1
+        let token = segmentsObservation
+        withObservationTracking {
+            _ = library.episode(id: episodeID)
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.segmentsObservation == token, self.identity == identity else { return }
+                let url = self.library.episode(id: episodeID)?.segmentsURL
+                if url == requested {
+                    self.observeSegmentsURL(of: episodeID, identity: identity, requested: requested)
+                } else {
+                    self.loadSegments(for: episodeID, identity: identity)
+                }
+            }
         }
     }
 
@@ -1589,6 +1631,11 @@ final class PlaybackController {
 
     private func applySectionPlan() {
         guard let identity else { return }
+        let updated = marks(for: itemSegments, episodeID: identity.episodeID)
+        if updated != adMarks {
+            adMarks = updated
+            publish()
+        }
         let plan = sectionPlan(for: itemSegments, episodeID: identity.episodeID)
         guard plan != appliedSectionPlan else { return }
         appliedSectionPlan = plan

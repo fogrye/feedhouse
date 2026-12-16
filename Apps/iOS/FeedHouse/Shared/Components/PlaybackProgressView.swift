@@ -132,6 +132,7 @@ struct PlaybackProgressView: View {
             showsChapterHeading: showsChapterHeading,
             isEnabled: canSeek,
             opensChaptersOnTap: onOpenChapters != nil,
+            adMarks: player.prepared?.adMarks ?? [],
             onEditingChanged: editingChanged,
             onValueChanged: updateDraft,
             onScrubStageChanged: { scrubStage = $0 },
@@ -278,6 +279,7 @@ private struct ProgressSeekBar: UIViewRepresentable {
     let showsChapterHeading: Bool
     let isEnabled: Bool
     let opensChaptersOnTap: Bool
+    let adMarks: [AdMark]
     let onEditingChanged: (Bool) -> Void
     let onValueChanged: (TimeInterval) -> Void
     let onScrubStageChanged: (SeekScrubStage) -> Void
@@ -305,7 +307,8 @@ private struct ProgressSeekBar: UIViewRepresentable {
             showsChapterHeading: showsChapterHeading,
             isEnabled: isEnabled,
             accent: AppTheme.glyphAccentUIColor,
-            opensChaptersOnTap: opensChaptersOnTap
+            opensChaptersOnTap: opensChaptersOnTap,
+            adMarks: adMarks
         )
     }
 

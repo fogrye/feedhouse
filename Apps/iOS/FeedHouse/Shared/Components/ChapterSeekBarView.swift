@@ -44,6 +44,7 @@ final class ChapterSeekBarView: UISlider {
     /// Finger reach above and below the track's centre line that still counts as a tap on the bar.
     private static let barTapReach: CGFloat = 22
     private static let accessibilityStep: TimeInterval = 15
+    private static let minimumAdBandWidth: CGFloat = 2
     nonisolated static let minimumChapterSegmentFraction: TimeInterval = 1 / 30
     /// Custom events from the application-reserved range; UISlider already uses `.primaryActionTriggered` for every value change.
     static let scrubStageChanged = UIControl.Event(rawValue: 0x0100_0000)
@@ -52,6 +53,7 @@ final class ChapterSeekBarView: UISlider {
 
     private var duration: TimeInterval?
     private var chapters: [Chapter] = []
+    private var adMarks: [AdMark] = []
     private var showsChapterHeading = false
     private var opensChaptersOnTap = false
     private var lastTouchX: CGFloat = 0
@@ -97,11 +99,13 @@ final class ChapterSeekBarView: UISlider {
         showsChapterHeading: Bool,
         isEnabled: Bool,
         accent: UIColor,
-        opensChaptersOnTap: Bool = false
+        opensChaptersOnTap: Bool = false,
+        adMarks: [AdMark] = []
     ) {
         self.opensChaptersOnTap = opensChaptersOnTap
         self.duration = duration
         self.chapters = chapters
+        self.adMarks = adMarks
         self.showsChapterHeading = showsChapterHeading
         self.position = clamped(position)
         self.isEnabled = isEnabled
@@ -122,6 +126,7 @@ final class ChapterSeekBarView: UISlider {
         } else {
             drawPlainTrack(track)
         }
+        drawAdMarks(track)
         drawThumb(in: context, center: CGPoint(x: trackX(for: position), y: track.midY))
     }
 
@@ -320,6 +325,45 @@ final class ChapterSeekBarView: UISlider {
         )
     }
 
+    /// Promotion bands over the track: a pure function of duration, marks and chapters, plus the thumb position
+    /// only to pick the played tint.
+    private func drawAdMarks(_ track: CGRect) {
+        guard let duration, duration > 0, !adMarks.isEmpty else { return }
+        let segments = chapterSegments(in: track)
+        let spans = segments.isEmpty
+            ? [Segment(start: 0, end: duration, frame: track)]
+            : segments
+        let thumbX = trackX(for: position)
+        for mark in adMarks {
+            let skipped = mark.action == .skip
+            let unplayed = UIColor.systemOrange.withAlphaComponent(skipped ? 0.3 : 0.55)
+            let played = UIColor.systemOrange.withAlphaComponent(skipped ? 0.6 : 1)
+            for span in spans {
+                let lower = max(mark.range.lowerBound, span.start)
+                let upper = min(mark.range.upperBound, span.end)
+                guard upper > lower, span.end > span.start else { continue }
+                let scale = span.frame.width / CGFloat(span.end - span.start)
+                var minX = span.frame.minX + CGFloat(lower - span.start) * scale
+                var maxX = span.frame.minX + CGFloat(upper - span.start) * scale
+                if maxX - minX < Self.minimumAdBandWidth {
+                    let mid = (minX + maxX) / 2
+                    minX = max(span.frame.minX, mid - Self.minimumAdBandWidth / 2)
+                    maxX = min(span.frame.maxX, minX + Self.minimumAdBandWidth)
+                    minX = max(span.frame.minX, maxX - Self.minimumAdBandWidth)
+                }
+                let playedMax = min(maxX, max(minX, thumbX))
+                if playedMax > minX {
+                    played.setFill()
+                    UIRectFill(CGRect(x: minX, y: track.minY, width: playedMax - minX, height: track.height))
+                }
+                if maxX > playedMax {
+                    unplayed.setFill()
+                    UIRectFill(CGRect(x: playedMax, y: track.minY, width: maxX - playedMax, height: track.height))
+                }
+            }
+        }
+    }
+
     private func drawThumb(in context: CGContext, center: CGPoint) {
         let diameter = Self.thumbDiameter
         let thumb = CGRect(
@@ -486,13 +530,20 @@ final class ChapterSeekBarView: UISlider {
         return min(max(0, position), duration)
     }
 
+    /// " 2 ad breaks." for the accessibility hint; empty without any.
+    nonisolated static func adBreaksPhrase(_ count: Int) -> String {
+        count == 0 ? "" : " \(count) ad \(count == 1 ? "break" : "breaks")."
+    }
+
     private func updateAccessibility() {
         let canSeek = canSeek
         accessibilityTraits = canSeek ? [.adjustable] : [.adjustable, .notEnabled]
         accessibilityValue = canSeek && duration != nil
             ? "\(PlaybackProgressFormat.time(position)) of \(PlaybackProgressFormat.time(duration ?? 0))"
             : "Duration unavailable"
-        accessibilityHint = canSeek ? "Adjusts in 15-second steps." : "Seeking is unavailable."
+        accessibilityHint = canSeek
+            ? "Adjusts in 15-second steps." + Self.adBreaksPhrase(adMarks.count)
+            : "Seeking is unavailable."
     }
 }
 

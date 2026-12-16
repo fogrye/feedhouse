@@ -203,7 +203,18 @@ struct GPodderSettingsView: View {
         } else {
             LabeledContent("Last Synced", value: viewModel.lastSuccessfulSyncStatus)
                 .accessibilityIdentifier("sync.configured")
+            if let capabilities = sync.feedHouseServer?.capabilities {
+                LabeledContent("FeedHouse Server", value: Self.featureSummary(capabilities))
+                    .accessibilityIdentifier("sync.feedhouse")
+            }
         }
+    }
+
+    private static func featureSummary(_ capabilities: Set<String>) -> String {
+        let names = [("transcripts", "Transcripts"), ("chapters", "Chapters"), ("segments", "Ads")]
+            .filter { capabilities.contains($0.0) }
+            .map(\.1)
+        return names.isEmpty ? "Connected" : names.joined(separator: ", ")
     }
 }
 

@@ -122,6 +122,108 @@ final class GPodderSyncServiceTests: XCTestCase {
     }
 
     @MainActor
+    func testPlainServerSeesOnlyOneInfoRequestPerSyncAndNothingElse() async throws {
+        let library = try await openLibrary()
+        let transport = RecordingTransport(
+            current: .init(add: [], remove: [], timestamp: 1), fullActions: .init(actions: [], serverTimestamp: 2)
+        )
+        let service = makeService(library, TransportFactoryBox(transport))
+        await connect(service)
+        let afterConnect = await transport.infoCalls
+        XCTAssertEqual(afterConnect, 1, "Connect's own check covers its first sync")
+        await service.syncNow()
+        await service.syncNow()
+        let infoCalls = await transport.infoCalls
+        let sinces = await transport.updateSinces
+        let posts = await transport.priorityPosts
+        XCTAssertEqual(infoCalls, 3)
+        XCTAssertEqual(sinces, [])
+        XCTAssertEqual(posts.count, 0)
+        XCTAssertNil(service.feedHouseServer)
+    }
+
+    @MainActor
+    func testProxySyncPullsUpdatesFromTheStoredCursorMinusOneAndKeepsInfoWhenItFails() async throws {
+        let library = try await openLibrary()
+        let transport = RecordingTransport(
+            current: .init(add: [], remove: [], timestamp: 1), fullActions: .init(actions: [], serverTimestamp: 2)
+        )
+        await transport.serveProxy(
+            FeedHouseServerInfo(version: "abc", capabilities: ["updates", "future"]),
+            updates: FeedHouseUpdates(timestamp: 50, episodes: [])
+        )
+        let service = makeService(library, TransportFactoryBox(transport))
+        await connect(service)
+        XCTAssertEqual(service.feedHouseServer?.version, "abc")
+        await service.syncNow()
+        await transport.failInfo(true)
+        await service.syncNow()
+        let sinces = await transport.updateSinces
+        XCTAssertEqual(sinces, [0, 49, 49])
+        XCTAssertNotNil(service.feedHouseServer, "A failing info request keeps the last known server")
+        let storedAccount = try await library.syncAccount()
+        let account = try XCTUnwrap(storedAccount)
+        let state = await stateStore.proxyState(for: account.generation)
+        XCTAssertEqual(state.updatesCursor, 50)
+
+        let restored = makeService(library, TransportFactoryBox(transport))
+        await restored.restore()
+        XCTAssertEqual(restored.feedHouseServer?.version, "abc")
+        await restored.disconnect()
+        XCTAssertNil(restored.feedHouseServer)
+        let cleared = await stateStore.proxyState(for: account.generation)
+        XCTAssertNil(cleared.info)
+        XCTAssertNil(cleared.updatesCursor)
+    }
+
+    @MainActor
+    func testPriorityPostsTheFirstTenInOrderAndOnlyWhenTheListChanges() async throws {
+        let url = URL(string: "https://example.com/big.xml")!
+        let episodes = (0..<12).map {
+            Episode(guid: "g\($0)", title: "E\($0)", enclosureURL: URL(string: "https://example.com/\($0).mp3")!,
+                    duration: 60)
+        }
+        let library = try await openLibrary()
+        let feedID = try await library.followNew(
+            Podcast(requestedURL: url, effectiveURL: url, title: "big", episodes: episodes)
+        )
+        let ids = episodes.map { EpisodeID(feedID: feedID, guid: $0.guid) }
+        try await library.setQueue(ids)
+        let transport = RecordingTransport(
+            current: .init(add: [url.absoluteString], remove: [], timestamp: 1),
+            fullActions: .init(actions: [], serverTimestamp: 2)
+        )
+        await transport.serveProxy(FeedHouseServerInfo(version: "v", capabilities: ["priority"]))
+        let service = makeService(library, TransportFactoryBox(transport), debounce: .milliseconds(20))
+        await connect(service)
+
+        var posts = await transport.priorityPosts
+        XCTAssertEqual(posts.count, 1)
+        XCTAssertEqual(posts[0].map(\.guid), (0..<10).map { "g\($0)" })
+        XCTAssertEqual(posts[0][0].feed, url.absoluteString)
+        XCTAssertEqual(posts[0][0].enclosure, "https://example.com/0.mp3")
+        XCTAssertEqual(service.priorityStatuses[ids[0]], "queued")
+
+        await service.syncNow()
+        posts = await transport.priorityPosts
+        XCTAssertEqual(posts.count, 1, "An unchanged list is not posted again")
+
+        try await library.setQueue(Array(ids.reversed()))
+        for _ in 0..<100 {
+            if await transport.priorityPosts.count >= 2 { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        posts = await transport.priorityPosts
+        XCTAssertEqual(posts.count, 2)
+        XCTAssertEqual(posts[1].first?.guid, "g11")
+
+        try await library.setQueue([])
+        await service.syncNow()
+        posts = await transport.priorityPosts
+        XCTAssertEqual(posts.last?.count, 0)
+    }
+
+    @MainActor
     func testFailedDispatchedBatchIsDurableAndReconciledBeforeRetry() async throws {
         let library = try await openLibrary()
         let transport = RecordingTransport(current: .init(add: [], remove: [], timestamp: 3),
@@ -273,14 +375,17 @@ final class GPodderSyncServiceTests: XCTestCase {
     }
 
     @MainActor
-    private func makeService(_ library: LibraryStore, _ factory: TransportFactoryBox) -> GPodderSyncService {
+    private func makeService(
+        _ library: LibraryStore, _ factory: TransportFactoryBox, debounce: Duration = .seconds(30)
+    ) -> GPodderSyncService {
         GPodderSyncService(
             libraryStore: library,
             playbackController: PlaybackController(library: library, engine: ManualPlaybackEngine()),
             stateStore: stateStore,
             transportFactory: { config, secret, capabilities in
                 factory.make(configuration: config, secret: secret, persisted: capabilities)
-            }
+            },
+            priorityDebounce: debounce
         )
     }
 
@@ -361,6 +466,33 @@ private actor RecordingTransport: GPodderTransport {
         return .init(rewrites: [], serverTimestamp: 30)
     }
     func logout() async { events.append(.logout) }
+
+    // MARK: FeedHouse proxy (kept out of `events`, which other tests compare exactly)
+    private(set) var infoCalls = 0
+    private(set) var updateSinces: [Int] = []
+    private(set) var priorityPosts: [[ProxyPriorityEpisode]] = []
+    private var info: FeedHouseServerInfo?
+    private var infoFails = false
+    private var updates = FeedHouseUpdates(timestamp: 0, episodes: [])
+    func serveProxy(_ info: FeedHouseServerInfo?, updates: FeedHouseUpdates? = nil) {
+        self.info = info
+        if let updates { self.updates = updates }
+    }
+    func failInfo(_ fails: Bool) { infoFails = fails }
+
+    func feedhouseInfo() async throws -> FeedHouseServerInfo? {
+        infoCalls += 1
+        if infoFails { throw ServiceFailure.request }
+        return info
+    }
+    func feedhouseUpdates(since: Int) async throws -> FeedHouseUpdates {
+        updateSinces.append(since)
+        return updates
+    }
+    func feedhousePriority(_ episodes: [ProxyPriorityEpisode]) async throws -> [ProxyPriorityResult] {
+        priorityPosts.append(episodes)
+        return episodes.map { ProxyPriorityResult(guid: $0.guid, status: "queued") }
+    }
 }
 
 private final class TransportFactoryBox: @unchecked Sendable {

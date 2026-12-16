@@ -93,14 +93,19 @@ final class TranscriptService {
     /// screen showing it, a fetched transcript is only saved.
     func load(_ episode: StoredEpisode) {
         let episodeID = episode.id
-        guard documents[episodeID] == nil, tasks[episodeID] == nil else { return }
-        if viewers[episodeID] == nil {
+        guard tasks[episodeID] == nil else { return }
+        let link = TranscriptLink.preferred(in: episode.transcripts)
+        if let shown = documents[episodeID] {
+            guard Self.isReplaced(shown, by: link) else { return }
+        } else if viewers[episodeID] == nil {
             if store.contains(episodeID) { return }
         } else if let saved = store.load(episodeID) {
-            documents[episodeID] = saved
-            return
+            if !Self.isReplaced(saved, by: link) {
+                documents[episodeID] = saved
+                return
+            }
         }
-        guard let link = TranscriptLink.preferred(in: episode.transcripts), let format = link.format else { return }
+        guard let link, let format = link.format else { return }
         let store = store
         let session = session
         run(episodeID, initialState: .loadingPublisher) { _ in
@@ -119,6 +124,13 @@ final class TranscriptService {
             try store.save(document, for: episodeID)
             return document
         }
+    }
+
+    /// A publisher transcript saved from another URL than the one the episode declares now (sync regenerated it).
+    /// On-device transcripts and episodes without a usable link are never replaced.
+    private static func isReplaced(_ document: TranscriptDocument, by link: TranscriptLink?) -> Bool {
+        guard case .publisher(let url) = document.source, let link, link.format != nil else { return false }
+        return url != link.url
     }
 
     /// Transcribes the episode's downloaded audio on the device. For a Megaphone session the engines time cues on

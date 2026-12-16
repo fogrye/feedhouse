@@ -425,6 +425,32 @@ final class SectionPlaybackWiringTests: XCTestCase {
         XCTAssertEqual(engine.sectionUpdates.last?.sections, [])
         XCTAssertEqual(engine.items.count, 1)
     }
+
+    @MainActor
+    func testANewSegmentsURLOnTheCurrentEpisodeUpdatesTheEngineWithoutRestartingPlayback() async throws {
+        let (controller, engine, episode, _, library) = try await makeEnvironment(episodeSegments: nil)
+        controller.playEpisode(episode)
+        XCTAssertTrue(engine.sectionUpdates.isEmpty)
+        let newURL = URL(string: "https://feeds.example.com/segments/e0.json?v=abcdef123456")!
+        SegmentStubProtocol.respond(to: newURL, body: segmentsJSON)
+        let feedURL = URL(string: "https://example.com/feed.xml")!
+
+        _ = try await library.commitFeedRefresh(
+            feedID: episode.feedID,
+            outcome: .modified(Podcast(
+                requestedURL: feedURL, effectiveURL: feedURL, title: "Show",
+                episodes: [Episode(
+                    guid: "e0", title: "Episode", enclosureURL: URL(string: "https://example.com/e0.mp3")!,
+                    duration: 600, segmentsURL: newURL
+                )]
+            ), FeedResponseMetadata()),
+            at: Date(), alertsAuthorized: false
+        )
+
+        try await waitUntil("the new sections") { engine.sectionUpdates.last?.sections.count == 2 }
+        XCTAssertEqual(engine.items.count, 1, "the item isn't replaced")
+        XCTAssertEqual(SegmentStubProtocol.requested, [newURL])
+    }
 }
 
 final class PodcastSectionOverrideTests: XCTestCase {

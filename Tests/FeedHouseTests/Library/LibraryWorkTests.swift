@@ -627,6 +627,63 @@ final class LibraryWorkTests: XCTestCase {
         XCTAssertEqual(store.snapshotRevision, revision)
     }
 
+    /// A FeedHouse proxy's finished artifacts land on the matching episode, by guid or else by enclosure.
+    @MainActor
+    func testProxyArtifactsAreAppliedOnceMatchedByGUIDOrEnclosureAndUnknownOnesSkipped() async throws {
+        let store = try await LibraryStore.open(inMemory: true)
+        let outcome = try await store.follow(podcast("show", guids: ["e0", "e1", "e2"]))
+        let feedID = try XCTUnwrap(outcome.newFeedID)
+        let feed = "https://example.com/show.xml"
+        let updates = [
+            ProxyEpisodeArtifacts(
+                feed: feed, guid: "e0", duration: 123.5,
+                transcripts: [ProxyTranscript(url: "https://p.example/t.vtt?v=aaaaaaaaaaaa", type: "text/vtt"),
+                              ProxyTranscript(url: "https://p.example/t.json?v=aaaaaaaaaaaa", type: "application/json")],
+                chapters: "https://p.example/c.json?v=bbbbbbbbbbbb", segments: "https://p.example/s.json?v=cccccccccccc"
+            ),
+            // The guid differs from the stored one; the enclosure still names the episode.
+            ProxyEpisodeArtifacts(
+                feed: feed, guid: "renamed", enclosure: "https://example.com/show/e1.mp3",
+                chapters: "https://p.example/c1.json?v=dddddddddddd"
+            ),
+            ProxyEpisodeArtifacts(feed: feed, guid: "missing", chapters: "https://p.example/x.json"),
+            ProxyEpisodeArtifacts(feed: "https://unknown.example/f.xml", guid: "e0", chapters: "https://p.example/y.json")
+        ]
+        await store.resetWork()
+        let changed = try await store.applyProxyArtifacts(updates)
+        XCTAssertEqual(changed, 2)
+
+        let first = try XCTUnwrap(store.episode(id: EpisodeID(feedID: feedID, guid: "e0")))
+        XCTAssertEqual(first.duration, 123.5)
+        XCTAssertEqual(first.chaptersURL?.absoluteString, "https://p.example/c.json?v=bbbbbbbbbbbb")
+        XCTAssertEqual(first.segmentsURL?.absoluteString, "https://p.example/s.json?v=cccccccccccc")
+        XCTAssertEqual(first.transcripts.map(\.mimeType), ["application/json", "text/vtt"], "JSON first")
+        let second = try XCTUnwrap(store.episode(id: EpisodeID(feedID: feedID, guid: "e1")))
+        XCTAssertEqual(second.chaptersURL?.absoluteString, "https://p.example/c1.json?v=dddddddddddd")
+        XCTAssertTrue(second.transcripts.isEmpty, "No transcripts in the update leaves the episode's own alone")
+        let untouched = try XCTUnwrap(store.episode(id: EpisodeID(feedID: feedID, guid: "e2")))
+        XCTAssertNil(untouched.chaptersURL)
+
+        let revision = store.snapshotRevision
+        await store.resetWork()
+        let again = try await store.applyProxyArtifacts(updates)
+        let work = await store.work()
+        XCTAssertEqual(again, 0)
+        XCTAssertEqual(work.savedModels, 0)
+        XCTAssertEqual(work.snapshotRebuilds, 0)
+        XCTAssertEqual(store.snapshotRevision, revision)
+
+        // A regenerated artifact has a new URL, which replaces the old one.
+        let regenerated = try await store.applyProxyArtifacts([
+            ProxyEpisodeArtifacts(feed: feed, guid: "e0", chapters: "https://p.example/c.json?v=eeeeeeeeeeee")
+        ])
+        XCTAssertEqual(regenerated, 1)
+        XCTAssertEqual(
+            store.episode(id: EpisodeID(feedID: feedID, guid: "e0"))?.chaptersURL?.absoluteString,
+            "https://p.example/c.json?v=eeeeeeeeeeee"
+        )
+    }
+
     // MARK: Connecting to a FeedHouse sync proxy
 
     private func proxied(_ original: String) -> URL {

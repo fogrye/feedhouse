@@ -165,6 +165,18 @@ final class GPodderKeychain: GPodderSecretStoring, @unchecked Sendable {
     }
 }
 
+/// A FeedHouse proxy's identity and the sync bookkeeping kept for it, for one account generation.
+struct GPodderProxyState: Codable, Equatable, Sendable {
+    var generation: String
+    var info: FeedHouseServerInfo?
+    /// The `timestamp` of the last applied updates response.
+    var updatesCursor: Int?
+    var updatesFailureCount = 0
+    var updatesRetryAt: Date?
+    /// Digest of the Up Next list last posted to the proxy.
+    var postedDigest: String?
+}
+
 actor GPodderStateStore {
     private enum Key {
         static let serverURL = "gpodder.serverURL"
@@ -179,6 +191,7 @@ actor GPodderStateStore {
         static let legacyDisconnectCleanupRequired = "gpodder.disconnectCleanupRequired"
         static let journalGeneration = "gpodder.journalGeneration"
         static let disconnectJournalGeneration = "gpodder.disconnectJournalGeneration"
+        static let proxyState = "gpodder.proxyState"
     }
 
     private let defaults: UserDefaults
@@ -287,6 +300,33 @@ actor GPodderStateStore {
             throw GPodderStateStoreError.invalidCredentialIdentity
         }
         try secrets.removeValue(for: key)
+    }
+
+    /// What this phone knows about a FeedHouse proxy behind the account; the whole record belongs to one account
+    /// generation and is ignored (and replaced) under any other.
+    func proxyState(for generation: UUID) -> GPodderProxyState {
+        if let data = defaults.data(forKey: Key.proxyState),
+           let state = try? JSONDecoder().decode(GPodderProxyState.self, from: data),
+           state.generation == generation.uuidString {
+            return state
+        }
+        return GPodderProxyState(generation: generation.uuidString)
+    }
+
+    func saveProxyState(_ state: GPodderProxyState) {
+        guard proxyState(forRaw: state.generation) != state,
+              let data = try? JSONEncoder().encode(state) else { return }
+        defaults.set(data, forKey: Key.proxyState)
+    }
+
+    func clearProxyState() {
+        defaults.removeObject(forKey: Key.proxyState)
+    }
+
+    private func proxyState(forRaw generation: String) -> GPodderProxyState? {
+        defaults.data(forKey: Key.proxyState)
+            .flatMap { try? JSONDecoder().decode(GPodderProxyState.self, from: $0) }
+            .flatMap { $0.generation == generation ? $0 : nil }
     }
 
     /// Call only after the committed account has been read and no candidate is being staged.

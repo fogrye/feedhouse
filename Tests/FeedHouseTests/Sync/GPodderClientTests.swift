@@ -313,6 +313,74 @@ final class GPodderClientTests: XCTestCase {
         XCTAssertEqual(afterSetup.count, 3)
         XCTAssertTrue(afterSetup.allSatisfy { $0.cookie == "sessionid=test-session" })
     }
+    func testFeedHouseInfoDecodesCapabilitiesAndIgnoresUnknownOnes() async throws {
+        GPodderURLProtocol.configure(.feedhouse)
+        let info = try await makeClient().feedhouseInfo()
+        XCTAssertEqual(info?.version, "abc123")
+        XCTAssertEqual(info?.capabilities, ["updates", "priority", "telepathy"])
+        XCTAssertTrue(info?.supports("updates") == true)
+        let requests = GPodderURLProtocol.requests
+        XCTAssertEqual(requests.last?.path, "/api/feedhouse/v1/info.json")
+        XCTAssertEqual(requests.last?.cookie, "sessionid=test-session")
+    }
+
+    func testFeedHouseInfoIsNilFor404AndForeignServices() async throws {
+        GPodderURLProtocol.configure(.gpodder)
+        let plain = try await makeClient().feedhouseInfo()
+        XCTAssertNil(plain)
+        GPodderURLProtocol.configure(.foreignInfo)
+        let foreign = try await makeClient().feedhouseInfo()
+        XCTAssertNil(foreign)
+    }
+
+    func testFeedHouseInfoSendsNothingToNextcloud() async throws {
+        GPodderURLProtocol.configure(.nextcloud)
+        let client = makeClient(persistedCapabilities: .nextcloud)
+        let info = try await client.feedhouseInfo()
+        XCTAssertNil(info)
+        XCTAssertTrue(GPodderURLProtocol.requests.isEmpty)
+    }
+
+    func testFeedHouseInfoPropagatesServerErrors() async {
+        GPodderURLProtocol.configure(.server)
+        do {
+            _ = try await makeClient(persistedCapabilities: .standard).feedhouseInfo()
+            XCTFail("A 5xx is not a plain gPodder server")
+        } catch {
+            XCTAssertNotNil(error as? GPodderError)
+        }
+    }
+
+    func testFeedHouseUpdatesAndPriorityRoutesAndLenientDecoding() async throws {
+        GPodderURLProtocol.configure(.feedhouse)
+        let client = makeClient()
+        let updates = try await client.feedhouseUpdates(since: 5)
+        XCTAssertEqual(updates.timestamp, 77)
+        XCTAssertEqual(updates.episodes.count, 2)
+        XCTAssertEqual(updates.episodes[0].duration, 61.5)
+        XCTAssertEqual(updates.episodes[0].transcripts, [
+            ProxyTranscript(url: "https://p.example/t.json?v=aaaaaaaaaaaa", type: "application/json")
+        ])
+        XCTAssertEqual(updates.episodes[0].chapters, "https://p.example/c.json?v=bbbbbbbbbbbb")
+        XCTAssertNil(updates.episodes[0].segments)
+        XCTAssertEqual(updates.episodes[1].transcripts, [])
+        XCTAssertNil(updates.episodes[1].enclosure)
+        let request = try XCTUnwrap(GPodderURLProtocol.requests.last)
+        XCTAssertEqual(request.path, "/api/feedhouse/v1/updates/alice.json")
+        XCTAssertEqual(request.query, "since=5")
+
+        let statuses = try await client.feedhousePriority([
+            ProxyPriorityEpisode(feed: "https://p.example/f.xml", guid: "g1", enclosure: "https://e.example/1.mp3")
+        ])
+        XCTAssertEqual(statuses, [ProxyPriorityResult(guid: "g1", status: "ready")])
+        let post = try XCTUnwrap(GPodderURLProtocol.requests.last)
+        XCTAssertEqual(post.path, "/api/feedhouse/v1/priority/alice.json")
+        XCTAssertEqual(post.method, "POST")
+        let body = try XCTUnwrap(post.body)
+        XCTAssertEqual(
+            try JSONDecoder().decode([String: [ProxyPriorityEpisode]].self, from: body)["episodes"]?.first?.guid, "g1"
+        )
+    }
     func testCapturedPlaybackBodyIsSentUnchangedAndNeverFiltered() async throws {
         GPodderURLProtocol.configure(.actions)
         let client = makeClient()
@@ -524,6 +592,8 @@ private enum GPodderURLProtocolScenario: Sendable, Equatable {
     case cancelled
     case rateLimited
     case loginRedirect
+    case feedhouse
+    case foreignInfo
 }
 
 private final class GPodderURLProtocol: URLProtocol {
@@ -639,6 +709,10 @@ private final class GPodderURLProtocol: URLProtocol {
             return .status(429)
         case .loginRedirect:
             return GPodderURLProtocolResponse(statusCode: 302, body: Data(), headers: ["Location": "/login"])
+        case .feedhouse:
+            return feedhouseResponse(for: path, method: request.httpMethod ?? "GET", query: query, foreign: false)
+        case .foreignInfo:
+            return feedhouseResponse(for: path, method: request.httpMethod ?? "GET", query: query, foreign: true)
         case .cancelled:
             return .status(500)
         }
@@ -719,6 +793,26 @@ private final class GPodderURLProtocol: URLProtocol {
             return .json("{\"add\":[],\"remove\":[],\"timestamp\":0}")
         }
         return .json("not-json")
+    }
+
+    private static func feedhouseResponse(
+        for path: String, method: String, query: String, foreign: Bool
+    ) -> GPodderURLProtocolResponse {
+        switch path {
+        case "/api/feedhouse/v1/info.json":
+            if foreign { return .json(#"{"service":"other","capabilities":["updates"]}"#) }
+            return .json(#"{"service":"feedhouse-proxy","api":1,"version":"abc123","capabilities":["updates","priority","telepathy"]}"#)
+        case "/api/feedhouse/v1/updates/alice.json":
+            return .json("""
+            {"timestamp":77,"episodes":[{"feed":"https://p.example/f.xml","guid":"g1","enclosure":"https://e.example/1.mp3",
+            "duration":61.5,"transcripts":[{"url":"https://p.example/t.json?v=aaaaaaaaaaaa","type":"application/json"}],
+            "chapters":"https://p.example/c.json?v=bbbbbbbbbbbb","future":1},{"feed":"https://p.example/f.xml","guid":"g2"}]}
+            """)
+        case "/api/feedhouse/v1/priority/alice.json" where method == "POST":
+            return .json(#"{"episodes":[{"guid":"g1","status":"ready"}]}"#)
+        default:
+            return gpodderResponse(for: path, method: method, query: query)
+        }
     }
 }
 

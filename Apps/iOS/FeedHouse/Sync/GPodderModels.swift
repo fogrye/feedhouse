@@ -11,6 +11,87 @@ enum GPodderServerKind: String, Codable, Equatable, Sendable {
     case nextcloud
 }
 
+/// What a FeedHouse proxy reports about itself at `/api/feedhouse/v1/info.json`.
+struct FeedHouseServerInfo: Codable, Equatable, Sendable {
+    static let service = "feedhouse-proxy"
+    let version: String?
+    let capabilities: Set<String>
+
+    func supports(_ capability: String) -> Bool { capabilities.contains(capability) }
+
+    init(version: String?, capabilities: Set<String>) {
+        self.version = version
+        self.capabilities = capabilities
+    }
+
+    /// Nil unless the body names the FeedHouse proxy; unknown capabilities are kept, never rejected.
+    static func decode(_ data: Data) -> FeedHouseServerInfo? {
+        struct Wire: Decodable {
+            let service: String?
+            let version: String?
+            let capabilities: [String]?
+        }
+        guard let wire = try? JSONDecoder().decode(Wire.self, from: data), wire.service == service else { return nil }
+        return FeedHouseServerInfo(version: wire.version, capabilities: Set(wire.capabilities ?? []))
+    }
+}
+
+struct ProxyTranscript: Codable, Equatable, Sendable {
+    let url: String
+    let type: String
+}
+
+/// One episode's ready artifacts from the proxy's updates feed; a missing key means no artifact.
+struct ProxyEpisodeArtifacts: Codable, Equatable, Sendable {
+    let feed: String
+    let guid: String?
+    let enclosure: String?
+    let duration: Double?
+    let transcripts: [ProxyTranscript]
+    let chapters: String?
+    let segments: String?
+
+    init(
+        feed: String, guid: String? = nil, enclosure: String? = nil, duration: Double? = nil,
+        transcripts: [ProxyTranscript] = [], chapters: String? = nil, segments: String? = nil
+    ) {
+        self.feed = feed
+        self.guid = guid
+        self.enclosure = enclosure
+        self.duration = duration
+        self.transcripts = transcripts
+        self.chapters = chapters
+        self.segments = segments
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        feed = try container.decode(String.self, forKey: .feed)
+        guid = try? container.decodeIfPresent(String.self, forKey: .guid)
+        enclosure = try? container.decodeIfPresent(String.self, forKey: .enclosure)
+        duration = try? container.decodeIfPresent(Double.self, forKey: .duration)
+        transcripts = (try? container.decodeIfPresent([ProxyTranscript].self, forKey: .transcripts)) ?? []
+        chapters = try? container.decodeIfPresent(String.self, forKey: .chapters)
+        segments = try? container.decodeIfPresent(String.self, forKey: .segments)
+    }
+}
+
+struct FeedHouseUpdates: Decodable, Equatable, Sendable {
+    let timestamp: Int
+    let episodes: [ProxyEpisodeArtifacts]
+}
+
+struct ProxyPriorityEpisode: Codable, Equatable, Sendable {
+    let feed: String
+    let guid: String
+    let enclosure: String
+}
+
+struct ProxyPriorityResult: Decodable, Equatable, Sendable {
+    let guid: String
+    let status: String
+}
+
 enum GPodderEpisodeActionQuery: Equatable, Sendable {
     case incremental(since: Int)
     case full

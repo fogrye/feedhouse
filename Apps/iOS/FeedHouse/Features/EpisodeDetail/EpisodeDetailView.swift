@@ -340,6 +340,8 @@ private struct EpisodeChapterList: View {
             madeFromTranscriptNote: episode.hasFeedChapters || chapters != episode.chapters
                 ? nil : Self.note(for: episode.generatedChaptersOrigin),
             activeIndex: activeIndex,
+            adMarks: player.prepared?.identity.episodeID == episode.id ? player.prepared?.adMarks ?? [] : [],
+            duration: episode.duration,
             onSelect: { viewModel.play(episode, from: $0, player: player) }
         )
         .equatable()
@@ -365,12 +367,16 @@ struct EpisodeChapterCard: View, Equatable {
     /// The feed has none, so these were made from the transcript; this note under the card says by what.
     var madeFromTranscriptNote: String?
     var activeIndex: Int?
+    /// Promotion sections of this episode, known only while it is the one the player has open.
+    var adMarks: [AdMark] = []
+    var duration: TimeInterval?
     var onSelect: ((Chapter) -> Void)?
 
     /// Whether rows are selectable is fixed per call site, so only what the card shows is compared.
     nonisolated static func == (lhs: EpisodeChapterCard, rhs: EpisodeChapterCard) -> Bool {
         lhs.chapters == rhs.chapters && lhs.timestampWidth == rhs.timestampWidth
             && lhs.madeFromTranscriptNote == rhs.madeFromTranscriptNote && lhs.activeIndex == rhs.activeIndex
+            && lhs.adMarks == rhs.adMarks && lhs.duration == rhs.duration
     }
 
     var body: some View {
@@ -383,7 +389,8 @@ struct EpisodeChapterCard: View, Equatable {
                     let row = ChapterRowContent(
                         chapter: chapter,
                         active: active,
-                        layout: .episodeDetail(timestampWidth: timestampWidth)
+                        layout: .episodeDetail(timestampWidth: timestampWidth),
+                        ad: ChapterAdLabel.summary(chapters: chapters, index: index, duration: duration, marks: adMarks)
                     )
                     if let onSelect {
                         Button {

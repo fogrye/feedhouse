@@ -202,6 +202,9 @@ final class PlayerUITests: FeedHouseUITestCase, @unchecked Sendable {
         XCTAssertTrue(activeChapter.waitForExistence(timeout: 5))
         XCTAssertEqual(activeChapter.label, "3 of 6")
         assertFooterHiddenBehindPanel(includingChapterHeading: true)
+        let chapterAd = app.descendants(matching: .any)["player.chapter.1.ad"]
+        XCTAssertTrue(chapterAd.waitForExistence(timeout: 5))
+        XCTAssertTrue(chapterAd.label.contains("Ad"))
         let progress = app.sliders["player.progress"]
         XCTAssertTrue(progress.waitForExistence(timeout: 5))
         guard let initialProgress = progress.value as? String else {

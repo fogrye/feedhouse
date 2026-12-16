@@ -393,6 +393,7 @@ private struct PlayerChaptersList: View, Equatable {
     /// Only what the list shows is compared; the player and the action box are the same objects throughout.
     nonisolated static func == (lhs: PlayerChaptersList, rhs: PlayerChaptersList) -> Bool {
         lhs.prepared.identity == rhs.prepared.identity && lhs.chapters == rhs.chapters
+            && lhs.prepared.adMarks == rhs.prepared.adMarks
             && lhs.isCurrent == rhs.isCurrent && lhs.activeIndex == rhs.activeIndex
     }
 
@@ -457,6 +458,9 @@ private struct PlayerChaptersList: View, Equatable {
     private func chapterRow(_ index: Int) -> some View {
         let chapter = chapters[index]
         let active = isCurrent && index == activeIndex
+        let ad = ChapterAdLabel.summary(
+            chapters: chapters, index: index, duration: prepared.duration, marks: prepared.adMarks
+        )
         return Button {
             guard player.playback.identity == prepared.identity else { return }
             player.seek(to: chapter.startTime)
@@ -465,7 +469,7 @@ private struct PlayerChaptersList: View, Equatable {
             }
             collapse.run()
         } label: {
-            ChapterRowContent(chapter: chapter, active: active, layout: .player)
+            ChapterRowContent(chapter: chapter, active: active, layout: .player, ad: ad, showsAdInline: false)
         }
         .buttonStyle(.plain)
         .disabled(player.playback.identity != prepared.identity || player.playback.state == .failed)
@@ -473,6 +477,13 @@ private struct PlayerChaptersList: View, Equatable {
         .accessibilityLabel("Chapter \(index + 1), \(chapter.title), \(PlaybackProgressFormat.time(chapter.startTime))")
         .accessibilityValue(active ? (player.playback.state == .playing ? "Playing" : "Current chapter") : "")
         .accessibilityHint("Seeks to this chapter and plays it.")
+        .overlay(alignment: .trailing) {
+            if let ad {
+                ChapterAdLabel(summary: ad, identifier: "player.chapter.\(index).ad")
+                    .padding(.trailing, 20)
+                    .allowsHitTesting(false)
+            }
+        }
     }
 }
 

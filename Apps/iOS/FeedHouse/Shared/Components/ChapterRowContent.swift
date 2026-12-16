@@ -11,6 +11,9 @@ struct ChapterRowContent: View {
     let chapter: Chapter
     let active: Bool
     let layout: Layout
+    var ad: ChapterAdLabel.Summary?
+    /// False where the caller draws the label itself outside the row; the row then only leaves room for it.
+    var showsAdInline = true
 
     var body: some View {
         HStack(spacing: layout == .player ? 12 : 10) {
@@ -24,6 +27,13 @@ struct ChapterRowContent: View {
                 .lineLimit(3)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            if let ad {
+                // The player draws the label itself, outside the row's button, so it keeps its own identifier;
+                // here it only keeps the title clear of it.
+                ChapterAdLabel(summary: ad)
+                    .opacity(showsAdInline ? 1 : 0)
+                    .accessibilityHidden(!showsAdInline)
+            }
         }
         .padding(.leading, layout == .player ? 20 : 24)
         .padding(.trailing, layout == .player ? 20 : 16)

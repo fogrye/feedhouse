@@ -95,6 +95,22 @@ enum PlayerActionError: Error, Equatable, Sendable {
     case persistenceFailed
 }
 
+/// A promotion section of the current episode with what playback does there.
+struct AdMark: Equatable, Hashable, Sendable {
+    let range: Range<TimeInterval>
+    let kind: ListeningSegmentKind
+    let action: SectionAction
+
+    /// Only host-read ads and self-promotions; intros and outros aren't drawn.
+    static func make(_ segments: [ListeningSegment], action: SectionAction) -> [AdMark] {
+        segments.compactMap { segment in
+            guard segment.kind == .hostReadAd || segment.kind == .selfPromotion else { return nil }
+            return AdMark(range: segment.start ..< segment.end, kind: segment.kind, action: action)
+        }
+        .sorted { $0.range.lowerBound < $1.range.lowerBound }
+    }
+}
+
 struct PlayerPreparedInput: Hashable {
     let identity: PlaybackIdentity
     let title: String
@@ -104,6 +120,8 @@ struct PlayerPreparedInput: Hashable {
     let duration: TimeInterval?
     let artworkURL: URL?
     let chapters: [Chapter]
+    /// Host-read ads and self-promotions in the ad-free timeline; empty when the episode has none.
+    var adMarks: [AdMark] = []
 }
 
 struct PlayerControllerProjection {

@@ -1422,6 +1422,58 @@ actor LibraryDatabase {
         return removed.values.reduce(0) { $0 + $1.count }
     }
 
+    /// Applies artifact links a FeedHouse proxy announced: transcripts, chapters, segments and duration of the
+    /// matching episodes (by guid, then enclosure). Unknown feeds and episodes are skipped; the next feed refresh
+    /// brings them. Returns how many episodes changed.
+    func applyProxyArtifacts(_ updates: [ProxyEpisodeArtifacts]) throws -> Int {
+        guard !updates.isEmpty else { return 0 }
+        let encoder = Self.listEncoder()
+        var changed = 0
+        for (address, entries) in Dictionary(grouping: updates, by: \.feed) {
+            guard let url = FeedURLNormalizer.normalize(address),
+                  let podcast = try podcastRecord(matching: url) else { continue }
+            let feed = podcast.feedID
+            let records = try fetch(FetchDescriptor<StoredEpisodeRecord>(
+                predicate: #Predicate { $0.feedID == feed }
+            ), in: context)
+            var byGUID: [String: StoredEpisodeRecord] = [:]
+            var byEnclosure: [String: StoredEpisodeRecord] = [:]
+            for record in records {
+                byGUID[record.guid] = record
+                let enclosure = FeedURLNormalizer.normalize(record.enclosureURL)?.absoluteString ?? record.enclosureURL
+                byEnclosure[enclosure] = byEnclosure[enclosure] ?? record
+            }
+            for entry in entries {
+                let record = entry.guid.flatMap { byGUID[$0] }
+                    ?? entry.enclosure.flatMap { raw in
+                        byEnclosure[FeedURLNormalizer.normalize(raw)?.absoluteString ?? raw]
+                    }
+                guard let record else { continue }
+                let before = (record.transcriptsData, record.chaptersURL, record.segmentsURL, record.duration)
+                if !entry.transcripts.isEmpty {
+                    let links = entry.transcripts.compactMap { item -> TranscriptLink? in
+                        URL(string: item.url).map { TranscriptLink(url: $0, mimeType: item.type) }
+                    }
+                    let ordered = links.enumerated().sorted { lhs, rhs in
+                        let left = lhs.element.format?.rawValue ?? Int.max
+                        let right = rhs.element.format?.rawValue ?? Int.max
+                        return (left, lhs.offset) < (right, rhs.offset)
+                    }.map(\.element)
+                    if !ordered.isEmpty { Self.assign(\.transcriptsData, try encoder.encode(ordered), to: record) }
+                }
+                if let chapters = entry.chapters { Self.assign(\.chaptersURL, chapters, to: record) }
+                if let segments = entry.segments { Self.assign(\.segmentsURL, segments, to: record) }
+                if let duration = entry.duration, duration > 0 { Self.assign(\.duration, duration, to: record) }
+                if before != (record.transcriptsData, record.chaptersURL, record.segmentsURL, record.duration) {
+                    changed += 1
+                }
+            }
+        }
+        guard changed > 0 else { return 0 }
+        try saveAndPublish()
+        return changed
+    }
+
     /// The watch shows a plain-text description, so show notes travel without markup, chapters and transcripts.
     private static let companionDescriptionLimit = 1_500
 

@@ -496,6 +496,18 @@ enum UITestFixtureCatalog {
         return configuration
     }
 
+    /// The first Atlas episode's segments in the chapters scenario: one host-read ad inside the second chapter and
+    /// a self-promotion near the end, served offline by `FixtureURLProtocol`.
+    static let atlasSegmentsURL = URL(string: "https://fixtures.feedhouse.example/atlas-001-segments.json")!
+
+    @MainActor
+    static func segmentStore(for scenario: Scenario) throws -> SegmentStore {
+        try SegmentStore(
+            session: session(for: scenario),
+            directory: fixtureDirectory(for: scenario).appendingPathComponent("Segments", isDirectory: true)
+        )
+    }
+
     private static func session(for scenario: Scenario) -> URLSession {
         URLSession(configuration: downloadSessionConfiguration(for: scenario))
     }
@@ -586,7 +598,8 @@ enum UITestFixtureCatalog {
                 number == 1 && scenario == .playerChapters
                     && ProcessInfo.processInfo.arguments.contains("--feedhouse-long-chapter-times")
                     ? longChapterDuration : data.duration,
-            chapters: number == 1 && scenario == .playerChapters ? playerChapters : []
+            chapters: number == 1 && scenario == .playerChapters ? playerChapters : [],
+            segmentsURL: number == 1 && scenario == .playerChapters ? atlasSegmentsURL : nil
         )
     }
 
@@ -876,6 +889,14 @@ private final class FixtureURLProtocol: URLProtocol {
         case ("fixtures.feedhouse.example", .storageFull)
             where url.pathExtension == "mp3":
             return FixtureResponse(status: 200, contentType: "audio/mpeg", body: "fixture audio")
+        case ("fixtures.feedhouse.example", .playerChapters) where url.path == "/atlas-001-segments.json":
+            return FixtureResponse(
+                status: 200,
+                contentType: "application/json",
+                body: "{\"segments\":["
+                    + "{\"start\":400,\"end\":445,\"kind\":\"hostReadAd\",\"confidence\":0.9},"
+                    + "{\"start\":1900,\"end\":1930,\"kind\":\"selfPromotion\",\"confidence\":0.9}]}"
+            )
         default:
             return nil
         }

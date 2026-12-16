@@ -159,12 +159,18 @@ final class AppRuntime {
         statisticsURL = libraryStore.storeURL == nil ? nil : try? ListeningStatistics.defaultFileURL
 #endif
         let statistics = ListeningStatistics(fileURL: statisticsURL)
+#if DEBUG
+        let segmentStore = try scenario.map { try UITestFixtureCatalog.segmentStore(for: $0) } ?? SegmentStore()
+#else
+        let segmentStore = SegmentStore()
+#endif
         let playbackController = PlaybackController(
             library: libraryStore, downloads: downloadService, mediaCache: playbackCache, engine: engine,
             statistics: statistics,
             defaultRate: { [libraryStore] episodeID in
                 PlaybackPreferences.startRate(forPodcast: libraryStore.podcast(feedID: episodeID.feedID)?.podcastGUID)
-            }
+            },
+            segmentStore: segmentStore
         )
         let playerProxy = PlayerProxy(controller: playbackController, artworkStore: artworkStore)
         let podcastSpeeds = PodcastSpeeds(library: libraryStore, player: playerProxy)
