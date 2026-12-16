@@ -8,7 +8,7 @@ import SwiftData
 /// Only reads a screen shows and never acts on belong here: whatever a screen can show was published after
 /// its commit, so it is already visible to this reader. Reads that decide a write stay in the queue.
 actor LibraryReader {
-    private typealias StoredEpisodeRecord = SchemaV12.StoredEpisodeRecord
+    private typealias StoredEpisodeRecord = SchemaV13.StoredEpisodeRecord
     private let container: ModelContainer
 
     init(container: ModelContainer) {

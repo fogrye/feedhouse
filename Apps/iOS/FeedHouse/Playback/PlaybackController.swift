@@ -49,6 +49,9 @@ final class PlaybackController {
     /// What the engine was last given for the current item.
     private var appliedSectionPlan = PlaybackSectionPlan()
     private var segmentsLoad: Task<Void, Never>?
+    private let chaptersStore: ChaptersStore
+    private var chaptersLoad: Task<Void, Never>?
+    private var chaptersObservation = 0
     private nonisolated(unsafe) var settingsObserver: NSObjectProtocol?
     private var queue = QueueState<EpisodeID>() {
         didSet {
@@ -129,6 +132,7 @@ final class PlaybackController {
         now: @escaping () -> Date = Date.init,
         resolveMegaphone: @escaping MegaphoneResolution = MegaphoneSessions.live,
         segmentStore: SegmentStore = SegmentStore(),
+        chaptersStore: ChaptersStore = .shared,
         defaults: UserDefaults = .standard
     ) {
         self.library = library
@@ -140,6 +144,7 @@ final class PlaybackController {
         self.now = now
         self.resolveMegaphone = resolveMegaphone
         self.segmentStore = segmentStore
+        self.chaptersStore = chaptersStore
         self.defaults = defaults
         self.sectionSettings = SectionPlaybackSettings(defaults: defaults)
         self.sectionOverrides = PodcastSectionOverride.overrides(in: defaults)
@@ -643,6 +648,7 @@ final class PlaybackController {
         let generation = itemGeneration
         if !restoring { pausedAt = nil }
         current = source
+        loadChapters(for: source.episodeID)
         observedDuration = nil
         duration = Self.validDuration(source.duration)
         self.position = !explicitStart && !restoring && (forceReplay || source.isPlayed) ? 0
@@ -1520,6 +1526,45 @@ final class PlaybackController {
         )
     }
 
+    /// Fetches the episode's JSON chapters when the feed has none of its own, and shows them without restarting
+    /// playback. Every path that sets or restores the current episode goes through `start`, which calls this; the
+    /// observation below repeats it when a feed refresh gives the current episode a new chapters URL.
+    private func loadChapters(for episodeID: EpisodeID) {
+        chaptersLoad?.cancel()
+        chaptersLoad = nil
+        let episode = library.episode(id: episodeID)
+        observeChaptersURL(of: episodeID, requested: episode?.chaptersURL)
+        guard let episode, !episode.hasFeedChapters, episode.chaptersURL != nil else { return }
+        chaptersLoad = Task { [weak self, chaptersStore] in
+            let loaded = await chaptersStore.chapters(for: episode)
+            guard let self, !Task.isCancelled, !loaded.isEmpty, self.current?.episodeID == episodeID else { return }
+            let chapters = ChaptersStore.effectiveChapters(of: episode, loaded: loaded)
+            guard self.current?.chapters != chapters else { return }
+            self.current?.chapters = chapters
+            self.publish()
+        }
+    }
+
+    /// Watches the current episode's record; a changed chapters URL loads its chapters. Only the latest
+    /// registration acts, so switching episodes leaves no duplicate chains behind.
+    private func observeChaptersURL(of episodeID: EpisodeID, requested: URL?) {
+        chaptersObservation &+= 1
+        let token = chaptersObservation
+        withObservationTracking {
+            _ = library.episode(id: episodeID)
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.chaptersObservation == token, self.current?.episodeID == episodeID else { return }
+                let url = self.library.episode(id: episodeID)?.chaptersURL
+                if url == requested {
+                    self.observeChaptersURL(of: episodeID, requested: requested)
+                } else {
+                    self.loadChapters(for: episodeID)
+                }
+            }
+        }
+    }
+
     /// Fetches the episode's segments when they aren't known yet, and hands the engine what changed.
     private func loadSegments(for episodeID: EpisodeID, identity: PlaybackIdentity) {
         segmentsLoad?.cancel()
@@ -1582,7 +1627,9 @@ final class PlaybackController {
             artworkURL: episode.artworkURL ?? podcast?.artworkURL,
             mediaURL: downloads?.localURL(for: episodeID) ?? episode.enclosureURL,
             duration: episode.duration,
-            chapters: episode.chapters,
+            chapters: ChaptersStore.effectiveChapters(
+                of: episode, loaded: chaptersStore.cachedChapters(for: episode) ?? []
+            ),
             restoredPosition: episode.progress,
             isPlayed: episode.isPlayed
         )
@@ -1607,7 +1654,7 @@ private struct PlaybackSource {
     let artworkURL: URL?
     let mediaURL: URL
     let duration: TimeInterval?
-    let chapters: [Chapter]
+    var chapters: [Chapter]
     let restoredPosition: TimeInterval
     let isPlayed: Bool
 }

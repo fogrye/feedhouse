@@ -52,6 +52,24 @@ final class RSSFeedParserTests: XCTestCase {
         XCTAssertEqual(podcast.episodes.map(\.segmentsURL), [URL(string: "https://example.com/a.json"), nil, nil])
     }
 
+    func testPodcastChaptersURLIsReadPerItem() throws {
+        let feed = """
+        <rss xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Show</title>
+        <item><guid>a</guid><title>A</title><enclosure url="https://example.com/a.mp3" type="audio/mpeg"/>
+        <podcast:chapters url="https://example.com/a-chapters.json" type="application/json+chapters"/></item>
+        <item><guid>b</guid><title>B</title><enclosure url="https://example.com/b.mp3" type="audio/mpeg"/></item>
+        <item><guid>c</guid><title>C</title><enclosure url="https://example.com/c.mp3" type="audio/mpeg"/>
+        <podcast:chapters url="not a url"/></item>
+        </channel></rss>
+        """
+        guard case .success(let podcast) = RSSFeedParser().parse(
+            Data(feed.utf8), requestedURL: URL(string: "https://example.com/feed.xml")!
+        ) else { return XCTFail("Expected a valid podcast") }
+        XCTAssertEqual(
+            podcast.episodes.map(\.chaptersURL), [URL(string: "https://example.com/a-chapters.json"), nil, nil]
+        )
+    }
+
     func testParserMapsRSSAndITunesFields() {
         let result = RSSFeedParser().parse(
             Data(richFeed.utf8),

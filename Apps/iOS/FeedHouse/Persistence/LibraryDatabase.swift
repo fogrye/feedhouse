@@ -7,7 +7,7 @@ import SwiftData
 // swiftlint:disable:next type_body_length
 actor LibraryDatabase {
     private typealias StoredPodcastRecord = SchemaV8.StoredPodcastRecord
-    private typealias StoredEpisodeRecord = SchemaV12.StoredEpisodeRecord
+    private typealias StoredEpisodeRecord = SchemaV13.StoredEpisodeRecord
     private typealias StoredPlaybackRecord = SchemaV7.StoredPlaybackRecord
     private typealias StoredSyncMarkerRecord = SchemaV6.StoredSyncMarkerRecord
     private typealias StoredSyncAccountRecord = SchemaV6.StoredSyncAccountRecord
@@ -76,7 +76,7 @@ actor LibraryDatabase {
         followDatesSince: Date? = nil
     ) throws -> LibraryDatabaseResult<LibrarySnapshot> {
         precondition(openedContext == nil, "LibraryDatabase can only be opened once")
-        let schema = Schema(versionedSchema: SchemaV12.self)
+        let schema = Schema(versionedSchema: SchemaV13.self)
         let configuration: ModelConfiguration
         if inMemory {
             configuration = ModelConfiguration(
@@ -1523,6 +1523,7 @@ actor LibraryDatabase {
             Self.assign(\.language, language, to: record)
             Self.assign(\.episodeTypeRaw, episode.episodeType?.rawValue, to: record)
             Self.assign(\.segmentsURL, episode.segmentsURL?.absoluteString, to: record)
+            Self.assign(\.chaptersURL, episode.chaptersURL?.absoluteString, to: record)
             insertAlias(
                 kind: "episode", url: episode.enclosureURL,
                 feedID: feedID, target: stableID, known: &knownAliases
@@ -1646,18 +1647,17 @@ actor LibraryDatabase {
         // Every podcast's stored guid can be matched; a podcast joins one only through a guid its own feed declared.
         // So DOU's old address, whose feed now carries the guid derived from libsyn's final URL, joins the libsyn copy,
         // while two derived guids only meet when their addresses are already equal.
-        var guidHolders: [String: Int] = [:]
+        var guidHolders: [String: [Int]] = [:]
         for (index, record) in records.enumerated() {
             for key in Self.addresses(of: record) where holders[key] == nil { holders[key] = index }
-            let guid = Self.podcastGUID(of: record)
-            if guidHolders[guid] == nil { guidHolders[guid] = index }
+            guidHolders[Self.podcastGUID(of: record), default: []].append(index)
         }
         for (index, record) in records.enumerated() {
             var own: Set<String> = [record.effectiveURL]
             if let original = URL(string: record.effectiveURL).flatMap(Self.originalAddress(of:)) { own.insert(original) }
             for key in own { if let other = holders[key], other != index { join(index, other) } }
-            if let guid = Self.declaredGUID(of: record), let other = guidHolders[guid], other != index {
-                join(index, other)
+            if let guid = Self.declaredGUID(of: record) {
+                for other in guidHolders[guid] ?? [] where other != index { join(index, other) }
             }
         }
         var components: [Int: [StoredPodcastRecord]] = [:]
@@ -2321,7 +2321,8 @@ actor LibraryDatabase {
             generatedChaptersData: record.generatedChaptersData,
             generatedChaptersOrigin: record.generatedChaptersOrigin.flatMap(ChapterOrigin.init(rawValue:)),
             episodeType: record.episodeTypeRaw.flatMap(EpisodeType.init(rawValue:)),
-            segmentsURL: record.segmentsURL.flatMap(URL.init(string:))
+            segmentsURL: record.segmentsURL.flatMap(URL.init(string:)),
+            chaptersURL: record.chaptersURL.flatMap(URL.init(string:))
         )
     }
     private static let fallbackPassNamespace = UUID(uuidString: "8d1c6f3e-5b2a-4c7e-9f10-3a6b2d4e5f71")!

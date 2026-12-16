@@ -173,6 +173,39 @@ final class LibraryWorkTests: XCTestCase {
         XCTAssertEqual(work.savedEpisodeRows, 0)
     }
 
+    /// A refresh that brings an episode's chapters URL stores it, and an identical refresh writes nothing.
+    @MainActor
+    func testRefreshStoresTheChaptersURLAndAnIdenticalOneWritesNothing() async throws {
+        let store = try await LibraryStore.open(inMemory: true)
+        let plain = podcast("chaptered", guids: (0..<10).map { "e\($0)" })
+        let outcome = try await store.follow(plain)
+        let feedID = try XCTUnwrap(outcome.newFeedID)
+        XCTAssertTrue(store.allEpisodes.allSatisfy { $0.chaptersURL == nil })
+        let feed = Podcast(
+            requestedURL: plain.requestedURL, effectiveURL: plain.effectiveURL, title: plain.title,
+            episodes: plain.episodes.map { episode in
+                Episode(guid: episode.guid, title: episode.title, description: episode.description,
+                        enclosureURL: episode.enclosureURL, publicationDate: episode.publicationDate,
+                        duration: episode.duration,
+                        chaptersURL: URL(string: "https://example.com/chapters/\(episode.guid).json"))
+            }
+        )
+        _ = try await store.commitFeedRefresh(
+            feedID: feedID, outcome: .modified(feed, FeedResponseMetadata()), at: start, alertsAuthorized: false
+        )
+        XCTAssertEqual(store.allEpisodes.compactMap(\.chaptersURL).count, 10)
+        XCTAssertEqual(
+            store.episode(id: EpisodeID(feedID: feedID, guid: "e3"))?.chaptersURL,
+            URL(string: "https://example.com/chapters/e3.json")
+        )
+        await store.resetWork()
+        _ = try await store.commitFeedRefresh(
+            feedID: feedID, outcome: .modified(feed, FeedResponseMetadata()), at: start, alertsAuthorized: false
+        )
+        let work = await store.work()
+        XCTAssertEqual(work.savedEpisodeRows, 0)
+    }
+
     /// A synced action waiting on a podcast the library doesn't have must not make each feed refresh index every
     /// episode: on a cold start that held the one transaction queue for seconds, and show notes waited behind it.
     @MainActor
@@ -947,7 +980,7 @@ final class LibraryWorkTests: XCTestCase {
 
     /// URL aliases of the feed record `feedID` names, read straight from the store file.
     private func feedAliasCount(at storeURL: URL, feedID: FeedID) throws -> Int {
-        let schema = Schema(versionedSchema: SchemaV12.self)
+        let schema = Schema(versionedSchema: SchemaV13.self)
         let configuration = ModelConfiguration("Library", schema: schema, url: storeURL, cloudKitDatabase: .none)
         let context = ModelContext(try ModelContainer(for: schema, configurations: [configuration]))
         let target = feedID.rawValue

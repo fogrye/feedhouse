@@ -17,6 +17,8 @@ struct EpisodeDetailView: View {
     @State private var viewModel = EpisodeDetailViewModel()
     /// Read on appearance: the library in memory leaves show notes out.
     @State private var notes: String?
+    /// Chapters from the episode's `<podcast:chapters>` file, used when the feed has none inline.
+    @State private var loadedChapters: [Chapter] = []
     @AppStorage(DurationDisplayStyle.storageKey)
     private var durationDisplayStyleRawValue = DurationDisplayStyle.hoursMinutesSeconds.rawValue
 
@@ -33,6 +35,7 @@ struct EpisodeDetailView: View {
     var body: some View {
         Group {
             if let episode = libraryStore.episode(id: episodeID) {
+                let chapters = ChaptersStore.effectiveChapters(of: episode, loaded: loadedChapters)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
                         episodeHeader(episode)
@@ -44,12 +47,13 @@ struct EpisodeDetailView: View {
                                 .padding(.top, 16)
                         }
 
-                        if episode.chapters.isEmpty {
+                        if chapters.isEmpty {
                             EpisodeChaptersUnavailable()
                                 .padding(.top, 20)
                         } else {
                             EpisodeChapterSection(
                                 episode: episode,
+                                chapters: chapters,
                                 viewModel: viewModel,
                                 timestampWidth: chapterTimestampWidth
                             )
@@ -95,6 +99,15 @@ struct EpisodeDetailView: View {
         }
         .task(id: episodeID) {
             notes = await libraryStore.episodeNotes(id: episodeID)
+        }
+        .task(id: libraryStore.episode(id: episodeID)?.chaptersURL) {
+            guard let episode = libraryStore.episode(id: episodeID), !episode.hasFeedChapters,
+                  episode.chaptersURL != nil else {
+                loadedChapters = []
+                return
+            }
+            loadedChapters = ChaptersStore.shared.cachedChapters(for: episode) ?? []
+            loadedChapters = await ChaptersStore.shared.chapters(for: episode)
         }
         .alert("Couldn’t Update Episode", isPresented: $viewModel.markingPlayedFailed) {
             Button("OK", role: .cancel) {}
@@ -297,15 +310,17 @@ private struct EpisodePrimaryButton: View {
 private struct EpisodeChapterSection: View {
     @Environment(PlayerProxy.self) private var player
     let episode: StoredEpisode
+    let chapters: [Chapter]
     let viewModel: EpisodeDetailViewModel
     let timestampWidth: CGFloat
 
     var body: some View {
         EpisodeChapterList(
             episode: episode,
+            chapters: chapters,
             viewModel: viewModel,
             timestampWidth: timestampWidth,
-            activeIndex: viewModel.activeChapterIndex(for: episode, player: player)
+            activeIndex: viewModel.activeChapterIndex(for: episode, chapters: chapters, player: player)
         )
     }
 }
@@ -313,15 +328,17 @@ private struct EpisodeChapterSection: View {
 private struct EpisodeChapterList: View {
     @Environment(PlayerProxy.self) private var player
     let episode: StoredEpisode
+    let chapters: [Chapter]
     let viewModel: EpisodeDetailViewModel
     let timestampWidth: CGFloat
     let activeIndex: Int?
 
     var body: some View {
         EpisodeChapterCard(
-            chapters: episode.chapters,
+            chapters: chapters,
             timestampWidth: timestampWidth,
-            madeFromTranscriptNote: episode.hasFeedChapters ? nil : Self.note(for: episode.generatedChaptersOrigin),
+            madeFromTranscriptNote: episode.hasFeedChapters || chapters != episode.chapters
+                ? nil : Self.note(for: episode.generatedChaptersOrigin),
             activeIndex: activeIndex,
             onSelect: { viewModel.play(episode, from: $0, player: player) }
         )

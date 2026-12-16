@@ -104,6 +104,8 @@ public struct Episode: Codable, Hashable, Sendable {
     public let episodeType: EpisodeType?
     /// The feed's `<feedhouse:segments url>`: where the episode's published sections can be fetched.
     public let segmentsURL: URL?
+    /// The item's `<podcast:chapters url>`: a Podcasting 2.0 JSON chapters file, used when the feed has no inline chapters.
+    public let chaptersURL: URL?
 
     public init(
         guid: String,
@@ -117,7 +119,8 @@ public struct Episode: Codable, Hashable, Sendable {
         chapters: [Chapter] = [],
         transcripts: [TranscriptLink] = [],
         episodeType: EpisodeType? = nil,
-        segmentsURL: URL? = nil
+        segmentsURL: URL? = nil,
+        chaptersURL: URL? = nil
     ) {
         self.guid = guid
         self.title = title
@@ -131,11 +134,12 @@ public struct Episode: Codable, Hashable, Sendable {
         self.transcripts = transcripts
         self.episodeType = episodeType
         self.segmentsURL = segmentsURL
+        self.chaptersURL = chaptersURL
     }
 
     private enum CodingKeys: String, CodingKey {
         case guid, title, author, description, enclosureURL, publicationDate, duration, artworkURL, chapters
-        case transcripts, episodeType, segmentsURL
+        case transcripts, episodeType, segmentsURL, chaptersURL
     }
 
     public init(from decoder: Decoder) throws {
@@ -152,6 +156,7 @@ public struct Episode: Codable, Hashable, Sendable {
         transcripts = try container.decodeIfPresent([TranscriptLink].self, forKey: .transcripts) ?? []
         episodeType = try container.decodeIfPresent(EpisodeType.self, forKey: .episodeType)
         segmentsURL = try container.decodeIfPresent(URL.self, forKey: .segmentsURL)
+        chaptersURL = try container.decodeIfPresent(URL.self, forKey: .chaptersURL)
     }
 
     public func id(for feedID: FeedID) -> EpisodeID {

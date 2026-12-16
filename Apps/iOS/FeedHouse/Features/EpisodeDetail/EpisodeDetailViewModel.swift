@@ -57,10 +57,10 @@ final class EpisodeDetailViewModel {
             player.playEpisode(episode.id, startingAt: chapter.startTime)
         }
     }
-    func activeChapterIndex(for episode: StoredEpisode, player: PlayerProxy) -> Int? {
+    func activeChapterIndex(for episode: StoredEpisode, chapters: [Chapter], player: PlayerProxy) -> Int? {
         guard player.prepared?.identity.episodeID == episode.id,
               player.clock.identity?.episodeID == episode.id else { return nil }
-        return episode.chapters.lastIndex { $0.startTime <= player.clock.position }
+        return chapters.lastIndex { $0.startTime <= player.clock.position }
     }
     func metadata(for episode: StoredEpisode) -> [String] {
         [episode.publicationDate?.formatted(date: .abbreviated, time: .omitted),

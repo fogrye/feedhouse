@@ -70,6 +70,8 @@ struct StoredEpisode: Equatable, Sendable {
     let episodeType: EpisodeType?
     /// The feed's `<feedhouse:segments url>`: where the episode's published sections are fetched.
     let segmentsURL: URL?
+    /// The item's `<podcast:chapters url>`: JSON chapters fetched when the feed has no inline ones.
+    let chaptersURL: URL?
     var isPlayed: Bool { listening.isPlayed }
     var isListened: Bool { listening.isPlayed || listening.furthestPosition > 0 }
 
@@ -121,7 +123,8 @@ struct StoredEpisode: Equatable, Sendable {
         generatedChaptersData: Data? = nil,
         generatedChaptersOrigin: ChapterOrigin? = nil,
         episodeType: EpisodeType? = nil,
-        segmentsURL: URL? = nil
+        segmentsURL: URL? = nil,
+        chaptersURL: URL? = nil
     ) {
         self.id = id
         self.title = title
@@ -142,6 +145,7 @@ struct StoredEpisode: Equatable, Sendable {
         self.language = language
         self.episodeType = episodeType
         self.segmentsURL = segmentsURL
+        self.chaptersURL = chaptersURL
     }
 }
 
