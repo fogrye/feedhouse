@@ -11,8 +11,9 @@ Always removed:
   /tmp/fh<N>                  temporary TestFlight archives and export plists
 
   --devices          also uninstall FeedHouse QA from the paired iPhone and Apple Watch
-  --derived          also delete .build/ValidationDerived, .build/ValidationTSan and .build/DeviceDerived (next build
-                     is a cold one)
+  --derived          also delete .build/ValidationDerived, .build/ValidationTSan, .build/DeviceDerived and
+                     .build/core-build (FeedHouseCore's `swift test` scratch); the next build is a cold one
+  --traces           also delete .build/Traces, the Instruments recordings `device.py trace` writes
   --archives         also delete "FeedHouse build <N>.xcarchive" from Xcode's Archives, where a failed export
                      leaves them for an Organizer upload; only once that build is on TestFlight
   --result NAME ...  only delete .build/Results/NAME.xcresult and exit, to rerun that scenario (nothing else)
@@ -84,7 +85,7 @@ def main(args):
             remove(ROOT / "artifacts" / name)
         return
 
-    unknown = set(args) - {"--devices", "--derived", "--archives"}
+    unknown = set(args) - {"--devices", "--derived", "--archives", "--traces"}
     if unknown:
         sys.exit(__doc__)
 
@@ -113,6 +114,9 @@ def main(args):
         remove(ROOT / ".build/ValidationDerived")
         remove(ROOT / ".build/ValidationTSan")
         remove(ROOT / ".build/DeviceDerived")
+        remove(ROOT / ".build/core-build")
+    if "--traces" in args:
+        remove(ROOT / ".build/Traces")
     if "--archives" in args:
         organizer = Path.home() / "Library/Developer/Xcode/Archives"
         for archive in organizer.glob("*/FeedHouse build [0-9]*.xcarchive"):
