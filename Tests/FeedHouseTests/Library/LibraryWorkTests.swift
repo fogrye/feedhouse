@@ -684,6 +684,70 @@ final class LibraryWorkTests: XCTestCase {
         )
     }
 
+    /// The length a proxy timed an episode's artifacts on is stored once, replaced when the timeline changes, and an
+    /// older server's missing field means the ad-free timeline; a refresh never replaces what the updates announced.
+    @MainActor
+    func testProxyFileTimelineSizeIsStoredOnceReplacedAndKeptAcrossARefresh() async throws {
+        let store = try await LibraryStore.open(inMemory: true)
+        let plain = podcast("timed", guids: ["e0", "e1", "e2"])
+        let outcome = try await store.follow(plain)
+        let feedID = try XCTUnwrap(outcome.newFeedID)
+        let feed = plain.effectiveURL.absoluteString
+        func size(_ guid: String) -> Int64? {
+            store.episode(id: EpisodeID(feedID: feedID, guid: guid))?.fileTimelineSize
+        }
+        let updates = [
+            ProxyEpisodeArtifacts(feed: feed, guid: "e0", chapters: "https://p.example/c0.json?v=aaaaaaaaaaaa",
+                                  timeline: "file", size: 48_123_456),
+            ProxyEpisodeArtifacts(feed: feed, guid: "e1", chapters: "https://p.example/c1.json?v=bbbbbbbbbbbb",
+                                  timeline: "ad_free"),
+            ProxyEpisodeArtifacts(feed: feed, guid: "e2", chapters: "https://p.example/c2.json?v=cccccccccccc")
+        ]
+        await store.resetWork()
+        let applied = try await store.applyProxyArtifacts(updates)
+        XCTAssertEqual(applied, 3)
+        XCTAssertEqual(size("e0"), 48_123_456)
+        XCTAssertNil(size("e1"))
+        XCTAssertNil(size("e2"), "A missing field is the ad-free timeline")
+
+        let revision = store.snapshotRevision
+        await store.resetWork()
+        let repeated = try await store.applyProxyArtifacts(updates)
+        let work = await store.work()
+        XCTAssertEqual(repeated, 0)
+        XCTAssertEqual(work.savedModels, 0)
+        XCTAssertEqual(store.snapshotRevision, revision)
+
+        // A refresh whose feed carries other URLs fills only what the updates left empty on a file-timed episode.
+        let refreshed = Podcast(
+            requestedURL: plain.requestedURL, effectiveURL: plain.effectiveURL, title: plain.title,
+            episodes: plain.episodes.map { episode in
+                Episode(guid: episode.guid, title: episode.title, description: episode.description,
+                        enclosureURL: episode.enclosureURL, publicationDate: episode.publicationDate,
+                        duration: episode.duration,
+                        segmentsURL: URL(string: "https://feed.example/segments/\(episode.guid).json"),
+                        chaptersURL: URL(string: "https://feed.example/chapters/\(episode.guid).json"))
+            }
+        )
+        _ = try await store.commitFeedRefresh(
+            feedID: feedID, outcome: .modified(refreshed, FeedResponseMetadata()), at: start, alertsAuthorized: false
+        )
+        let timed = try XCTUnwrap(store.episode(id: EpisodeID(feedID: feedID, guid: "e0")))
+        XCTAssertEqual(timed.chaptersURL?.absoluteString, "https://p.example/c0.json?v=aaaaaaaaaaaa")
+        XCTAssertEqual(timed.segmentsURL?.absoluteString, "https://feed.example/segments/e0.json", "Nothing was announced")
+        let adFree = try XCTUnwrap(store.episode(id: EpisodeID(feedID: feedID, guid: "e1")))
+        XCTAssertEqual(adFree.chaptersURL?.absoluteString, "https://feed.example/chapters/e1.json")
+
+        // The proxy later says the file changed.
+        let replaced = try await store.applyProxyArtifacts([
+            ProxyEpisodeArtifacts(feed: feed, guid: "e0", timeline: "file", size: 51_000_000),
+            ProxyEpisodeArtifacts(feed: feed, guid: "e1", timeline: "file", size: 7)
+        ])
+        XCTAssertEqual(replaced, 2)
+        XCTAssertEqual(size("e0"), 51_000_000)
+        XCTAssertEqual(size("e1"), 7)
+    }
+
     // MARK: Connecting to a FeedHouse sync proxy
 
     private func proxied(_ original: String) -> URL {
@@ -1037,7 +1101,7 @@ final class LibraryWorkTests: XCTestCase {
 
     /// URL aliases of the feed record `feedID` names, read straight from the store file.
     private func feedAliasCount(at storeURL: URL, feedID: FeedID) throws -> Int {
-        let schema = Schema(versionedSchema: SchemaV13.self)
+        let schema = Schema(versionedSchema: SchemaV14.self)
         let configuration = ModelConfiguration("Library", schema: schema, url: storeURL, cloudKitDatabase: .none)
         let context = ModelContext(try ModelContainer(for: schema, configurations: [configuration]))
         let target = feedID.rawValue

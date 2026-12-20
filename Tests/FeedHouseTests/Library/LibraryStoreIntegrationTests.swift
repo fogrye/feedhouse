@@ -333,6 +333,43 @@ final class LibraryStoreIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testV13StoreOpensUnderV14KeepingEpisodesAndTakingFileTimelineSizes() async throws {
+        do {
+            let schema = Schema(versionedSchema: SchemaV13.self)
+            let configuration = ModelConfiguration("Library", schema: schema, url: storeURL, cloudKitDatabase: .none)
+            let container = try ModelContainer(for: schema, configurations: [configuration])
+            let context = ModelContext(container)
+            context.insert(SchemaV8.StoredPodcastRecord(
+                feedID: "v13-feed", requestedURL: "https://example.com/v13.xml",
+                effectiveURL: "https://example.com/v13.xml", title: "Retained Podcast",
+                author: nil, podcastDescription: nil, artworkURL: nil, followedOrder: 0
+            ))
+            let episode = SchemaV13.StoredEpisodeRecord()
+            episode.stableID = "8:v13-feede1"
+            episode.feedID = "v13-feed"
+            episode.guid = "e1"
+            episode.title = "Retained episode"
+            episode.enclosureURL = "https://example.com/v13/e1.mp3"
+            episode.progress = 9
+            context.insert(episode)
+            try context.save()
+        }
+
+        let migrated = try await LibraryStore.open(storeURL: storeURL)
+        let stored = try XCTUnwrap(migrated.allEpisodes.first)
+        XCTAssertEqual(stored.title, "Retained episode")
+        XCTAssertEqual(stored.progress, 9)
+        XCTAssertNil(stored.fileTimelineSize)
+        _ = try await migrated.applyProxyArtifacts([
+            ProxyEpisodeArtifacts(
+                feed: "https://example.com/v13.xml", guid: "e1", timeline: "file", size: 48_123_456
+            )
+        ])
+        let reopened = try await LibraryStore.open(storeURL: storeURL)
+        XCTAssertEqual(reopened.episode(id: stored.id)?.fileTimelineSize, 48_123_456)
+    }
+
+    @MainActor
     func testHistoricalV5StoreMigratesFromPreV6BinaryFixture() async throws {
         let fixture = try XCTUnwrap(
             Bundle(for: LibraryStoreIntegrationTests.self)

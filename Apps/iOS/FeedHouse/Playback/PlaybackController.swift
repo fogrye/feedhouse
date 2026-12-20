@@ -55,6 +55,11 @@ final class PlaybackController {
     private var chaptersLoad: Task<Void, Never>?
     private var chaptersObservation = 0
     private var segmentsObservation = 0
+    /// Lengths of the streams episodes timed on a file play: their chapters, segments and transcript timings apply
+    /// only to audio of exactly that length.
+    private let streamSizes: StreamSizes
+    private var streamSizeProbe: Task<Void, Never>?
+    private var timelineObservation = 0
     private nonisolated(unsafe) var settingsObserver: NSObjectProtocol?
     private var queue = QueueState<EpisodeID>() {
         didSet {
@@ -136,6 +141,7 @@ final class PlaybackController {
         resolveMegaphone: @escaping MegaphoneResolution = MegaphoneSessions.live,
         segmentStore: SegmentStore = SegmentStore(),
         chaptersStore: ChaptersStore = .shared,
+        streamSizes: StreamSizes = StreamSizes(),
         defaults: UserDefaults = .standard
     ) {
         self.library = library
@@ -148,6 +154,7 @@ final class PlaybackController {
         self.resolveMegaphone = resolveMegaphone
         self.segmentStore = segmentStore
         self.chaptersStore = chaptersStore
+        self.streamSizes = streamSizes
         self.defaults = defaults
         self.sectionSettings = SectionPlaybackSettings(defaults: defaults)
         self.sectionOverrides = PodcastSectionOverride.overrides(in: defaults)
@@ -1497,8 +1504,12 @@ final class PlaybackController {
     ) {
         itemSession = session
         // Segments already known (this run's, or kept from an earlier one) go with the item; the rest follow when
-        // they arrive, without restarting playback.
-        itemSegments = library.episode(id: source.episodeID).flatMap(segmentStore.cachedSegments(for:)) ?? []
+        // they arrive, without restarting playback. An episode timed on a file gets none until the audio is known
+        // to be that file.
+        itemSegments = library.episode(id: source.episodeID).flatMap { episode in
+            timelineCheck(of: episode, mediaURL: source.mediaURL).allowsTimedArtifacts
+                ? segmentStore.cachedSegments(for: episode) : nil
+        } ?? []
         adMarks = marks(for: itemSegments, episodeID: source.episodeID)
         let plan = sectionPlan(for: itemSegments, episodeID: source.episodeID)
         appliedSectionPlan = plan
@@ -1517,6 +1528,63 @@ final class PlaybackController {
         )
         engine.replaceCurrentItem(with: item, identity: identity, position: position, rate: rate, shouldPlay: shouldAutoplay)
         loadSegments(for: source.episodeID, identity: identity)
+        resolveStreamSize(for: source)
+    }
+
+    /// Whether the audio the engine plays for `episode` is the file its chapters, segments and transcript timings
+    /// were made on: a download is measured on disk, a stream by what `resolveStreamSize` found. Episodes on the
+    /// ad-free timeline always match.
+    private func timelineCheck(of episode: StoredEpisode, mediaURL: URL) -> TimelineCheck {
+        guard episode.fileTimelineSize != nil else { return .matches }
+        let bytes = mediaURL.isFileURL ? Self.fileLength(of: mediaURL) : streamSizes.bytes(of: mediaURL)
+        return episode.timelineCheck(audioBytes: bytes)
+    }
+
+    private static func fileLength(of url: URL) -> Int64? {
+        (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value
+    }
+
+    /// Finds the length of the stream an episode timed on a file plays, then lets its timed artifacts apply if it
+    /// matches. Until it is known nothing timed applies; a probe that fails leaves it so until the next item.
+    private func resolveStreamSize(for source: PlaybackSource) {
+        guard !source.mediaURL.isFileURL, streamSizes.bytes(of: source.mediaURL) == nil,
+              library.episode(id: source.episodeID)?.fileTimelineSize != nil, let identity else { return }
+        let url = source.mediaURL
+        streamSizeProbe?.cancel()
+        streamSizeProbe = Task { [weak self, streamSizes] in
+            guard await streamSizes.resolve(url) != nil, let self, !Task.isCancelled,
+                  self.identity == identity else { return }
+            self.timelineChanged(source.episodeID)
+        }
+    }
+
+    /// The current episode's timeline or the length of its audio became known or changed: chapters and segments
+    /// are applied or dropped to match.
+    private func timelineChanged(_ episodeID: EpisodeID) {
+        guard let current, current.episodeID == episodeID else { return }
+        loadChapters(for: episodeID)
+        if let identity { loadSegments(for: episodeID, identity: identity) }
+        resolveStreamSize(for: current)
+    }
+
+    /// Watches the current episode's record; a changed file timeline applies or drops its timed artifacts. Only the
+    /// latest registration acts.
+    private func observeTimeline(of episodeID: EpisodeID, requested: Int64?) {
+        timelineObservation &+= 1
+        let token = timelineObservation
+        withObservationTracking {
+            _ = library.episode(id: episodeID)
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.timelineObservation == token, self.current?.episodeID == episodeID else { return }
+                let size = self.library.episode(id: episodeID)?.fileTimelineSize
+                if size == requested {
+                    self.observeTimeline(of: episodeID, requested: requested)
+                } else {
+                    self.timelineChanged(episodeID)
+                }
+            }
+        }
     }
 
     private func effectiveSectionSettings(episodeID: EpisodeID?) -> SectionPlaybackSettings {
@@ -1547,7 +1615,18 @@ final class PlaybackController {
         chaptersLoad = nil
         let episode = library.episode(id: episodeID)
         observeChaptersURL(of: episodeID, requested: episode?.chaptersURL)
-        guard let episode, !episode.hasFeedChapters, episode.chaptersURL != nil else { return }
+        observeTimeline(of: episodeID, requested: episode?.fileTimelineSize)
+        guard let episode, let source = current, source.episodeID == episodeID else { return }
+        // Chapters timed on a file show only while the audio is known to be that file.
+        let allowed = timelineCheck(of: episode, mediaURL: source.mediaURL).allowsTimedArtifacts
+        let known = allowed
+            ? ChaptersStore.effectiveChapters(of: episode, loaded: chaptersStore.cachedChapters(for: episode) ?? [])
+            : []
+        if source.chapters != known {
+            current?.chapters = known
+            publish()
+        }
+        guard allowed, !episode.hasFeedChapters, episode.chaptersURL != nil else { return }
         chaptersLoad = Task { [weak self, chaptersStore] in
             let loaded = await chaptersStore.chapters(for: episode)
             guard let self, !Task.isCancelled, !loaded.isEmpty, self.current?.episodeID == episodeID else { return }
@@ -1585,7 +1664,8 @@ final class PlaybackController {
         segmentsLoad = nil
         let episode = library.episode(id: episodeID)
         observeSegmentsURL(of: episodeID, identity: identity, requested: episode?.segmentsURL)
-        guard let episode, episode.segmentsURL != nil else {
+        guard let episode, episode.segmentsURL != nil,
+              current.map({ timelineCheck(of: episode, mediaURL: $0.mediaURL).allowsTimedArtifacts }) ?? true else {
             if !itemSegments.isEmpty, self.identity == identity {
                 itemSegments = []
                 applySectionPlan()
@@ -1645,6 +1725,8 @@ final class PlaybackController {
     private func cancelItemLoad() {
         itemLoad?.cancel()
         itemLoad = nil
+        streamSizeProbe?.cancel()
+        streamSizeProbe = nil
         pendingItemPosition = nil
         itemSession = nil
         segmentsLoad?.cancel()
@@ -1665,6 +1747,8 @@ final class PlaybackController {
     private func source(for episodeID: EpisodeID) -> PlaybackSource? {
         guard let episode = library.episode(id: episodeID) else { return nil }
         let podcast = library.storedPodcast(feedID: episodeID.feedID)
+        let mediaURL = downloads?.localURL(for: episodeID) ?? episode.enclosureURL
+        let timed = timelineCheck(of: episode, mediaURL: mediaURL).allowsTimedArtifacts
         return PlaybackSource(
             episodeID: episodeID,
             title: episode.title,
@@ -1672,11 +1756,11 @@ final class PlaybackController {
             author: episode.author,
             publicationDate: episode.publicationDate,
             artworkURL: episode.artworkURL ?? podcast?.artworkURL,
-            mediaURL: downloads?.localURL(for: episodeID) ?? episode.enclosureURL,
+            mediaURL: mediaURL,
             duration: episode.duration,
-            chapters: ChaptersStore.effectiveChapters(
+            chapters: timed ? ChaptersStore.effectiveChapters(
                 of: episode, loaded: chaptersStore.cachedChapters(for: episode) ?? []
-            ),
+            ) : [],
             restoredPosition: episode.progress,
             isPlayed: episode.isPlayed
         )

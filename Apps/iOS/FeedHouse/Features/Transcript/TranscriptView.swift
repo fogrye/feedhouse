@@ -9,6 +9,7 @@ struct TranscriptView: View {
     let episodeID: EpisodeID
     let onPlaybackDockScroll: @MainActor @Sendable (PlaybackDockScrollDirection) -> Void
 
+    private let streamSizes = StreamSizes.shared
     @State private var viewModel = TranscriptViewModel()
 
     init(
@@ -55,9 +56,12 @@ struct TranscriptView: View {
                     }
 
                     if let document = transcripts.documents[episodeID] {
+                        // A publisher's transcript timed on a file follows playback only while the audio is known to
+                        // be that file; a transcript made on this iPhone was timed on the audio it was made from.
                         TranscriptParagraphList(
                             episodeID: episodeID,
                             paragraphs: viewModel.paragraphs(for: document),
+                            isTimed: document.isOnDevice || streamSizes.check(episode).allowsTimedArtifacts,
                             viewModel: viewModel,
                             proxy: proxy
                         )
@@ -95,6 +99,9 @@ struct TranscriptView: View {
         .task(id: episodeID) {
             transcripts.show(episode)
         }
+        .task(id: "\(episode.enclosureURL.absoluteString)|\(episode.fileTimelineSize ?? -1)|\(episode.download != nil)") {
+            await streamSizes.prepare(episode)
+        }
         .onChange(of: TranscriptLink.preferred(in: episode.transcripts)?.url) {
             transcripts.load(episode)
         }
@@ -110,14 +117,16 @@ private struct TranscriptParagraphList: View {
     @Environment(PlayerProxy.self) private var player
     let episodeID: EpisodeID
     let paragraphs: [TranscriptSegment]
+    /// False when the transcript's times don't belong to the audio: it is plain text, with no highlight and no seeking.
+    let isTimed: Bool
     let viewModel: TranscriptViewModel
     let proxy: ScrollViewProxy
     @State private var didScrollToActive = false
 
     var body: some View {
-        let activeIndex = viewModel.activeIndex(in: paragraphs, episodeID: episodeID, player: player)
-        TranscriptParagraphRows(episodeID: episodeID, paragraphs: paragraphs, viewModel: viewModel,
-                                activeIndex: activeIndex)
+        let activeIndex = isTimed ? viewModel.activeIndex(in: paragraphs, episodeID: episodeID, player: player) : nil
+        TranscriptParagraphRows(episodeID: episodeID, paragraphs: paragraphs, isTimed: isTimed,
+                                viewModel: viewModel, activeIndex: activeIndex)
             .equatable()
             .onAppear {
                 guard !didScrollToActive, let activeIndex, activeIndex > 0 else { return }
@@ -131,12 +140,13 @@ private struct TranscriptParagraphRows: View, Equatable {
     @Environment(PlayerProxy.self) private var player
     let episodeID: EpisodeID
     let paragraphs: [TranscriptSegment]
+    let isTimed: Bool
     let viewModel: TranscriptViewModel
     let activeIndex: Int?
 
     nonisolated static func == (lhs: TranscriptParagraphRows, rhs: TranscriptParagraphRows) -> Bool {
         // Paragraphs are grouped once per episode and cached, so the count stands in for comparing every one.
-        lhs.episodeID == rhs.episodeID && lhs.activeIndex == rhs.activeIndex
+        lhs.episodeID == rhs.episodeID && lhs.activeIndex == rhs.activeIndex && lhs.isTimed == rhs.isTimed
             && lhs.paragraphs.count == rhs.paragraphs.count
     }
 
@@ -144,16 +154,22 @@ private struct TranscriptParagraphRows: View, Equatable {
         LazyVStack(alignment: .leading, spacing: 0) {
             ForEach(Array(paragraphs.enumerated()), id: \.offset) { index, paragraph in
                 let active = activeIndex == index
-                Button {
-                    viewModel.play(episodeID, from: paragraph, player: player)
-                } label: {
-                    TranscriptParagraphRow(paragraph: paragraph, active: active)
+                if isTimed {
+                    Button {
+                        viewModel.play(episodeID, from: paragraph, player: player)
+                    } label: {
+                        TranscriptParagraphRow(paragraph: paragraph, active: active)
+                    }
+                    .buttonStyle(.plain)
+                    .id(index)
+                    .accessibilityIdentifier("transcript.paragraph.\(index)")
+                    .accessibilityValue(active ? "Playing" : "")
+                    .accessibilityHint("Plays from here")
+                } else {
+                    TranscriptParagraphRow(paragraph: paragraph, active: false, showsTime: false)
+                        .id(index)
+                        .accessibilityIdentifier("transcript.paragraph.\(index)")
                 }
-                .buttonStyle(.plain)
-                .id(index)
-                .accessibilityIdentifier("transcript.paragraph.\(index)")
-                .accessibilityValue(active ? "Playing" : "")
-                .accessibilityHint("Plays from here")
             }
         }
         .padding(.vertical, 12)
@@ -168,6 +184,7 @@ private struct TranscriptParagraphRows: View, Equatable {
 private struct TranscriptParagraphRow: View {
     let paragraph: TranscriptSegment
     let active: Bool
+    var showsTime = true
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
@@ -177,15 +194,19 @@ private struct TranscriptParagraphRow: View {
                 .padding(.leading, 20)
                 .padding(.trailing, 16)
             VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    Text(PlaybackProgressFormat.time(paragraph.start))
-                        .monospacedDigit()
-                    if let speaker = paragraph.displaySpeaker {
-                        Text("· \(speaker)")
+                if showsTime || paragraph.displaySpeaker != nil {
+                    HStack(spacing: 6) {
+                        if showsTime {
+                            Text(PlaybackProgressFormat.time(paragraph.start))
+                                .monospacedDigit()
+                        }
+                        if let speaker = paragraph.displaySpeaker {
+                            Text(showsTime ? "· \(speaker)" : speaker)
+                        }
                     }
+                    .font(.subheadline)
+                    .foregroundStyle(active ? Color.accentColor : .secondary)
                 }
-                .font(.subheadline)
-                .foregroundStyle(active ? Color.accentColor : .secondary)
                 Text(paragraph.text)
                     .font(.title3)
                     .foregroundStyle(.primary)

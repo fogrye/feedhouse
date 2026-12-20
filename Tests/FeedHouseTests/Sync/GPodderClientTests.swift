@@ -317,7 +317,7 @@ final class GPodderClientTests: XCTestCase {
         GPodderURLProtocol.configure(.feedhouse)
         let info = try await makeClient().feedhouseInfo()
         XCTAssertEqual(info?.version, "abc123")
-        XCTAssertEqual(info?.capabilities, ["updates", "priority", "telepathy"])
+        XCTAssertEqual(info?.capabilities, ["updates", "priority", "telepathy", "direct"])
         XCTAssertTrue(info?.supports("updates") == true)
         let requests = GPodderURLProtocol.requests
         XCTAssertEqual(requests.last?.path, "/api/feedhouse/v1/info.json")
@@ -356,15 +356,19 @@ final class GPodderClientTests: XCTestCase {
         let client = makeClient()
         let updates = try await client.feedhouseUpdates(since: 5)
         XCTAssertEqual(updates.timestamp, 77)
-        XCTAssertEqual(updates.episodes.count, 2)
+        XCTAssertEqual(updates.episodes.count, 4)
         XCTAssertEqual(updates.episodes[0].duration, 61.5)
         XCTAssertEqual(updates.episodes[0].transcripts, [
             ProxyTranscript(url: "https://p.example/t.json?v=aaaaaaaaaaaa", type: "application/json")
         ])
         XCTAssertEqual(updates.episodes[0].chapters, "https://p.example/c.json?v=bbbbbbbbbbbb")
         XCTAssertNil(updates.episodes[0].segments)
+        XCTAssertEqual(updates.episodes[0].fileTimelineSize, 48_123_456)
         XCTAssertEqual(updates.episodes[1].transcripts, [])
         XCTAssertNil(updates.episodes[1].enclosure)
+        XCTAssertNil(updates.episodes[1].fileTimelineSize, "No timeline field is the ad-free timeline")
+        XCTAssertNil(updates.episodes[2].fileTimelineSize, "An explicit ad-free timeline")
+        XCTAssertEqual(updates.episodes[3].fileTimelineSize, 0, "A file timeline without a size can't be checked")
         let request = try XCTUnwrap(GPodderURLProtocol.requests.last)
         XCTAssertEqual(request.path, "/api/feedhouse/v1/updates/alice.json")
         XCTAssertEqual(request.query, "since=5")
@@ -801,12 +805,15 @@ private final class GPodderURLProtocol: URLProtocol {
         switch path {
         case "/api/feedhouse/v1/info.json":
             if foreign { return .json(#"{"service":"other","capabilities":["updates"]}"#) }
-            return .json(#"{"service":"feedhouse-proxy","api":1,"version":"abc123","capabilities":["updates","priority","telepathy"]}"#)
+            return .json(#"{"service":"feedhouse-proxy","api":1,"version":"abc123","capabilities":["updates","priority","telepathy","direct"]}"#)
         case "/api/feedhouse/v1/updates/alice.json":
             return .json("""
             {"timestamp":77,"episodes":[{"feed":"https://p.example/f.xml","guid":"g1","enclosure":"https://e.example/1.mp3",
             "duration":61.5,"transcripts":[{"url":"https://p.example/t.json?v=aaaaaaaaaaaa","type":"application/json"}],
-            "chapters":"https://p.example/c.json?v=bbbbbbbbbbbb","future":1},{"feed":"https://p.example/f.xml","guid":"g2"}]}
+            "chapters":"https://p.example/c.json?v=bbbbbbbbbbbb","timeline":"file","size":48123456,"future":1},
+            {"feed":"https://p.example/f.xml","guid":"g2"},
+            {"feed":"https://p.example/f.xml","guid":"g3","timeline":"ad_free"},
+            {"feed":"https://p.example/f.xml","guid":"g4","timeline":"file"}]}
             """)
         case "/api/feedhouse/v1/priority/alice.json" where method == "POST":
             return .json(#"{"episodes":[{"guid":"g1","status":"ready"}]}"#)

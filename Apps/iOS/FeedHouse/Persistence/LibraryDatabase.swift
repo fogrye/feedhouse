@@ -7,7 +7,7 @@ import SwiftData
 // swiftlint:disable:next type_body_length
 actor LibraryDatabase {
     private typealias StoredPodcastRecord = SchemaV8.StoredPodcastRecord
-    private typealias StoredEpisodeRecord = SchemaV13.StoredEpisodeRecord
+    private typealias StoredEpisodeRecord = SchemaV14.StoredEpisodeRecord
     private typealias StoredPlaybackRecord = SchemaV7.StoredPlaybackRecord
     private typealias StoredSyncMarkerRecord = SchemaV6.StoredSyncMarkerRecord
     private typealias StoredSyncAccountRecord = SchemaV6.StoredSyncAccountRecord
@@ -76,7 +76,7 @@ actor LibraryDatabase {
         followDatesSince: Date? = nil
     ) throws -> LibraryDatabaseResult<LibrarySnapshot> {
         precondition(openedContext == nil, "LibraryDatabase can only be opened once")
-        let schema = Schema(versionedSchema: SchemaV13.self)
+        let schema = Schema(versionedSchema: SchemaV14.self)
         let configuration: ModelConfiguration
         if inMemory {
             configuration = ModelConfiguration(
@@ -1422,9 +1422,9 @@ actor LibraryDatabase {
         return removed.values.reduce(0) { $0 + $1.count }
     }
 
-    /// Applies artifact links a FeedHouse proxy announced: transcripts, chapters, segments and duration of the
-    /// matching episodes (by guid, then enclosure). Unknown feeds and episodes are skipped; the next feed refresh
-    /// brings them. Returns how many episodes changed.
+    /// Applies artifact links a FeedHouse proxy announced: transcripts, chapters, segments, duration and the
+    /// length of the file their times belong to, of the matching episodes (by guid, then enclosure). Unknown feeds
+    /// and episodes are skipped; the next feed refresh brings them. Returns how many episodes changed.
     func applyProxyArtifacts(_ updates: [ProxyEpisodeArtifacts]) throws -> Int {
         guard !updates.isEmpty else { return 0 }
         let encoder = Self.listEncoder()
@@ -1449,7 +1449,10 @@ actor LibraryDatabase {
                         byEnclosure[FeedURLNormalizer.normalize(raw)?.absoluteString ?? raw]
                     }
                 guard let record else { continue }
-                let before = (record.transcriptsData, record.chaptersURL, record.segmentsURL, record.duration)
+                let before = (
+                    record.transcriptsData, record.chaptersURL, record.segmentsURL, record.duration,
+                    record.fileTimelineSize
+                )
                 if !entry.transcripts.isEmpty {
                     let links = entry.transcripts.compactMap { item -> TranscriptLink? in
                         URL(string: item.url).map { TranscriptLink(url: $0, mimeType: item.type) }
@@ -1464,7 +1467,11 @@ actor LibraryDatabase {
                 if let chapters = entry.chapters { Self.assign(\.chaptersURL, chapters, to: record) }
                 if let segments = entry.segments { Self.assign(\.segmentsURL, segments, to: record) }
                 if let duration = entry.duration, duration > 0 { Self.assign(\.duration, duration, to: record) }
-                if before != (record.transcriptsData, record.chaptersURL, record.segmentsURL, record.duration) {
+                Self.assign(\.fileTimelineSize, entry.fileTimelineSize, to: record)
+                if before != (
+                    record.transcriptsData, record.chaptersURL, record.segmentsURL, record.duration,
+                    record.fileTimelineSize
+                ) {
                     changed += 1
                 }
             }
@@ -1567,15 +1574,24 @@ actor LibraryDatabase {
             // and only the new rows are written.
             Self.assign(\.sourceOrder, sourceOrder - episodes.count + appendOrder, to: record)
             Self.assign(\.chaptersData, try chapterEncoder.encode(episode.chapters), to: record)
-            Self.assign(
-                \.transcriptsData,
-                episode.transcripts.isEmpty ? nil : try chapterEncoder.encode(episode.transcripts),
-                to: record
-            )
+            // An episode a proxy timed on a file keeps the artifacts its updates announced: the feed's tags carry
+            // no length, so they only fill what the updates left empty.
+            let proxyTimed = record.fileTimelineSize != nil
+            if !proxyTimed || record.transcriptsData == nil {
+                Self.assign(
+                    \.transcriptsData,
+                    episode.transcripts.isEmpty ? nil : try chapterEncoder.encode(episode.transcripts),
+                    to: record
+                )
+            }
             Self.assign(\.language, language, to: record)
             Self.assign(\.episodeTypeRaw, episode.episodeType?.rawValue, to: record)
-            Self.assign(\.segmentsURL, episode.segmentsURL?.absoluteString, to: record)
-            Self.assign(\.chaptersURL, episode.chaptersURL?.absoluteString, to: record)
+            if !proxyTimed || record.segmentsURL == nil {
+                Self.assign(\.segmentsURL, episode.segmentsURL?.absoluteString, to: record)
+            }
+            if !proxyTimed || record.chaptersURL == nil {
+                Self.assign(\.chaptersURL, episode.chaptersURL?.absoluteString, to: record)
+            }
             insertAlias(
                 kind: "episode", url: episode.enclosureURL,
                 feedID: feedID, target: stableID, known: &knownAliases
@@ -2374,7 +2390,8 @@ actor LibraryDatabase {
             generatedChaptersOrigin: record.generatedChaptersOrigin.flatMap(ChapterOrigin.init(rawValue:)),
             episodeType: record.episodeTypeRaw.flatMap(EpisodeType.init(rawValue:)),
             segmentsURL: record.segmentsURL.flatMap(URL.init(string:)),
-            chaptersURL: record.chaptersURL.flatMap(URL.init(string:))
+            chaptersURL: record.chaptersURL.flatMap(URL.init(string:)),
+            fileTimelineSize: record.fileTimelineSize
         )
     }
     private static let fallbackPassNamespace = UUID(uuidString: "8d1c6f3e-5b2a-4c7e-9f10-3a6b2d4e5f71")!

@@ -72,6 +72,10 @@ struct StoredEpisode: Equatable, Sendable {
     let segmentsURL: URL?
     /// The item's `<podcast:chapters url>`: JSON chapters fetched when the feed has no inline ones.
     let chaptersURL: URL?
+    /// Set when a FeedHouse proxy timed this episode's chapters, segments and transcript on a file: their times are
+    /// positions in a file of exactly this many bytes, so they apply only to audio of that length. nil: they follow
+    /// the ad-free timeline. 0: a timeline the app can't check.
+    let fileTimelineSize: Int64?
     var isPlayed: Bool { listening.isPlayed }
     var isListened: Bool { listening.isPlayed || listening.furthestPosition > 0 }
 
@@ -124,7 +128,8 @@ struct StoredEpisode: Equatable, Sendable {
         generatedChaptersOrigin: ChapterOrigin? = nil,
         episodeType: EpisodeType? = nil,
         segmentsURL: URL? = nil,
-        chaptersURL: URL? = nil
+        chaptersURL: URL? = nil,
+        fileTimelineSize: Int64? = nil
     ) {
         self.id = id
         self.title = title
@@ -146,7 +151,27 @@ struct StoredEpisode: Equatable, Sendable {
         self.episodeType = episodeType
         self.segmentsURL = segmentsURL
         self.chaptersURL = chaptersURL
+        self.fileTimelineSize = fileTimelineSize
     }
+
+    /// Whether the audio that plays, `audioBytes` long once known, is the file the episode's timed artifacts were
+    /// made from.
+    func timelineCheck(audioBytes: Int64?) -> TimelineCheck {
+        guard let expected = fileTimelineSize else { return .matches }
+        guard let audioBytes else { return .pending }
+        return expected > 0 && audioBytes == expected ? .matches : .mismatch
+    }
+}
+
+/// Whether an episode's chapters, segments and transcript timings apply to the audio at hand.
+enum TimelineCheck: Equatable, Sendable {
+    /// Ad-free timeline, or the audio is exactly the file the times were made on.
+    case matches
+    /// A file timeline whose audio length isn't known yet; nothing timed applies until it is.
+    case pending
+    case mismatch
+
+    var allowsTimedArtifacts: Bool { self == .matches }
 }
 
 /// Decodes an encoded episode list on first read, so building a library snapshot doesn't decode every episode's.

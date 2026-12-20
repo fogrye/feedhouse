@@ -50,10 +50,25 @@ struct ProxyEpisodeArtifacts: Codable, Equatable, Sendable {
     let transcripts: [ProxyTranscript]
     let chapters: String?
     let segments: String?
+    /// `ad_free` (Megaphone results, times on the ad-free timeline) or `file` (times are positions in the enclosure
+    /// file as served, `size` bytes long). Nil from a server that predates the field, which means `ad_free`.
+    let timeline: String?
+    let size: Int64?
+
+    /// The byte length of the file the artifacts' times belong to; nil when they follow the ad-free timeline. A
+    /// `file` timeline without a usable size, or one this app doesn't know, is 0: no audio is 0 bytes long.
+    var fileTimelineSize: Int64? {
+        switch timeline {
+        case nil, "ad_free": nil
+        case "file": size.flatMap { $0 > 0 ? $0 : nil } ?? 0
+        default: 0
+        }
+    }
 
     init(
         feed: String, guid: String? = nil, enclosure: String? = nil, duration: Double? = nil,
-        transcripts: [ProxyTranscript] = [], chapters: String? = nil, segments: String? = nil
+        transcripts: [ProxyTranscript] = [], chapters: String? = nil, segments: String? = nil,
+        timeline: String? = nil, size: Int64? = nil
     ) {
         self.feed = feed
         self.guid = guid
@@ -62,6 +77,8 @@ struct ProxyEpisodeArtifacts: Codable, Equatable, Sendable {
         self.transcripts = transcripts
         self.chapters = chapters
         self.segments = segments
+        self.timeline = timeline
+        self.size = size
     }
 
     init(from decoder: any Decoder) throws {
@@ -73,6 +90,8 @@ struct ProxyEpisodeArtifacts: Codable, Equatable, Sendable {
         transcripts = (try? container.decodeIfPresent([ProxyTranscript].self, forKey: .transcripts)) ?? []
         chapters = try? container.decodeIfPresent(String.self, forKey: .chapters)
         segments = try? container.decodeIfPresent(String.self, forKey: .segments)
+        timeline = try? container.decodeIfPresent(String.self, forKey: .timeline)
+        size = try? container.decodeIfPresent(Int64.self, forKey: .size)
     }
 }
 

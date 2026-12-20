@@ -170,7 +170,8 @@ final class AppRuntime {
             defaultRate: { [libraryStore] episodeID in
                 PlaybackPreferences.startRate(forPodcast: libraryStore.podcast(feedID: episodeID.feedID)?.podcastGUID)
             },
-            segmentStore: segmentStore
+            segmentStore: segmentStore,
+            streamSizes: .shared
         )
         let playerProxy = PlayerProxy(controller: playbackController, artworkStore: artworkStore)
         let podcastSpeeds = PodcastSpeeds(library: libraryStore, player: playerProxy)

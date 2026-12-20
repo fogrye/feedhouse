@@ -14,6 +14,7 @@ struct EpisodeDetailView: View {
     let initiallyShowsNotes: Bool
     let onPlaybackDockScroll: @MainActor @Sendable (PlaybackDockScrollDirection) -> Void
 
+    private let streamSizes = StreamSizes.shared
     @State private var viewModel = EpisodeDetailViewModel()
     /// Read on appearance: the library in memory leaves show notes out.
     @State private var notes: String?
@@ -35,7 +36,9 @@ struct EpisodeDetailView: View {
     var body: some View {
         Group {
             if let episode = libraryStore.episode(id: episodeID) {
-                let chapters = ChaptersStore.effectiveChapters(of: episode, loaded: loadedChapters)
+                // Chapters timed on a file show only while the audio that would play is known to be that file.
+                let chapters = streamSizes.check(episode).allowsTimedArtifacts
+                    ? ChaptersStore.effectiveChapters(of: episode, loaded: loadedChapters) : []
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
                         episodeHeader(episode)
@@ -100,6 +103,9 @@ struct EpisodeDetailView: View {
         .task(id: episodeID) {
             notes = await libraryStore.episodeNotes(id: episodeID)
         }
+        .task(id: streamSizeTaskID) {
+            if let episode = libraryStore.episode(id: episodeID) { await streamSizes.prepare(episode) }
+        }
         .task(id: libraryStore.episode(id: episodeID)?.chaptersURL) {
             guard let episode = libraryStore.episode(id: episodeID), !episode.hasFeedChapters,
                   episode.chaptersURL != nil else {
@@ -123,6 +129,12 @@ struct EpisodeDetailView: View {
 }
 
 private extension EpisodeDetailView {
+    /// Changes when the length of the episode's stream may be needed: its address, its file timeline, or a download.
+    var streamSizeTaskID: String {
+        guard let episode = libraryStore.episode(id: episodeID) else { return "" }
+        return "\(episode.enclosureURL.absoluteString)|\(episode.fileTimelineSize ?? -1)|\(episode.download != nil)"
+    }
+
     var chapterTimestampWidth: CGFloat {
         EpisodeChapterCard.timestampWidth(styleRawValue: durationDisplayStyleRawValue)
     }
