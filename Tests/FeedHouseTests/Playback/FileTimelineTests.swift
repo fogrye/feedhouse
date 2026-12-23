@@ -81,7 +81,7 @@ final class StreamSizesTests: XCTestCase {
 
     @MainActor
     func testADownloadIsMeasuredByItsFileAndAStreamByItsProbe() async {
-        let sizes = StreamSizes(probe: { _ in 1_000 })
+        let sizes = StreamSizes(probe: { _ in StreamSize(bytes: 1_000, finalURL: nil) })
         let streamed = storedEpisode(fileTimelineSize: 1_000)
         XCTAssertEqual(sizes.check(streamed), .pending, "not probed yet")
         await sizes.prepare(streamed)
@@ -132,11 +132,13 @@ private final class CountingProbe: @unchecked Sendable {
     private let lock = NSLock()
     private let answers: [Int64?]
     private let delay: Duration
+    private let finalURL: URL?
     private var asked = 0
 
-    init(answers: [Int64?], delay: Duration = .milliseconds(20)) {
+    init(answers: [Int64?], delay: Duration = .milliseconds(20), finalURL: URL? = nil) {
         self.answers = answers
         self.delay = delay
+        self.finalURL = finalURL
     }
 
     var count: Int { lock.withLock { asked } }
@@ -148,7 +150,7 @@ private final class CountingProbe: @unchecked Sendable {
                 return answers[min(asked, answers.count) - 1]
             }
             try? await Task.sleep(for: delay)
-            return answer
+            return answer.map { StreamSize(bytes: $0, finalURL: finalURL) }
         }
     }
 }
@@ -187,10 +189,16 @@ final class FileTimelinePlaybackTests: XCTestCase {
     }
 
     private let chapters = [Chapter(title: "Intro", startTime: 0), Chapter(title: "Main", startTime: 60)]
+    private var reports: [TimelineMismatch] = []
 
     override func setUp() {
         super.setUp()
         TimelineStubProtocol.reset()
+        reports = []
+    }
+
+    private func recordReports(_ environment: Environment) {
+        environment.controller.onTimelineMismatch = { [unowned self] in reports.append($0) }
     }
 
     private func announce(_ library: LibraryStore, timeline: String?, size: Int64? = nil) async throws {
@@ -334,6 +342,59 @@ final class FileTimelinePlaybackTests: XCTestCase {
         XCTAssertTrue(other.engine.sectionUpdates.isEmpty)
         XCTAssertTrue(TimelineStubProtocol.requested.isEmpty)
         XCTAssertEqual(probe.count, 0)
+    }
+
+    func testAStreamOfAnotherLengthIsReportedWithItsLengthAndFinalAddress() async throws {
+        let cdn = URL(string: "https://cdn.example.com/e0.mp3")
+        let probe = CountingProbe(answers: [48_123_457], finalURL: cdn)
+        let environment = try await makeEnvironment(timeline: "file", size: 48_123_456, probe: probe.run)
+        recordReports(environment)
+
+        environment.controller.playEpisode(environment.episode)
+        XCTAssertTrue(reports.isEmpty, "nothing is known until the length is")
+        try await waitUntil("the report") { !self.reports.isEmpty }
+
+        XCTAssertEqual(reports, [TimelineMismatch(
+            episodeID: environment.episode, size: 48_123_457, source: .stream, url: cdn
+        )])
+    }
+
+    func testADownloadOfAnotherLengthIsReportedAsADownloadWithNoAddress() async throws {
+        let probe = CountingProbe(answers: [1])
+        let environment = try await makeEnvironment(timeline: "file", size: 3_000, downloadBytes: 3_001, probe: probe.run)
+        recordReports(environment)
+
+        environment.controller.playEpisode(environment.episode)
+
+        XCTAssertEqual(reports, [TimelineMismatch(
+            episodeID: environment.episode, size: 3_001, source: .download, url: nil
+        )])
+    }
+
+    func testNothingIsReportedOnAMatchAnUnknownLengthOrTheAdFreeTimeline() async throws {
+        let matching = CountingProbe(answers: [48_123_456])
+        let stream = try await makeEnvironment(timeline: "file", size: 48_123_456, probe: matching.run)
+        recordReports(stream)
+        stream.controller.playEpisode(stream.episode)
+        try await waitUntil("the probe") { matching.count == 1 }
+
+        let unknown = CountingProbe(answers: [nil])
+        let lost = try await makeEnvironment(timeline: "file", size: 48_123_456, probe: unknown.run)
+        recordReports(lost)
+        lost.controller.playEpisode(lost.episode)
+        try await waitUntil("the probe") { unknown.count == 1 }
+
+        let adFree = CountingProbe(answers: [5])
+        let free = try await makeEnvironment(timeline: "ad_free", probe: adFree.run)
+        recordReports(free)
+        free.controller.playEpisode(free.episode)
+
+        let download = try await makeEnvironment(timeline: "file", size: 3_000, downloadBytes: 3_000, probe: adFree.run)
+        recordReports(download)
+        download.controller.playEpisode(download.episode)
+        try await settle()
+
+        XCTAssertTrue(reports.isEmpty)
     }
 
     func testAnUpdateThatTimesAPlayingEpisodeOnAFileDropsItsArtifactsAndAnotherRestoresThem() async throws {

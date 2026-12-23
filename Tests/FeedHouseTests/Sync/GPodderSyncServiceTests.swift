@@ -224,6 +224,90 @@ final class GPodderSyncServiceTests: XCTestCase {
     }
 
     @MainActor
+    private func mismatchFixture(proxy: FeedHouseServerInfo?) async throws -> (
+        service: GPodderSyncService, transport: RecordingTransport, episode: EpisodeID, feed: URL
+    ) {
+        let url = URL(string: "https://example.com/show.xml")!
+        let library = try await openLibrary()
+        let feedID = try await library.followNew(Podcast(
+            requestedURL: url, effectiveURL: url, title: "show",
+            episodes: [Episode(guid: "g1", title: "One", enclosureURL: URL(string: "https://example.com/1.mp3")!,
+                               duration: 60)]
+        ))
+        let transport = RecordingTransport(
+            current: .init(add: [url.absoluteString], remove: [], timestamp: 1),
+            fullActions: .init(actions: [], serverTimestamp: 2)
+        )
+        await transport.serveProxy(proxy)
+        let service = makeService(library, TransportFactoryBox(transport))
+        await connect(service)
+        return (service, transport, EpisodeID(feedID: feedID, guid: "g1"), url)
+    }
+
+    @MainActor
+    private func mismatchPosts(_ transport: RecordingTransport, count: Int) async throws -> [ProxyMismatchReport] {
+        for _ in 0..<100 {
+            if await transport.mismatchPosts.count >= count { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        // Long enough for a post that shouldn't happen to show up.
+        try await Task.sleep(for: .milliseconds(60))
+        return await transport.mismatchPosts
+    }
+
+    @MainActor
+    func testATimelineMismatchIsReportedOncePerEpisodeAndObservedSize() async throws {
+        let (service, transport, episode, feed) = try await mismatchFixture(
+            proxy: FeedHouseServerInfo(version: "v", capabilities: ["updates", "mismatch"])
+        )
+        let stream = TimelineMismatch(
+            episodeID: episode, size: 7, source: .stream, url: URL(string: "https://cdn.example/1.mp3")
+        )
+
+        service.reportTimelineMismatch(stream)
+        service.reportTimelineMismatch(stream)
+        var posts = try await mismatchPosts(transport, count: 1)
+        XCTAssertEqual(posts, [ProxyMismatchReport(
+            feed: feed.absoluteString, guid: "g1", enclosure: "https://example.com/1.mp3", size: 7,
+            source: .stream, url: "https://cdn.example/1.mp3"
+        )])
+
+        // The same size again, even from another play, is not sent; another size is.
+        service.reportTimelineMismatch(TimelineMismatch(episodeID: episode, size: 7, source: .download, url: nil))
+        service.reportTimelineMismatch(TimelineMismatch(episodeID: episode, size: 8, source: .download, url: nil))
+        posts = try await mismatchPosts(transport, count: 2)
+        XCTAssertEqual(posts.map(\.size), [7, 8])
+        XCTAssertEqual(posts.last?.source, .download)
+        XCTAssertNil(posts.last?.url)
+    }
+
+    @MainActor
+    func testATimelineMismatchThatCouldNotBeSentIsSentWithTheNextReport() async throws {
+        let (service, transport, episode, _) = try await mismatchFixture(
+            proxy: FeedHouseServerInfo(version: "v", capabilities: [])
+        )
+        await transport.failNextMismatches(1)
+        let mismatch = TimelineMismatch(episodeID: episode, size: 9, source: .stream, url: nil)
+
+        service.reportTimelineMismatch(mismatch)
+        _ = try await mismatchPosts(transport, count: 1)
+        service.reportTimelineMismatch(mismatch)
+        let posts = try await mismatchPosts(transport, count: 2)
+
+        XCTAssertEqual(posts.map(\.size), [9, 9], "no mismatch capability is listed: any FeedHouse proxy is sent to")
+    }
+
+    @MainActor
+    func testATimelineMismatchIsNotReportedToAServerThatIsNotAProxy() async throws {
+        let (service, transport, episode, _) = try await mismatchFixture(proxy: nil)
+
+        service.reportTimelineMismatch(TimelineMismatch(episodeID: episode, size: 7, source: .stream, url: nil))
+
+        let posts = try await mismatchPosts(transport, count: 1)
+        XCTAssertTrue(posts.isEmpty)
+    }
+
+    @MainActor
     func testFailedDispatchedBatchIsDurableAndReconciledBeforeRetry() async throws {
         let library = try await openLibrary()
         let transport = RecordingTransport(current: .init(add: [], remove: [], timestamp: 3),
@@ -471,6 +555,9 @@ private actor RecordingTransport: GPodderTransport {
     private(set) var infoCalls = 0
     private(set) var updateSinces: [Int] = []
     private(set) var priorityPosts: [[ProxyPriorityEpisode]] = []
+    private(set) var mismatchPosts: [ProxyMismatchReport] = []
+    private var mismatchFailures = 0
+    func failNextMismatches(_ count: Int) { mismatchFailures = count }
     private var info: FeedHouseServerInfo?
     private var infoFails = false
     private var updates = FeedHouseUpdates(timestamp: 0, episodes: [])
@@ -492,6 +579,13 @@ private actor RecordingTransport: GPodderTransport {
     func feedhousePriority(_ episodes: [ProxyPriorityEpisode]) async throws -> [ProxyPriorityResult] {
         priorityPosts.append(episodes)
         return episodes.map { ProxyPriorityResult(guid: $0.guid, status: "queued") }
+    }
+    func feedhouseMismatch(_ report: ProxyMismatchReport) async throws {
+        mismatchPosts.append(report)
+        if mismatchFailures > 0 {
+            mismatchFailures -= 1
+            throw ServiceFailure.request
+        }
     }
 }
 

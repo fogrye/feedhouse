@@ -166,6 +166,22 @@ actor GPodderClient {
         }
         return response.episodes
     }
+    /// Tells the proxy the audio played was not the file it analysed. 204 is recorded; 404 (nothing analysed for the
+    /// episode) and 400 are answers to drop, not failures.
+    func feedhouseMismatch(_ report: ProxyMismatchReport) async throws {
+        let api = try await detectAPI()
+        guard api == .standard else { throw GPodderError.malformedResponse }
+        try await ensureAuthenticated(for: api)
+        do {
+            _ = try await post(
+                feedhouseURL(["mismatch", "\(configuration.username).json"]),
+                body: JSONEncoder().encode(report)
+            )
+        } catch GPodderError.http(let status) where status == 404 || status == 400 {
+            return
+        }
+    }
+
     private static let pushableActions: Set<String> = ["play", "new", "download", "delete"]
 
     /// Best-effort session teardown for the standard API. Never logs in again; every error is ignored.

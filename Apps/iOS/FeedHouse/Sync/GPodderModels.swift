@@ -106,6 +106,20 @@ struct ProxyPriorityEpisode: Codable, Equatable, Sendable {
     let enclosure: String
 }
 
+/// What a listener's device found when the audio it played wasn't the file the proxy timed an episode's artifacts on.
+struct ProxyMismatchReport: Codable, Equatable, Sendable {
+    enum Source: String, Codable, Sendable { case download, stream }
+
+    let feed: String
+    let guid: String
+    let enclosure: String
+    /// The byte length of the audio that played.
+    let size: Int64
+    let source: Source
+    /// Where the bytes came from after redirects; nil when not known (a download).
+    let url: String?
+}
+
 struct ProxyPriorityResult: Decodable, Equatable, Sendable {
     let guid: String
     let status: String

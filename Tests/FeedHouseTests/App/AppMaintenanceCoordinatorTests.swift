@@ -307,4 +307,5 @@ private actor MaintenanceTransport: GPodderTransport {
     func feedhouseInfo() async throws -> FeedHouseServerInfo? { nil }
     func feedhouseUpdates(since: Int) async throws -> FeedHouseUpdates { throw GPodderError.malformedResponse }
     func feedhousePriority(_ episodes: [ProxyPriorityEpisode]) async throws -> [ProxyPriorityResult] { [] }
+    func feedhouseMismatch(_ report: ProxyMismatchReport) async throws {}
 }

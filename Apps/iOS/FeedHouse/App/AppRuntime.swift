@@ -211,6 +211,7 @@ final class AppRuntime {
         let usesConnectedGPodderFixture = false
         let cloudModel = CloudModelClient()
 #endif
+        playbackController.onTimelineMismatch = { [weak syncService] in syncService?.reportTimelineMismatch($0) }
         let feedRefreshService = FeedRefreshService(libraryStore: libraryStore, rssClient: discoveryClients.rss)
         let notificationService = EpisodeNotificationService(libraryStore: libraryStore)
         // Per-podcast settings follow a podcast whose feed starts declaring its GUID (or moves).

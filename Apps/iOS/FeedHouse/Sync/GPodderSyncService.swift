@@ -13,6 +13,7 @@ protocol GPodderTransport: Sendable {
     func feedhouseInfo() async throws -> FeedHouseServerInfo?
     func feedhouseUpdates(since: Int) async throws -> FeedHouseUpdates
     func feedhousePriority(_ episodes: [ProxyPriorityEpisode]) async throws -> [ProxyPriorityResult]
+    func feedhouseMismatch(_ report: ProxyMismatchReport) async throws
     func logout() async
 }
 extension GPodderClient: GPodderTransport {}
@@ -54,6 +55,8 @@ final class GPodderSyncService {
     @ObservationIgnored private var priorityObservation: Int?
     @ObservationIgnored private var priorityEpoch = 0
     @ObservationIgnored private var isPostingPriority = false
+    /// Mismatches already reported or being reported this launch, by account, episode and observed size.
+    @ObservationIgnored private var reportedMismatches: Set<String> = []
     @ObservationIgnored private var skipNextInfoCheck = false
     @ObservationIgnored private let priorityDebounce: Duration
 
@@ -741,6 +744,31 @@ final class GPodderSyncService {
             )))
         }
         return rows
+    }
+
+    /// Tells a FeedHouse proxy that the audio an episode played was not the file it timed the episode's artifacts on.
+    /// Once per episode and observed size per launch; never waits for the answer and never fails playback. Sent to
+    /// any FeedHouse proxy rather than only to one that lists a `mismatch` capability: one without the route answers
+    /// 404, which is dropped.
+    func reportTimelineMismatch(_ mismatch: TimelineMismatch) {
+        guard let transport, let generation = accountGeneration, feedHouseServer != nil,
+              let podcast = libraryStore.podcast(feedID: mismatch.episodeID.feedID),
+              let episode = libraryStore.episode(id: mismatch.episodeID) else { return }
+        let key = "\(generation.uuidString)|\(mismatch.episodeID.feedID.rawValue)|\(mismatch.episodeID.guid)|\(mismatch.size)"
+        guard reportedMismatches.insert(key).inserted else { return }
+        let report = ProxyMismatchReport(
+            feed: podcast.effectiveURL.absoluteString, guid: mismatch.episodeID.guid,
+            enclosure: episode.enclosureURL.absoluteString, size: mismatch.size,
+            source: mismatch.source, url: mismatch.url?.absoluteString
+        )
+        Task { @MainActor [weak self] in
+            do {
+                try await transport.feedhouseMismatch(report)
+            } catch {
+                // A network failure is retried by the next play of the episode.
+                self?.reportedMismatches.remove(key)
+            }
+        }
     }
 
     private static let priorityLimit = 10

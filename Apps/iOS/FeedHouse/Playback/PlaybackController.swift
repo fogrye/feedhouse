@@ -117,6 +117,8 @@ final class PlaybackController {
     private let persistence = PlaybackPersistence()
     private var errorRevision: UInt64 = 0
     var onCompanionClock: (() -> Void)?
+    /// The audio that plays for an episode timed on a file isn't that file; reported with the length that was found.
+    var onTimelineMismatch: ((TimelineMismatch) -> Void)?
     /// The listener changed the speed while an episode was current; never called for start or restore.
     var onRateChosen: ((EpisodeID, Double) -> Void)?
 
@@ -1529,6 +1531,21 @@ final class PlaybackController {
         engine.replaceCurrentItem(with: item, identity: identity, position: position, rate: rate, shouldPlay: shouldAutoplay)
         loadSegments(for: source.episodeID, identity: identity)
         resolveStreamSize(for: source)
+        reportTimelineMismatch(for: source)
+    }
+
+    /// Hands the observed length to `onTimelineMismatch` when the audio of an episode timed on a file isn't that
+    /// file. A match, an unknown length and a timeline the app can't check report nothing.
+    private func reportTimelineMismatch(for source: PlaybackSource) {
+        guard let onTimelineMismatch, let expected = library.episode(id: source.episodeID)?.fileTimelineSize,
+              expected > 0 else { return }
+        let isDownload = source.mediaURL.isFileURL
+        let observed = isDownload ? Self.fileLength(of: source.mediaURL) : streamSizes.bytes(of: source.mediaURL)
+        guard let observed, observed != expected else { return }
+        onTimelineMismatch(TimelineMismatch(
+            episodeID: source.episodeID, size: observed, source: isDownload ? .download : .stream,
+            url: isDownload ? nil : streamSizes.finalURL(of: source.mediaURL)
+        ))
     }
 
     /// Whether the audio the engine plays for `episode` is the file its chapters, segments and transcript timings
@@ -1565,6 +1582,7 @@ final class PlaybackController {
         loadChapters(for: episodeID)
         if let identity { loadSegments(for: episodeID, identity: identity) }
         resolveStreamSize(for: current)
+        reportTimelineMismatch(for: current)
     }
 
     /// Watches the current episode's record; a changed file timeline applies or drops its timed artifacts. Only the

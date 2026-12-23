@@ -385,6 +385,55 @@ final class GPodderClientTests: XCTestCase {
             try JSONDecoder().decode([String: [ProxyPriorityEpisode]].self, from: body)["episodes"]?.first?.guid, "g1"
         )
     }
+    func testMismatchReportIsPostedToTheProxyWithOnlyTheKnownFields() async throws {
+        GPodderURLProtocol.configure(.feedhouseMismatch(204))
+        let client = makeClient()
+        try await client.feedhouseMismatch(ProxyMismatchReport(
+            feed: "https://p.example/f.xml", guid: "g1", enclosure: "https://e.example/1.mp3",
+            size: 48_000_001, source: .stream, url: "https://cdn.example/1.mp3"
+        ))
+        let request = try XCTUnwrap(GPodderURLProtocol.requests.last)
+        XCTAssertEqual(request.path, "/api/feedhouse/v1/mismatch/alice.json")
+        XCTAssertEqual(request.method, "POST")
+        XCTAssertEqual(request.cookie, "sessionid=test-session")
+        let body = try XCTUnwrap(request.body)
+        let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: body) as? [String: Any])
+        XCTAssertEqual(object["feed"] as? String, "https://p.example/f.xml")
+        XCTAssertEqual(object["guid"] as? String, "g1")
+        XCTAssertEqual(object["enclosure"] as? String, "https://e.example/1.mp3")
+        XCTAssertEqual(object["size"] as? Int, 48_000_001)
+        XCTAssertEqual(object["source"] as? String, "stream")
+        XCTAssertEqual(object["url"] as? String, "https://cdn.example/1.mp3")
+
+        try await client.feedhouseMismatch(ProxyMismatchReport(
+            feed: "https://p.example/f.xml", guid: "g1", enclosure: "https://e.example/1.mp3",
+            size: 7, source: .download, url: nil
+        ))
+        let download = try XCTUnwrap(try JSONSerialization.jsonObject(
+            with: try XCTUnwrap(GPodderURLProtocol.requests.last?.body)
+        ) as? [String: Any])
+        XCTAssertEqual(download["source"] as? String, "download")
+        XCTAssertNil(download["url"], "An unknown address is left out")
+    }
+
+    func testMismatchAnswersOf404And400AreDroppedAndOtherFailuresThrow() async throws {
+        let report = ProxyMismatchReport(
+            feed: "https://p.example/f.xml", guid: "g1", enclosure: "https://e.example/1.mp3",
+            size: 7, source: .download, url: nil
+        )
+        for status in [404, 400] {
+            GPodderURLProtocol.configure(.feedhouseMismatch(status))
+            try await makeClient().feedhouseMismatch(report)
+        }
+        GPodderURLProtocol.configure(.feedhouseMismatch(500))
+        do {
+            try await makeClient().feedhouseMismatch(report)
+            XCTFail("A server error is a failure")
+        } catch {
+            XCTAssertNotNil(error as? GPodderError)
+        }
+    }
+
     func testCapturedPlaybackBodyIsSentUnchangedAndNeverFiltered() async throws {
         GPodderURLProtocol.configure(.actions)
         let client = makeClient()
@@ -598,6 +647,8 @@ private enum GPodderURLProtocolScenario: Sendable, Equatable {
     case loginRedirect
     case feedhouse
     case foreignInfo
+    /// A FeedHouse proxy whose mismatch route answers with this status.
+    case feedhouseMismatch(Int)
 }
 
 private final class GPodderURLProtocol: URLProtocol {
@@ -717,6 +768,9 @@ private final class GPodderURLProtocol: URLProtocol {
             return feedhouseResponse(for: path, method: request.httpMethod ?? "GET", query: query, foreign: false)
         case .foreignInfo:
             return feedhouseResponse(for: path, method: request.httpMethod ?? "GET", query: query, foreign: true)
+        case .feedhouseMismatch(let status):
+            if path == "/api/feedhouse/v1/mismatch/alice.json", request.httpMethod == "POST" { return .status(status) }
+            return feedhouseResponse(for: path, method: request.httpMethod ?? "GET", query: query, foreign: false)
         case .cancelled:
             return .status(500)
         }
