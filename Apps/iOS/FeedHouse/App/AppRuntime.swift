@@ -178,7 +178,10 @@ final class AppRuntime {
         playbackController.onRateChosen = { [weak podcastSpeeds] in podcastSpeeds?.rateChosen($1, in: $0) }
         // After the store opened and fixtures seeded: fixtures write groups into user defaults.
         let groupLibrary = GroupLibrary()
-        let upNextPlanner = UpNextPlanner(groups: groupLibrary, library: libraryStore)
+        let upNextPlanner = UpNextPlanner(
+            groups: groupLibrary, library: libraryStore,
+            savings: SectionSavings(library: libraryStore, segmentStore: segmentStore, streamSizes: .shared)
+        )
         playbackController.queueOrdering = upNextPlanner
         upNextPlanner.attach(player: playerProxy, controller: playbackController)
         statistics.playingGroupID = { [weak upNextPlanner] in upNextPlanner?.playingFromGroupID }

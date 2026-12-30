@@ -329,6 +329,62 @@ final class SectionPlaybackWiringTests: XCTestCase {
         ))
     }
 
+    /// The 600 s episode has 90 s of promotions; Up Next learns of them without playing it.
+    @MainActor
+    func testUpNextLengthsLeaveOutWhatPromotionsSave() async throws {
+        let (controller, _, id, store, library) = try await makeEnvironment()
+        let savings = SectionSavings(
+            library: library, segmentStore: store, streamSizes: StreamSizes(probe: { _ in nil }), defaults: defaults
+        )
+        let planner = UpNextPlanner(groups: GroupLibrary(defaults: defaults), library: library, savings: savings)
+        let player = PlayerProxy(controller: controller, artworkStore: ArtworkStore())
+        planner.attach(player: player, controller: controller)
+        let episode = try XCTUnwrap(library.episode(id: id))
+        XCTAssertEqual(planner.listeningDuration(of: episode), 600)
+
+        player.addToQueue(id)
+
+        try await waitUntil("the sections") { planner.remainingDuration(of: [id]) == 555 }
+        XCTAssertEqual(planner.listeningDuration(of: episode), 555, "sped up at 2×")
+
+        defaults.set(SectionAction.skip.rawValue, forKey: SectionPlaybackSettings.promotionsKey)
+        try await waitUntil("the setting") { planner.remainingDuration(of: [id]) == 510 }
+        let row = try XCTUnwrap(player.queue.first)
+        XCTAssertEqual(
+            QueueViewModel().queueSubtitle(for: row, libraryStore: library, planner: planner, plan: UpNextPlan()),
+            "9 min"
+        )
+
+        // The podcast's own choice wins over the global one.
+        let guid = try XCTUnwrap(library.storedPodcast(feedID: id.feedID)?.podcastGUID)
+        PodcastSectionOverride.setOverrides([guid: PodcastSectionOverride(promotions: .play)], in: defaults)
+        try await waitUntil("the override") { planner.remainingDuration(of: [id]) == 600 }
+    }
+
+    /// Sections timed on a file shorten nothing until the stream is known to be that file.
+    @MainActor
+    func testSavingsNeedTheAudioTheSectionsWereTimedOn() async throws {
+        let (_, _, id, store, library) = try await makeEnvironment()
+        let stored = try XCTUnwrap(library.episode(id: id))
+        func timed(on size: Int64) -> StoredEpisode {
+            StoredEpisode(
+                id: id, title: stored.title, author: nil, enclosureURL: stored.enclosureURL, publicationDate: nil,
+                duration: 600, artworkURL: nil, progress: 0, listening: stored.listening, controlRevision: 0,
+                lastListenedAt: nil, download: nil, chaptersData: nil, segmentsURL: segmentsURL, fileTimelineSize: size
+            )
+        }
+        let savings = SectionSavings(
+            library: library, segmentStore: store,
+            streamSizes: StreamSizes(probe: { StreamSize(bytes: 1_000, finalURL: $0) }), defaults: defaults
+        )
+        XCTAssertEqual(savings.timeSaved(in: timed(on: 1_000), from: 0), 0)
+
+        savings.prepare([timed(on: 1_000)])
+
+        try await waitUntil("the stream's length") { savings.timeSaved(in: timed(on: 1_000), from: 0) == 45 }
+        XCTAssertEqual(savings.timeSaved(in: timed(on: 2_000), from: 0), 0)
+    }
+
     @MainActor
     func testSegmentsAlreadyKnownGoWithTheItem() async throws {
         let (controller, engine, episode, _, _) = try await makeEnvironment()

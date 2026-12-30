@@ -104,6 +104,25 @@ public enum PlaybackSections {
         return merged.map { PlaybackSection(range: $0, action: settings.promotions) }
     }
 
+    /// Seconds of episode time that `sections` save when it plays on from `position`: all of a skipped section, and
+    /// of a sped-up one the share its faster speed saves over `rate`. A section playback is already inside plays in
+    /// full, so it saves nothing.
+    public static func timeSaved(
+        by sections: [PlaybackSection], from position: TimeInterval, duration: TimeInterval?,
+        rate: Double, speedUpRate: Double
+    ) -> TimeInterval {
+        let end = duration ?? .infinity
+        return sections.reduce(0) { total, section in
+            guard section.range.lowerBound >= position else { return total }
+            let length = max(0, min(section.range.upperBound, end) - section.range.lowerBound)
+            switch section.action {
+            case .play: return total
+            case .skip: return total + length
+            case .speedUp: return total + length * (1 - rate / max(rate, speedUpRate))
+            }
+        }
+    }
+
     private static func merge(_ ranges: [Range<TimeInterval>]) -> [Range<TimeInterval>] {
         var result = [Range<TimeInterval>]()
         for range in ranges.sorted(by: { $0.lowerBound < $1.lowerBound }) {

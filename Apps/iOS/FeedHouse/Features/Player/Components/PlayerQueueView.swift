@@ -241,7 +241,9 @@ private extension PlayerQueueView {
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                             .truncationMode(.tail)
-                        if let subtitle = viewModel.queueSubtitle(for: row, libraryStore: libraryStore, plan: groups.plan) {
+                        if let subtitle = viewModel.queueSubtitle(
+                            for: row, libraryStore: libraryStore, planner: planner, plan: groups.plan
+                        ) {
                             Text(subtitle)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)

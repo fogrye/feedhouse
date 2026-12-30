@@ -75,6 +75,22 @@ final class ListeningSegmentTests: XCTestCase {
         )
     }
 
+    func testTimeSavedCountsOnlySectionsStillAhead() {
+        func saved(_ action: SectionAction, from position: TimeInterval = 0, rate: Double = 1) -> TimeInterval {
+            PlaybackSections.timeSaved(
+                by: [PlaybackSection(range: 0..<30, action: action), PlaybackSection(range: 100..<160, action: action)],
+                from: position, duration: 140, rate: rate, speedUpRate: 2
+            )
+        }
+        XCTAssertEqual(saved(.skip), 70, "the second section is cut at the episode's end")
+        XCTAssertEqual(saved(.speedUp), 35)
+        XCTAssertEqual(saved(.play), 0)
+        XCTAssertEqual(saved(.skip, from: 10), 40, "the section playback is inside plays in full")
+        XCTAssertEqual(saved(.skip, from: 120), 0)
+        XCTAssertEqual(saved(.speedUp, rate: 1.6), 14, accuracy: 0.001)
+        XCTAssertEqual(saved(.speedUp, rate: 2.5), 0, "already faster than the speed-up")
+    }
+
     func testSettingsDefaults() throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "ListeningSegmentTests.defaults"))
         defaults.removePersistentDomain(forName: "ListeningSegmentTests.defaults")

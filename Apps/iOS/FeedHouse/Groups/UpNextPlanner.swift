@@ -61,6 +61,8 @@ final class UpNextPlanner: QueueOrdering {
 
     private let groups: GroupLibrary
     private let library: LibraryStore
+    /// What skipped and sped-up promotions take off the lengths Up Next shows.
+    let savings: SectionSavings?
     private let now: () -> Date
     @ObservationIgnored private weak var player: PlayerProxy?
     @ObservationIgnored private weak var controller: PlaybackController?
@@ -77,9 +79,13 @@ final class UpNextPlanner: QueueOrdering {
     /// The podcasts followed at the last reconcile; nil before the first, which only learns them.
     @ObservationIgnored private var knownFollowedFeeds: Set<FeedID>?
 
-    init(groups: GroupLibrary, library: LibraryStore, now: @escaping () -> Date = Date.init) {
+    init(
+        groups: GroupLibrary, library: LibraryStore, savings: SectionSavings? = nil,
+        now: @escaping () -> Date = Date.init
+    ) {
         self.groups = groups
         self.library = library
+        self.savings = savings
         self.now = now
     }
 
@@ -112,8 +118,8 @@ final class UpNextPlanner: QueueOrdering {
     func refresh() {
         trackingGeneration += 1
         let generation = trackingGeneration
-        let derived = withObservationTracking {
-            derive()
+        let (derived, queued) = withObservationTracking {
+            (derive(), savings == nil ? [] : queuedEpisodes().compactMap { library.episode(id: $0) })
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, self.trackingGeneration == generation else { return }
@@ -123,6 +129,7 @@ final class UpNextPlanner: QueueOrdering {
         if derived.summaries != summaries { summaries = derived.summaries }
         if derived.playingFromGroupName != playingFromGroupName { playingFromGroupName = derived.playingFromGroupName }
         if derived.playingFromGroupID != playingFromGroupID { playingFromGroupID = derived.playingFromGroupID }
+        savings?.prepare(queued)
     }
 
     /// A podcast followed or unfollowed changes which groups its queued episodes belong to, so Up Next is put back
@@ -161,13 +168,20 @@ final class UpNextPlanner: QueueOrdering {
         layout(upcoming: upcoming, playing: player?.playback.identity?.episodeID)
     }
 
-    /// Time left in `episodes`: each one's known duration less its progress.
+    /// How long `episode` plays from its start, without what its promotions save; nil when its length is unknown.
+    func listeningDuration(of episode: StoredEpisode) -> TimeInterval? {
+        guard let duration = episode.duration, duration.isFinite, duration > 0 else { return nil }
+        return max(0, duration - (savings?.timeSaved(in: episode, from: 0) ?? 0))
+    }
+
+    /// Time left in `episodes`: each one's known duration less its progress and what its promotions ahead save.
     func remainingDuration(of episodes: [EpisodeID]) -> TimeInterval {
         episodes.reduce(0) { total, id in
             guard let episode = library.episode(id: id), let duration = episode.duration, duration.isFinite else {
                 return total
             }
-            return total + max(0, duration - episode.progress)
+            let saved = savings?.timeSaved(in: episode, from: episode.progress) ?? 0
+            return total + max(0, duration - episode.progress - saved)
         }
     }
 

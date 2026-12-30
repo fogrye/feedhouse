@@ -162,6 +162,7 @@ final class WidgetBridge: WidgetPlaybackActions {
             _ = planner.summaries
             _ = groups.groups
             _ = groups.plan
+            planner.savings?.trackChanges()
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -235,7 +236,7 @@ final class WidgetBridge: WidgetPlaybackActions {
                 title: row.title,
                 podcastTitle: row.podcastTitle,
                 groupName: owners[row.episodeID],
-                duration: library.episode(id: row.episodeID)?.duration.flatMap { $0.isFinite && $0 > 0 ? $0 : nil },
+                duration: library.episode(id: row.episodeID).flatMap(planner.listeningDuration),
                 artworkFile: thumbnailFile(for: row.artworkURL)
             )
         }

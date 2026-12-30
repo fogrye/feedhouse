@@ -24,10 +24,13 @@ final class QueueViewModel {
         showsEverythingElseSettings = false
     }
 
-    /// "Yesterday · 58 min": the episode's publication date and duration; a catch-up's row adds "12 more".
-    func queueSubtitle(for row: QueueRowProjection, libraryStore: LibraryStore, plan: UpNextPlan) -> String? {
+    /// "Yesterday · 58 min": the episode's publication date and how long it plays, less what skipped and sped-up
+    /// promotions save; a catch-up's row adds "12 more".
+    func queueSubtitle(
+        for row: QueueRowProjection, libraryStore: LibraryStore, planner: UpNextPlanner, plan: UpNextPlan
+    ) -> String? {
         guard let episode = libraryStore.episode(id: row.episodeID) else { return nil }
-        let base: String? = EpisodeRowPresentation.dateAndDuration(episode, episode.duration)
+        let base: String? = EpisodeRowPresentation.dateAndDuration(episode, planner.listeningDuration(of: episode))
         guard let more = plan.catchUps.first(where: { $0.episodeID == row.episodeID })?.remaining, more > 0 else {
             return base
         }

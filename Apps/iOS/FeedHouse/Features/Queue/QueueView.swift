@@ -273,7 +273,9 @@ struct QueueView: View {
         let row = entry.row
         return UpNextEpisodeRow(
             row: row,
-            subtitle: viewModel.queueSubtitle(for: row, libraryStore: libraryStore, plan: groups.plan),
+            subtitle: viewModel.queueSubtitle(
+                for: row, libraryStore: libraryStore, planner: planner, plan: groups.plan
+            ),
             isEditing: viewModel.editMode.isEditing,
             identifier: viewModel.queueIdentifier(for: row.episodeID),
             position: entry.index + 1,
