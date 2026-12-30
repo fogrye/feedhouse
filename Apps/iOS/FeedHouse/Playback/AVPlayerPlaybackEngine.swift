@@ -65,6 +65,8 @@ final class AVPlayerPlaybackEngine: PlaybackEngine {
             }
             let optionsValue = notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
             let shouldResume = optionsValue & AVAudioSession.InterruptionOptions.shouldResume.rawValue != 0
+            let reason = notification.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt
+            let isDisconnect = reason == AVAudioSession.InterruptionReason.routeDisconnected.rawValue
             Task { @MainActor [weak self] in
                 guard let self,
                       let type = AVAudioSession.InterruptionType(rawValue: typeValue)
@@ -74,6 +76,8 @@ final class AVPlayerPlaybackEngine: PlaybackEngine {
                 switch type {
                 case .began:
                     self.eventHandler?(.interruptionBegan)
+                    // The headphones are gone: nothing will end this one, and it is a pause like any other.
+                    if isDisconnect { self.eventHandler?(.interruptionEnded(shouldResume: false)) }
                 case .ended:
                     self.eventHandler?(.interruptionEnded(shouldResume: shouldResume))
                 @unknown default:
@@ -225,6 +229,8 @@ final class AVPlayerPlaybackEngine: PlaybackEngine {
 
     func stop() {
         pendingAutoplay = false
+        pendingStartPosition = nil
+        pendingSeekGeneration = nil
         seekToken &+= 1
         resumesAfterSeek = false
         resetItemObservers()

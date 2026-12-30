@@ -233,6 +233,8 @@ final class AppRuntime {
         let maintenance = AppMaintenanceCoordinator(
             library: libraryStore, sync: syncService, feeds: feedRefreshService
         )
+        playbackController.onListeningPaused = { [weak maintenance] in maintenance?.listeningPaused() }
+        playbackController.onListeningResumed = { [weak maintenance] in maintenance?.listeningResumed() }
         let downloadAutomation = DownloadAutomation(library: libraryStore, downloads: downloadService, groups: groupLibrary)
         feedRefreshService.attachDownloadAutomation(downloadAutomation)
         feedRefreshService.attachUpNextPlanner(upNextPlanner)

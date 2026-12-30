@@ -230,6 +230,45 @@ final class LibraryBackupTests: XCTestCase {
         XCTAssertNil(raw.range(of: Data("sync.example".utf8)), "Deleted rows must not linger in free pages")
     }
 
+    func testBackupHoldsNoProxyToken() async throws {
+        let storeURL = root.appendingPathComponent("proxied/Library.store")
+        try FileManager.default.createDirectory(at: storeURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let library = try await LibraryStore.open(storeURL: storeURL)
+        let base = "https://proxy.example/u/s3cret-token"
+        // https://a.example/f.xml and https://y.example/v
+        let feed = URL(string: "\(base)/feed/aHR0cHM6Ly9hLmV4YW1wbGUvZi54bWw.xml")!
+        let followed = try await library.follow(Podcast(
+            requestedURL: feed, effectiveURL: feed, title: "Show",
+            episodes: [Episode(guid: "a", title: "A", enclosureURL: URL(string: "\(base)/audio/aHR0cHM6Ly95LmV4YW1wbGUvdg.m4a")!,
+                               duration: 100, transcripts: [TranscriptLink(
+                                url: URL(string: "\(base)/r/1/transcript.json")!, mimeType: "application/json")])]
+        ))
+        let id = EpisodeID(feedID: try XCTUnwrap(followed.newFeedID), guid: "a")
+        _ = try await library.applyProxyArtifacts([ProxyEpisodeArtifacts(
+            feed: feed.absoluteString, guid: "a", chapters: "\(base)/r/1/chapters.json",
+            segments: "\(base)/r/1/segments.json", timeline: "file", size: 9
+        )])
+        let guid = library.podcasts.first?.podcastGUID
+        await library.flushPersistence()
+
+        let backup = root.appendingPathComponent("backup")
+        try LibraryBackup.write(storeURL: storeURL, statistics: nil, appVersion: "1", createdAt: Date(), to: backup)
+
+        let file = backup.appendingPathComponent(LibraryBackup.libraryFileName)
+        XCTAssertNil(try Data(contentsOf: file).range(of: Data("s3cret-token".utf8)))
+        let copy = root.appendingPathComponent("inspect/Library.store")
+        try FileManager.default.createDirectory(at: copy.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: file, to: copy)
+        let restored = try await LibraryStore.open(storeURL: copy)
+        XCTAssertEqual(restored.podcasts.first?.effectiveURL.absoluteString, "https://a.example/f.xml")
+        XCTAssertEqual(restored.podcasts.first?.podcastGUID, guid)
+        let episode = try XCTUnwrap(restored.episode(id: id))
+        XCTAssertEqual(episode.enclosureURL.absoluteString, "https://y.example/v")
+        XCTAssertNil(episode.chaptersURL)
+        XCTAssertNil(episode.segmentsURL)
+        XCTAssertNil(episode.fileTimelineSize)
+    }
+
     func testRestoreKeepsThisDevicesDownloadsAndAppliesOnlySyncedSettings() async throws {
         let (source, episode) = try await makeLibrary(in: "source")
         let backup = root.appendingPathComponent("backup")

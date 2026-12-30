@@ -438,12 +438,13 @@ final class ProxyQueueSync {
     }
 
     private func row(_ id: EpisodeID, group: UUID? = nil) -> ProxyQueueEpisode? {
-        guard let podcast = library.storedPodcast(feedID: id.feedID), let episode = library.episode(id: id) else {
+        guard let podcast = library.storedPodcast(feedID: id.feedID), let episode = library.episode(id: id),
+              let enclosure = ProxiedFeedURL.rebased(episode.enclosureURL, onto: podcast.effectiveURL) else {
             return nil
         }
         return ProxyQueueEpisode(
             feed: podcast.effectiveURL.absoluteString, guid: id.guid,
-            enclosure: episode.enclosureURL.absoluteString, group: group.map(Self.wireID)
+            enclosure: enclosure.absoluteString, group: group.map(Self.wireID)
         )
     }
 

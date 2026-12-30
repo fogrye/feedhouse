@@ -191,6 +191,22 @@ final class RSSFeedParserTests: XCTestCase {
         XCTAssertEqual(RSSFeedText.decodeHTMLEntities(description), "Our lives and yours.")
     }
 
+    func testDurationsNoEpisodeCanHaveAreUnknown() {
+        for (value, expected) in [("1e300", nil), ("-5", nil), ("nan", nil), ("99999:00:00", nil),
+                                  ("1:02:03", 3_723), ("48:00:00", 172_800)] as [(String, TimeInterval?)] {
+            let feed = """
+            <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>Show</title>
+            <item><guid>a</guid><title>A</title><itunes:duration>\(value)</itunes:duration>
+            <enclosure url="https://example.com/a.mp3" type="audio/mpeg"/></item></channel></rss>
+            """
+            guard case .success(let podcast) = RSSFeedParser().parse(
+                Data(feed.utf8), requestedURL: URL(string: "https://example.com/feed.xml")!
+            ) else { return XCTFail("Expected a valid feed for \(value)") }
+            XCTAssertEqual(podcast.episodes.count, 1)
+            XCTAssertEqual(podcast.episodes.first?.duration, expected, value)
+        }
+    }
+
     func testParserRetainsDistinctChannelCategoriesInFeedOrder() {
         let cases: [(label: String, channel: String, expected: [PodcastCategory])] = [
             ("top-level iTunes categories", """

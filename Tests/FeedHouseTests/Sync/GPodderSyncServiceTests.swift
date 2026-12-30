@@ -176,6 +176,29 @@ final class GPodderSyncServiceTests: XCTestCase {
         XCTAssertNil(cleared.updatesCursor)
     }
 
+    /// The cursor is stored, so one that can't be used crashed every launch.
+    @MainActor
+    func testAnImpossibleUpdatesTimestampStartsOver() async throws {
+        let library = try await openLibrary()
+        let transport = RecordingTransport(
+            current: .init(add: [], remove: [], timestamp: 1), fullActions: .init(actions: [], serverTimestamp: 2)
+        )
+        await transport.serveProxy(
+            FeedHouseServerInfo(version: "abc", capabilities: ["updates"]),
+            updates: FeedHouseUpdates(timestamp: .min, episodes: [])
+        )
+        let service = makeService(library, TransportFactoryBox(transport))
+        await connect(service)
+        // One stored by an earlier version.
+        let account = try await library.syncAccount()
+        var state = await stateStore.proxyState(for: try XCTUnwrap(account).generation)
+        state.updatesCursor = .min
+        await stateStore.saveProxyState(state)
+        await service.syncNow()
+        let sinces = await transport.updateSinces
+        XCTAssertEqual(sinces, [0, 0])
+    }
+
     @MainActor
     func testPriorityPostsTheFirstTenInOrderAndOnlyWhenTheListChanges() async throws {
         let url = URL(string: "https://example.com/big.xml")!
@@ -306,6 +329,14 @@ final class GPodderSyncServiceTests: XCTestCase {
         posts = try await mismatchPosts(transport, count: 2)
         XCTAssertEqual(posts.map(\.size), [7, 8])
         XCTAssertEqual(posts.last?.source, .download)
+        XCTAssertNil(posts.last?.url)
+
+        // An address with a token, possibly another account's, stays here.
+        service.reportTimelineMismatch(TimelineMismatch(
+            episodeID: episode, size: 9, source: .stream, url: URL(string: "https://old.example/u/t0ken/audio/YQ.m4a")
+        ))
+        posts = try await mismatchPosts(transport, count: 3)
+        XCTAssertEqual(posts.last?.size, 9)
         XCTAssertNil(posts.last?.url)
     }
 

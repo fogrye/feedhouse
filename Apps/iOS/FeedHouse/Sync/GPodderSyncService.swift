@@ -312,7 +312,8 @@ final class GPodderSyncService {
                   account.generation == accountGeneration,
                   request.generation == nil || request.generation == account.generation
             else { continue }
-            if !infoChecked, let transport {
+            let isWholeExchange = !request.listeningOnly
+            if isWholeExchange, !infoChecked, let transport {
                 infoChecked = true
                 if skipNextInfoCheck {
                     skipNextInfoCheck = false
@@ -348,7 +349,7 @@ final class GPodderSyncService {
                     await recordFailure(error, domain: domain, generation: account.generation)
                 }
             }
-            if !Task.isCancelled, now() < request.deadline, let transport {
+            if isWholeExchange, !Task.isCancelled, now() < request.deadline, let transport {
                 await pullProxyUpdates(account: account, transport: transport, manual: request.manual)
                 await postPriority()
             }
@@ -379,7 +380,9 @@ final class GPodderSyncService {
                 }
             }
             // Last: a short background grant is for the listening progress first.
-            if !Task.isCancelled, now() < request.deadline { await queueSync.sync(manual: request.manual) }
+            if isWholeExchange, !Task.isCancelled, now() < request.deadline {
+                await queueSync.sync(manual: request.manual)
+            }
             Diagnostics.log(.sync, "\(request.kind)\(request.manual ? " (manual)" : "") exchange: "
                 + "requested \(Self.names(domains)) · imported \(Self.names(imported)) · completed \(Self.names(completed.intersection(domains)))")
             if let statuses = try? await libraryStore.syncDomainStatuses() {
@@ -497,6 +500,7 @@ final class GPodderSyncService {
                 isFullPull: full, activeEpisodeID: playbackController.activeEpisodeID,
                 expectedGeneration: generation
             )
+            await playbackController.carryOverListening()
         }
         return imported
     }
@@ -719,12 +723,13 @@ final class GPodderSyncService {
         var state = await stateStore.proxyState(for: account.generation)
         if !manual, let retryAt = state.updatesRetryAt, retryAt > now() { return }
         do {
-            let since = max(0, (state.updatesCursor ?? 0) - 1)
+            // Never negative before subtracting: a server's lowest number would overflow.
+            let since = max(1, state.updatesCursor ?? 0) - 1
             let updates = try await transport.feedhouseUpdates(since: since)
             try await libraryStore.applyProxyArtifacts(updates.episodes)
             guard accountGeneration == account.generation else { return }
             state = await stateStore.proxyState(for: account.generation)
-            state.updatesCursor = updates.timestamp
+            state.updatesCursor = max(0, updates.timestamp)
             state.updatesFailureCount = 0
             state.updatesRetryAt = nil
             await stateStore.saveProxyState(state)
@@ -748,10 +753,12 @@ final class GPodderSyncService {
         for id in libraryStore.session.queue {
             guard rows.count < Self.priorityLimit else { break }
             guard let podcast = libraryStore.podcast(feedID: id.feedID),
-                  let episode = libraryStore.episode(id: id) else { continue }
+                  let episode = libraryStore.episode(id: id),
+                  let enclosure = ProxiedFeedURL.rebased(episode.enclosureURL, onto: podcast.effectiveURL)
+            else { continue }
             rows.append(ProxyPriorityEpisode(
                 feed: podcast.effectiveURL.absoluteString, guid: id.guid,
-                enclosure: episode.enclosureURL.absoluteString
+                enclosure: enclosure.absoluteString
             ))
         }
         return rows
@@ -764,13 +771,16 @@ final class GPodderSyncService {
     func reportTimelineMismatch(_ mismatch: TimelineMismatch) {
         guard let transport, let generation = accountGeneration, feedHouseServer != nil,
               let podcast = libraryStore.podcast(feedID: mismatch.episodeID.feedID),
-              let episode = libraryStore.episode(id: mismatch.episodeID) else { return }
+              let episode = libraryStore.episode(id: mismatch.episodeID),
+              let enclosure = ProxiedFeedURL.rebased(episode.enclosureURL, onto: podcast.effectiveURL)
+        else { return }
         let key = "\(generation.uuidString)|\(mismatch.episodeID.feedID.rawValue)|\(mismatch.episodeID.guid)|\(mismatch.size)"
         guard reportedMismatches.insert(key).inserted else { return }
         let report = ProxyMismatchReport(
             feed: podcast.effectiveURL.absoluteString, guid: mismatch.episodeID.guid,
-            enclosure: episode.enclosureURL.absoluteString, size: mismatch.size,
-            source: mismatch.source, url: mismatch.url?.absoluteString
+            enclosure: enclosure.absoluteString, size: mismatch.size,
+            // The proxy's own audio is named by the enclosure; this copy can carry an earlier account's token.
+            source: mismatch.source, url: mismatch.url.flatMap { ProxiedFeedURL.carriesToken($0) ? nil : $0.absoluteString }
         )
         Task { @MainActor [weak self] in
             do {

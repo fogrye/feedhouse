@@ -396,6 +396,14 @@ final class LibraryStore {
         ) }.value
     }
 
+    func moveSession(of episodeID: EpisodeID, to position: TimeInterval) async throws {
+        try await submit { try $0.moveSession(of: episodeID, to: position) }.value
+    }
+
+    func newestRemotePlay(after date: Date) async throws -> RemotePlay? {
+        try await submit { try $0.newestRemotePlay(after: date) }.value
+    }
+
     func commitSyncBaseline(
         configuration: GPodderConfiguration, generation: UUID,
         credentialKey: String, serverKindRaw: String, actionCursorSupported: Bool?,

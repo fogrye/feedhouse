@@ -578,8 +578,9 @@ enum PlaybackProgressFormat {
     }
 
     static func time(_ interval: TimeInterval, style: DurationDisplayStyle) -> String {
-        guard interval.isFinite else { return "—" }
-        let seconds = max(0, Int(interval.rounded(.down)))
+        // Chapters and transcripts come from feeds and servers: a time no integer holds would crash.
+        guard interval.isFinite, interval <= ProgressRules.longestDuration else { return "—" }
+        let seconds = Int(max(0, interval).rounded(.down))
         if style == .hoursMinutesSeconds, seconds >= 3_600 {
             return String(
                 format: "%d:%02d:%02d",

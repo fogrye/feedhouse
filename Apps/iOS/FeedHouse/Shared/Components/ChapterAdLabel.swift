@@ -63,7 +63,7 @@ struct ChapterAdLabel: View {
     }
 
     nonisolated static func text(seconds: TimeInterval, action: SectionAction) -> String {
-        let total = Int(seconds.rounded())
+        let total = Int(min(seconds, ProgressRules.longestDuration).rounded())
         let base = "Ad \(total / 60):" + (total % 60 < 10 ? "0" : "") + "\(total % 60)"
         switch action {
         case .play: return base

@@ -137,7 +137,7 @@ public struct RSSFeedParser: Sendable {
         default:
             return nil
         }
-        guard let seconds, seconds.isFinite, seconds >= 0 else { return nil }
+        guard let seconds, seconds.isFinite, seconds >= 0, seconds <= ProgressRules.longestDuration else { return nil }
         return seconds
     }
     private func chapters(from attributes: [(title: String, start: String)]) -> [Chapter] {

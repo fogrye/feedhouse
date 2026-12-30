@@ -39,6 +39,21 @@ final class SmokeTests: XCTestCase {
         await fulfillment(of: [progressing], timeout: 5)
     }
 
+    /// A position still waiting for its audio must not outlive it, or the next episode is saved there.
+    @MainActor
+    func testAStoppedEngineHasNoPosition() throws {
+        let episodeID = EpisodeID(feedID: FeedID(rawValue: "audio"), guid: "far")
+        let engine = AVPlayerPlaybackEngine()
+        engine.replaceCurrentItem(
+            with: PlaybackEngineItem(episodeID: episodeID, mediaURL: URL(fileURLWithPath: "/nonexistent.mp3")),
+            identity: PlaybackIdentity(episodeID: episodeID, itemGeneration: 1), position: 3_000, rate: 1,
+            shouldPlay: false
+        )
+        XCTAssertEqual(engine.currentPosition(), 3_000)
+        engine.stop()
+        XCTAssertNil(engine.currentPosition())
+    }
+
     @MainActor
     func testNowPlayingInfoIncludesArtwork() throws {
         let identity = PlaybackIdentity(

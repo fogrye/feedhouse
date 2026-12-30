@@ -1,3 +1,4 @@
+import FeedHouseCore
 import Foundation
 import Observation
 import OSLog
@@ -59,7 +60,8 @@ final class DiagnosticsLog {
     }
 
     func append(_ category: Diagnostics.Category, _ message: String, at date: Date = Date()) {
-        entries.append(Entry(date: date, category: category, message: message))
+        // Interpolated errors carry the failing address, and the log can be shared.
+        entries.append(Entry(date: date, category: category, message: ProxiedFeedURL.redacted(message)))
         if entries.count > capacity { entries.removeFirst(entries.count - capacity) }
         persist()
     }
@@ -76,8 +78,11 @@ final class DiagnosticsLog {
     }
 
     var exportText: String {
-        entries.map { "\($0.date.formatted(.iso8601)) [\($0.category.rawValue)] \($0.message)" }
-            .joined(separator: "\n")
+        // Entries written before addresses were redacted can still be in the log.
+        ProxiedFeedURL.redacted(
+            entries.map { "\($0.date.formatted(.iso8601)) [\($0.category.rawValue)] \($0.message)" }
+                .joined(separator: "\n")
+        )
     }
 
     private func persist() {

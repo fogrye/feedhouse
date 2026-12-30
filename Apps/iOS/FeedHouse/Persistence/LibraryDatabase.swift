@@ -411,7 +411,8 @@ actor LibraryDatabase {
             if record.isSubscribed { subscribed.append(FeedID(rawValue: record.feedID)) }
         }
         for address in removals {
-            guard let url = URL(string: address), let record = try podcastRecord(matching: url) else { continue }
+            guard let url = URL(string: address), let record = try podcastRecord(matching: url),
+                  try !isSuperseded(url, for: record) else { continue }
             try reconcileSubscription(record, incoming: false, generation: expectedGeneration)
         }
         if isFullPull {
@@ -495,6 +496,49 @@ actor LibraryDatabase {
     }
 
 
+    /// The newest play action the server holds for a started, unfinished episode, if it is newer than `date` and than
+    /// every play action this device made. Actions carry no device (servers drop it), so time tells them apart: this
+    /// device's own come back with the very second they were made at.
+    func newestRemotePlay(after date: Date) throws -> RemotePlay? {
+        guard let account = try fetch(FetchDescriptor<StoredSyncAccountRecord>(), in: context).first else { return nil }
+        var ownNewest = FetchDescriptor<StoredEpisodeRecord>(
+            predicate: #Predicate { $0.lastLocalWireTimestamp > 0 },
+            sortBy: [SortDescriptor(\.lastLocalWireTimestamp, order: .reverse)]
+        )
+        ownNewest.fetchLimit = 1
+        let own = try fetch(ownNewest, in: context).first?.lastLocalWireTimestamp ?? 0
+        let threshold = max(date, Date(timeIntervalSince1970: TimeInterval(own)))
+        let generation = account.generation
+        let never = Date.distantPast
+        // Ties are broken the same way every time. Finished episodes are passed over, a page at a time, however many
+        // there are: they must not hide an older one that is still going.
+        var newest = FetchDescriptor<SchemaV6.StoredRemoteActionHeadRecord>(
+            predicate: #Predicate { $0.generation == generation && ($0.eventTime ?? never) > threshold },
+            sortBy: [SortDescriptor(\.eventTime, order: .reverse), SortDescriptor(\.fingerprint)]
+        )
+        let page = 100
+        newest.fetchLimit = page
+        var offset = 0
+        while true {
+            newest.fetchOffset = offset
+            let heads = try fetch(newest, in: context)
+            guard !heads.isEmpty else { return nil }
+            let keys = heads.map(\.episodeID)
+            let started = try fetch(FetchDescriptor<StoredEpisodeRecord>(
+                predicate: #Predicate { keys.contains($0.stableID) && $0.playedState != true && $0.progress > 0 }
+            ), in: context)
+            let episodes = Dictionary(started.map { ($0.stableID, $0) }, uniquingKeysWith: { first, _ in first })
+            for head in heads {
+                guard let eventTime = head.eventTime, let episode = episodes[head.episodeID],
+                      try JSONDecoder().decode(GPodderEpisodeAction.self, from: head.encodedAction).action == "play"
+                else { continue }
+                return RemotePlay(episodeID: Self.episodeID(episode), date: eventTime)
+            }
+            guard heads.count == page else { return nil }
+            offset += page
+        }
+    }
+
     func commitSyncBaseline(
         configuration: GPodderConfiguration, generation: UUID, credentialKey: String,
         serverKindRaw: String, actionCursorSupported: Bool?,
@@ -519,6 +563,7 @@ actor LibraryDatabase {
         account.baselineComplete = true
         account.needsFullRepair = actions.serverTimestamp == nil
         context.insert(account)
+        try resetForeignProxyAddresses(podcasts, listed: serverURLs)
         var proxiedByOriginal: [String: URL] = [:]
         for raw in serverURLs {
             if let url = URL(string: raw), let original = Self.originalAddress(of: url) { proxiedByOriginal[original] = url }
@@ -539,7 +584,9 @@ actor LibraryDatabase {
                 podcast.isSubscribed = true
                 podcast.notificationBaselineReady = false
             }
-            if podcast.isSubscribed != onServer {
+            // A show only another proxy made a feed of has no address this server could use.
+            if podcast.isSubscribed != onServer,
+               onServer || URL(string: podcast.effectiveURL).flatMap(ProxiedFeedURL.portable) != nil {
                 _ = try upsertSyncMarker(domain: .subscriptions, entityID: podcast.feedID,
                                          modifiedAt: podcast.localSubscriptionChangedAt ?? date)
             }
@@ -581,6 +628,53 @@ actor LibraryDatabase {
         }
         try saveAndPublish(publishLibraryList: true)
         return Self.syncAccountSnapshot(account)!
+    }
+
+    /// Puts podcasts back on their own addresses where they still hold a proxied one the connected server doesn't
+    /// list: it is another account's, and its token must not be sent to this server.
+    private func resetForeignProxyAddresses(_ podcasts: [StoredPodcastRecord], listed: Set<String>) throws {
+        func own(_ address: String) -> URL? {
+            guard !listed.contains(address), let url = URL(string: address) else { return nil }
+            return ProxiedFeedURL.original(of: url).flatMap(FeedURLNormalizer.normalize)
+        }
+        for podcast in podcasts {
+            if let effective = own(podcast.effectiveURL) {
+                try repointFeed(podcast, to: effective)
+                Self.assign(\.etag, nil, to: podcast)
+                Self.assign(\.lastModified, nil, to: podcast)
+                Self.assign(\.nextFeedAttemptAt, nil, to: podcast)
+            }
+            if let requested = own(podcast.requestedURL) {
+                Self.assign(\.requestedURL, requested.absoluteString, to: podcast)
+            }
+        }
+    }
+
+    /// A proxy gave the account a new token: it lists the podcast by another proxied address and drops this one,
+    /// which the podcast held before. One it never held is an unfollow made elsewhere under the new token.
+    private func isSuperseded(_ address: URL, for record: StoredPodcastRecord) throws -> Bool {
+        let dropped = address.absoluteString
+        guard record.effectiveURL != dropped, let original = Self.originalAddress(of: address),
+              let current = URL(string: record.effectiveURL), Self.originalAddress(of: current) == original
+        else { return false }
+        if record.requestedURL == dropped { return true }
+        let feed = record.feedID
+        var held = FetchDescriptor<SchemaV6.StoredURLAliasRecord>(predicate: #Predicate {
+            $0.kindRaw == "feed" && $0.targetID == feed && $0.normalizedURL == dropped
+        })
+        held.fetchLimit = 1
+        return try !fetch(held, in: context).isEmpty
+    }
+
+    /// The addresses an episode is reported under, for the connected server only: nil when they are another
+    /// account's or exist only on another proxy.
+    private static func outgoingAddresses(
+        _ podcast: StoredPodcastRecord, _ episode: StoredEpisodeRecord
+    ) -> (podcast: String, episode: String)? {
+        guard let feed = URL(string: podcast.effectiveURL), let enclosure = URL(string: episode.enclosureURL),
+              let audio = ProxiedFeedURL.rebased(enclosure, onto: feed),
+              ProxiedFeedURL.original(of: feed) != nil || ProxiedFeedURL.portable(feed) != nil else { return nil }
+        return (podcast.effectiveURL, audio.absoluteString)
     }
 
     /// Local episodes whose listening state the server's newest action for them already states: nothing to upload.
@@ -1045,6 +1139,15 @@ actor LibraryDatabase {
         )
     }
 
+    /// Where a relaunch restores the current episode, after the player moved it without listening here.
+    func moveSession(of episodeID: EpisodeID, to position: TimeInterval) throws {
+        let playback = try playbackRecord()
+        guard playback.currentEpisodeKey == Self.episodeIDString(episodeID), playback.position != position else { return }
+        playback.position = position
+        playback.didReachEnd = false
+        try saveAndPublish()
+    }
+
     func savePlaybackCheckpoint(_ checkpoint: PlaybackCheckpoint, metadata: PlaybackSessionMetadata) throws {
         let playback = try playbackRecord()
         let key = Self.episodeIDString(checkpoint.token.episodeID)
@@ -1466,7 +1569,7 @@ actor LibraryDatabase {
                 }
                 if let chapters = entry.chapters { Self.assign(\.chaptersURL, chapters, to: record) }
                 if let segments = entry.segments { Self.assign(\.segmentsURL, segments, to: record) }
-                if let duration = entry.duration, duration > 0 { Self.assign(\.duration, duration, to: record) }
+                if let duration = entry.duration, ProgressRules.hasKnownDuration(duration) { Self.assign(\.duration, duration, to: record) }
                 Self.assign(\.fileTimelineSize, entry.fileTimelineSize, to: record)
                 if before != (
                     record.transcriptsData, record.chaptersURL, record.segmentsURL, record.duration,
@@ -1925,8 +2028,9 @@ actor LibraryDatabase {
         } else {
             position = Self.wholeSeconds(episode.furthestProgress)
         }
+        guard let addresses = Self.outgoingAddresses(podcast, episode) else { return }
         let action = GPodderEpisodeAction(
-            podcast: podcast.effectiveURL, episode: episode.enclosureURL, guid: episode.guid,
+            podcast: addresses.podcast, episode: addresses.episode, guid: episode.guid,
             action: "play", timestamp: wireTime,
             position: position, started: total.map { _ in 0 }, total: total,
             device: account.deviceID
@@ -1971,7 +2075,8 @@ actor LibraryDatabase {
             predicate: #Predicate { $0.feedID == feedID }
         )
         podcastFetch.fetchLimit = 1
-        guard let podcast = try fetch(podcastFetch, in: context).first, podcast.isSubscribed else { return }
+        guard let podcast = try fetch(podcastFetch, in: context).first, podcast.isSubscribed,
+              let addresses = Self.outgoingAddresses(podcast, episode) else { return }
         let entity = episode.stableID
         let domain = GPodderSyncDomain.playback.rawValue
         let pending = try fetch(FetchDescriptor<StoredSyncMarkerRecord>(
@@ -1982,7 +2087,7 @@ actor LibraryDatabase {
             context.delete(prior)
         }
         let wire = GPodderEpisodeAction(
-            podcast: podcast.effectiveURL, episode: episode.enclosureURL, guid: episode.guid,
+            podcast: addresses.podcast, episode: addresses.episode, guid: episode.guid,
             action: kind, timestamp: Int(date.timeIntervalSince1970), device: account.deviceID
         )
         let marker = StoredSyncMarkerRecord(
@@ -2376,7 +2481,9 @@ actor LibraryDatabase {
             author: record.author,
             enclosureURL: URL(string: record.enclosureURL)!,
             publicationDate: record.publicationDate,
-            duration: record.observedDuration ?? record.duration,
+            // Checked on reading too: an impossible one stored by an earlier version would crash every launch.
+            duration: [record.observedDuration, record.duration].lazy.compactMap { $0 }
+                .first(where: ProgressRules.hasKnownDuration),
             artworkURL: record.artworkURL.flatMap(URL.init(string:)),
             progress: record.progress,
             listening: listeningState(record),
@@ -2635,6 +2742,7 @@ actor LibraryDatabase {
                     if let episode = episodes[row.entityID],
                        episode.playedState == true || episode.furthestProgress > 0,
                        let podcast = podcasts[episode.feedID], let deviceID,
+                       let addresses = Self.outgoingAddresses(podcast, episode),
                        let stamp = episode.listeningUpdatedAt.map({ Int($0.timeIntervalSince1970) })
                         ?? (episode.lastLocalWireTimestamp > 0 ? episode.lastLocalWireTimestamp : nil) {
                         let duration = episode.observedDuration ?? episode.duration
@@ -2642,7 +2750,7 @@ actor LibraryDatabase {
                         let position = episode.playedState == true
                             ? total : Self.wholeSeconds(episode.furthestProgress)
                         rowActions.append(GPodderEpisodeAction(
-                            podcast: podcast.effectiveURL, episode: episode.enclosureURL, guid: episode.guid,
+                            podcast: addresses.podcast, episode: addresses.episode, guid: episode.guid,
                             action: "play", timestamp: stamp,
                             position: position, started: total.map { _ in 0 }, total: total,
                             device: deviceID
@@ -2867,6 +2975,7 @@ actor LibraryDatabase {
             .sorted { ListeningRules.remoteEventPrecedes($0.event, $1.event) }
         guard !rows.isEmpty else { return changed }
         let lookup = try remoteEpisodeActionLookup(feedID: scopeFeedID)
+        let playback = try playbackRecord()
         var headRows = try fetch(FetchDescriptor<SchemaV6.StoredRemoteActionHeadRecord>(), in: context)
         var deferredEpisodes = Set<EpisodeID>()
         for (row, action, event) in rows {
@@ -2906,7 +3015,6 @@ actor LibraryDatabase {
                 Self.updateListening(episode, state: reduced.state)
                 if reduced.didStartPass {
                     episode.controlRevision += 1
-                    let playback = try playbackRecord()
                     if playback.currentEpisodeKey == episode.stableID {
                         playback.sessionRevision += 1
                         playback.position = reduced.state.position

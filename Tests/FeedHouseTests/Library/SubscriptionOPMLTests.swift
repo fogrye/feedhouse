@@ -35,6 +35,54 @@ final class SubscriptionOPMLTests: XCTestCase {
         ])
     }
 
+    /// A proxied address carries the account's token, and OPML files are made to be passed on.
+    func testExportNeverContainsAProxyAddressAndLeavesOutShowsOnlyTheProxyHas() throws {
+        func proxied(_ original: String) -> URL {
+            let encoded = Data(original.utf8).base64EncodedString().replacingOccurrences(of: "+", with: "-")
+                .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+            return URL(string: "https://proxy.example/u/s3cret-token/feed/\(encoded).xml")!
+        }
+        func podcast(_ title: String, _ requested: URL, _ effective: URL? = nil) -> StoredPodcast {
+            StoredPodcast(
+                feedID: FeedID(rawValue: title), requestedURL: requested, effectiveURL: effective ?? requested,
+                title: title, author: nil, description: nil, artworkURL: nil, websiteURL: nil, categories: [],
+                copyright: nil
+            )
+        }
+        let plain = URL(string: "https://example.org/rss")!
+        let export = SubscriptionOPML(podcasts: [
+            podcast("Plain", plain),
+            podcast("Switched", plain, proxied("https://example.org/rss")),
+            podcast("Proxied", proxied("https://example.com/feed?a=1&b=2")),
+            podcast("Channel", proxied("https://www.youtube.com/channel/UC123")),
+            podcast("Playlist", proxied("https://www.youtube.com/playlist?list=PL1")),
+            podcast("YouTube feed", proxied("https://www.youtube.com/feeds/videos.xml?channel_id=UC123")),
+            podcast("Unreadable", URL(string: "https://proxy.example/u/s3cret-token/feed/!!.xml")!)
+        ])
+        let text = String(decoding: export.data(), as: UTF8.self)
+        XCTAssertFalse(text.contains("/u/"))
+        XCTAssertFalse(text.contains("s3cret-token"))
+
+        let collector = OutlineCollector()
+        let parser = XMLParser(data: export.data())
+        parser.delegate = collector
+        XCTAssertTrue(parser.parse())
+        XCTAssertEqual(collector.outlines.map { $0["xmlUrl"] }, [
+            "https://example.org/rss", "https://example.org/rss", "https://example.com/feed?a=1&b=2",
+            "https://www.youtube.com/feeds/videos.xml?channel_id=UC123"
+        ])
+        XCTAssertEqual(export.leftOutCount, 3)
+    }
+
+    @MainActor
+    func testTheSharedDiagnosticsLogHidesProxyAddresses() {
+        let log = DiagnosticsLog(fileURL: nil)
+        let url = URL(string: "https://proxy.example/u/s3cret-token/r/7/transcript.json")!
+        log.append(.transcripts, "Transcript failed: \(URLError(.timedOut, userInfo: [NSURLErrorFailingURLErrorKey: url]))")
+        XCTAssertFalse(log.exportText.contains("s3cret-token"))
+        XCTAssertTrue(log.exportText.contains("Transcript failed"))
+    }
+
     private final class OutlineCollector: NSObject, XMLParserDelegate {
         var opmlVersion: String?
         var outlines: [[String: String]] = []

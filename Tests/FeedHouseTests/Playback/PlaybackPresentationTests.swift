@@ -86,6 +86,13 @@ final class PlaybackPresentationTests: XCTestCase {
         XCTAssertEqual(PlaybackProgressFormat.time(3_600, style: .minutes), "60:00")
     }
 
+    /// Chapter and segment times come from feeds and servers.
+    func testTimesNoIntegerHoldsAreShownWithoutCrashing() {
+        for time in [1e300, .infinity, .nan] { XCTAssertEqual(PlaybackProgressFormat.time(time, style: .minutes), "—") }
+        XCTAssertEqual(PlaybackProgressFormat.time(-1e300, style: .minutes), "0:00")
+        XCTAssertEqual(ChapterAdLabel.text(seconds: 1e300, action: .play), "Ad 43200:00")
+    }
+
     @MainActor
     func testEpisodeRowRelativeDatesUseCalendarDays() throws {
         var calendar = Calendar(identifier: .gregorian)

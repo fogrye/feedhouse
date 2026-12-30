@@ -203,7 +203,11 @@ final class PhoneCompanion {
         }
         let used = playing != wasPlaying
         wasPlaying = playing
-        guard replica.observe(localSession(), used: used, holds: { [library] in library.episode(id: $0) != nil }) != nil
+        // An episode carried over from another player was used there, then: newer use of the Watch still wins.
+        let date = controller.takeCarryOverDate() ?? Date()
+        guard replica.observe(
+            localSession(), used: used, holds: { [library] in library.episode(id: $0) != nil }, at: date
+        ) != nil
         else { return }
         publishObserved()
     }
@@ -232,7 +236,7 @@ final class PhoneCompanion {
         // A change made here that the observer hasn't recorded yet is newer; record it before comparing.
         recordSession()
         guard replica.isNewer(incoming), controller.activeEpisodeID == nil else { return }
-        controller.adoptSession(current: incoming.episodeID, upcoming: incoming.queue)
+        controller.adoptSession(current: incoming.episodeID, upcoming: incoming.queue, changedAt: incoming.changedAt)
         replica.adopted(incoming, local: localSession())
         Diagnostics.log(.companion, "Took the Watch's session: \(incoming.queue.count) up next, \(CompanionSession.appState)")
         publishObserved(force: true)

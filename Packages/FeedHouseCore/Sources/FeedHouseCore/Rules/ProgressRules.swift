@@ -2,10 +2,13 @@ import Foundation
 
 public enum ProgressRules {
     public static let completionThreshold = 0.95
+    /// Longer than any episode. A feed or server can claim anything, and minutes are shown as integers, which a
+    /// large enough number doesn't fit in.
+    public static let longestDuration: TimeInterval = 30 * 24 * 3_600
 
     public static func hasKnownDuration(_ duration: TimeInterval?) -> Bool {
         guard let duration else { return false }
-        return duration.isFinite && duration > 0
+        return duration.isFinite && duration > 0 && duration <= longestDuration
     }
 
     public static func normalizedPosition(_ position: TimeInterval) -> TimeInterval {

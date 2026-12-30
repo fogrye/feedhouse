@@ -86,6 +86,9 @@ final class PlaybackController {
                 Logger.playback.notice(
                     "\(String(describing: oldValue), privacy: .public) → \(String(describing: self.state), privacy: .public) at \(Int(self.position))s"
                 )
+                let wasListening = oldValue == .playing || oldValue == .buffering
+                if state == .paused, wasListening { onListeningPaused?() }
+                if state == .loading || state == .buffering || state == .playing { onListeningResumed?() }
             }
             // Tap-to-play ends when audio plays, or fails.
             guard let playInterval, state == .playing || state == .failed else { return }
@@ -108,6 +111,11 @@ final class PlaybackController {
     /// every replaced item starts unready.
     private var preparedIdentity: PlaybackIdentity?
     private var wasPlayingBeforeInterruption = false
+    /// The current episode was carried over from another player: it is shown at its position, and its audio is opened
+    /// only when the listener plays it.
+    private var isLoadDeferred = false
+    /// When the carried-over episode was listened to on the other player, until the shared session is dated with it.
+    private var carryOverDate: Date?
     private var sleepDeadline: Date?
     private var sleepEndIdentity: PlaybackIdentity?
     private var sleepChapterEnd: TimeInterval?
@@ -120,6 +128,9 @@ final class PlaybackController {
     private let persistence = PlaybackPersistence()
     private var errorRevision: UInt64 = 0
     var onCompanionClock: (() -> Void)?
+    /// Playback stopped at a pause, or started (again): for sending the position soon after a pause that lasts.
+    var onListeningPaused: (() -> Void)?
+    var onListeningResumed: (() -> Void)?
     /// The audio that plays for an episode timed on a file isn't that file; reported with the length that was found.
     var onTimelineMismatch: ((TimelineMismatch) -> Void)?
     /// The listener changed the speed while an episode was current; never called for start or restore.
@@ -188,7 +199,8 @@ final class PlaybackController {
             selection = Task {
                 PlaybackSelection(token: token, position: saved.position, didReachEnd: saved.didReachEnd)
             }
-            start(source, position: saved.position, shouldPlay: false, restoring: true)
+            start(source, position: saved.position, shouldPlay: false, restoring: true,
+                  defersLoad: defaults.stringArray(forKey: Self.shownEpisodeKey) == Self.shownEpisodeValue(episodeID))
             if saved.sleepEndEpisode == episodeID {
                 sleepEndIdentity = identity
                 sleepInitialRemaining = duration.map { max(0, $0 - position) }
@@ -571,12 +583,13 @@ final class PlaybackController {
     /// The Watch's newer copy of the shared session, while this player isn't playing: its episode becomes current,
     /// paused at its saved progress, and its Up Next, less episodes this library doesn't have, replaces this one.
     /// The replaced episode gets no checkpoint: nothing played here since its last one.
-    func adoptSession(current episodeID: EpisodeID?, upcoming: [EpisodeID]) {
+    func adoptSession(current episodeID: EpisodeID?, upcoming: [EpisodeID], changedAt: Date) {
         guard activeEpisodeID == nil else { return }
         let known = upcoming.filter { library.episode(id: $0) != nil }
         if let episodeID, episodeID != current?.episodeID, let source = source(for: episodeID) {
             queue = QueueState(current: episodeID, upcoming: known)
-            start(source, position: source.restoredPosition, shouldPlay: false, capturePreviousPosition: false)
+            start(source, position: source.restoredPosition, shouldPlay: false, capturePreviousPosition: false,
+                  chosenAt: changedAt)
             return
         }
         let updated = normalized(QueueState(current: queue.current, upcoming: known))
@@ -584,6 +597,72 @@ final class PlaybackController {
         queue = updated
         persist()
         publish()
+    }
+
+    // MARK: Listening carried over from another player
+
+    private static let carriedOverKey = "playback.carriedOverThrough"
+    private static let carryOverAge: TimeInterval = 14 * 24 * 3_600
+    private static let interruptionHold: TimeInterval = 10 * 60
+    /// The episode shown but never opened here, so a relaunch doesn't open it either.
+    private static let shownEpisodeKey = "playback.shownEpisode"
+
+    private static func shownEpisodeValue(_ episodeID: EpisodeID) -> [String] {
+        [episodeID.feedID.rawValue, episodeID.guid]
+    }
+
+    /// Nothing plays here, and nothing the listener just did is still settling.
+    private var canCarryOver: Bool {
+        // The end of an interruption never comes when another app keeps the audio, so it holds only for a while.
+        let isInterrupted = wasPlayingBeforeInterruption
+            && pausedAt.map { now().timeIntervalSince($0) < Self.interruptionHold } ?? true
+        return (state == .idle || state == .paused) && !shouldAutoplay && !isInterrupted
+            && pendingReplayGeneration == nil && seekState.pending == nil && !seekState.awaitingExplicitSelection
+    }
+
+    /// While nothing plays here, the player shows what was listened to last on another one: the paused episode moves
+    /// to its position there, or that episode takes its place, paused. Nothing is played, opened or saved as
+    /// listening, or the players would hand it back and forth. Called after listening was pulled from the server.
+    func carryOverListening() async {
+        guard canCarryOver else { return }
+        if current != nil, defaults.object(forKey: Self.carriedOverKey) == nil {
+            // The first pull after the update: the paused episode was chosen before anything here was dated.
+            return markChosenHere(at: now())
+        }
+        let handled = Date(timeIntervalSince1970: defaults.double(forKey: Self.carriedOverKey))
+        let oldest = now().addingTimeInterval(-Self.carryOverAge)
+        guard let play = try? await library.newestRemotePlay(after: max(handled, oldest)), canCarryOver,
+              let source = source(for: play.episodeID), !source.isPlayed else { return }
+        defaults.set(play.date.timeIntervalSince1970, forKey: Self.carriedOverKey)
+        // It went on elsewhere: a late end of the interruption must not start it here.
+        wasPlayingBeforeInterruption = false
+        guard current?.episodeID != play.episodeID else {
+            guard abs(position - source.restoredPosition) >= 1 else { return }
+            // It was last heard then, so a Play soon after starts here and not a rewind earlier.
+            pausedAt = play.date
+            resetCursor(to: source.restoredPosition, resuming: false)
+            persist()
+            try? await library.moveSession(of: play.episodeID, to: position)
+            return
+        }
+        Logger.playback.notice("carrying over listening from another player")
+        carryOverDate = play.date
+        start(source, position: source.restoredPosition, shouldPlay: false, interruptsCurrent: true,
+              fromUpNext: queue.upcoming.contains(play.episodeID), capturePreviousPosition: false, defersLoad: true)
+    }
+
+    /// The listener chose what is current here, which is newer than any listening elsewhere until `date`. Never
+    /// lowered: another device's clock can be ahead of this one's.
+    private func markChosenHere(at date: Date) {
+        let known = defaults.double(forKey: Self.carriedOverKey)
+        defaults.set(max(known, min(date, now()).timeIntervalSince1970.rounded(.down)), forKey: Self.carriedOverKey)
+    }
+
+    /// When the current episode was listened to elsewhere, if it was carried over since the last call: the shared
+    /// session changed then, not now.
+    func takeCarryOverDate() -> Date? {
+        defer { carryOverDate = nil }
+        return isLoadDeferred ? carryOverDate : nil
     }
 
     func saveForBackground() {
@@ -635,11 +714,16 @@ final class PlaybackController {
         capturePreviousPosition: Bool = true,
         restoring: Bool = false,
         forceReplay: Bool = false,
-        explicitStart: Bool = false
+        explicitStart: Bool = false,
+        defersLoad: Bool = false,
+        chosenAt: Date? = nil
     ) {
+        if !restoring, !defersLoad { markChosenHere(at: chosenAt ?? now()) }
+        if !restoring { wasPlayingBeforeInterruption = false }
         statisticsCheckpoint()
         let previous = current
-        if capturePreviousPosition, pendingReplayGeneration != itemGeneration,
+        // An episode only shown here wasn't listened to here, so leaving it saves nothing.
+        if capturePreviousPosition, !isLoadDeferred, pendingReplayGeneration != itemGeneration,
            let previous, previous.episodeID != source.episodeID {
             if let enginePosition = engine.currentPosition() { updatePosition(enginePosition) }
             persistCheckpoint(.switchEpisode)
@@ -657,12 +741,17 @@ final class PlaybackController {
             // where. An outside pick is replaced.
             let interrupted = !didReachEnd && !interruptedCompleted && queue.current != source.episodeID
                 ? queue.current : nil
-            let keepsInterrupted = interrupted.map {
+            // The listener didn't choose to replace what was playing here when another player's episode is carried
+            // over, so it stays in Up Next. One that was itself only shown isn't theirs to keep.
+            let returns = interrupted.map {
                 queueOrdering?.keepsInterrupted($0) ?? currentStartedFromUpNext
             } ?? false
-            queue = keepsInterrupted
+            let placedFirst = defersLoad && !isLoadDeferred && !returns ? interrupted : nil
+            if let placedFirst { queueOrdering?.willPlaceNext(placedFirst) }
+            queue = returns || placedFirst != nil
                 ? QueueRules.selectQueued(source.episodeID, in: queue)
                 : QueueRules.selectCurrent(source.episodeID, in: queue)
+            if let placedFirst { queueOrdering?.placedNext(placedFirst) }
         }
         if !restoring, previous?.episodeID != source.episodeID {
             currentStartedFromUpNext = fromUpNext
@@ -690,6 +779,14 @@ final class PlaybackController {
         self.position = !explicitStart && !restoring && (forceReplay || source.isPlayed) ? 0
             : (explicitStart ? nil : resumedPosition) ?? (position.isFinite ? max(0, position) : 0)
         hasUnpersistedListeningSample = false
+        isLoadDeferred = defersLoad
+        if !restoring {
+            defaults.set(defersLoad ? Self.shownEpisodeValue(source.episodeID) : nil, forKey: Self.shownEpisodeKey)
+        }
+        if defersLoad {
+            itemSegments = []
+            adMarks = []
+        }
         listeningStatistics.begin(feedID: source.episodeID.feedID, position: self.position)
         let replay = !restoring && shouldPlay && (source.isPlayed || forceReplay)
         if replay {
@@ -721,7 +818,9 @@ final class PlaybackController {
         guard let identity else { return }
         didRetryMegaphone = false
         cancelItemLoad()
-        if !replay {
+        if defersLoad {
+            engine.stop()
+        } else if !replay {
             loadItem(source, identity: identity, position: self.position)
         }
         if !restoring { persist() }
@@ -733,6 +832,9 @@ final class PlaybackController {
             reject(.noCurrentEpisode)
             return
         }
+        wasPlayingBeforeInterruption = false
+        // Not listened to here yet, so a pause has nothing to save.
+        guard !isLoadDeferred else { return }
         statisticsCheckpoint()
         listeningStatistics.flush()
         if state != .paused { pausedAt = now() }
@@ -766,6 +868,12 @@ final class PlaybackController {
             if advanceFromPausedEnd() { return }
         }
         if advanceFromPausedEnd() { return }
+        if isLoadDeferred {
+            start(source(for: current.episodeID) ?? current, position: position, shouldPlay: true,
+                  capturePreviousPosition: false)
+            return
+        }
+        wasPlayingBeforeInterruption = false
         let explicitSeek = seekState.consumeLocalResumePreference()
         let rewind = state == .paused && !explicitSeek
             && pausedAt.map { now().timeIntervalSince($0) >= 30 * 60 } == true
@@ -1079,7 +1187,8 @@ final class PlaybackController {
         }
         queue = completed
         start(next, position: next.isPlayed ? 0 : next.restoredPosition,
-              shouldPlay: wasPlaying, fromUpNext: true, capturePreviousPosition: false)
+              shouldPlay: wasPlaying, fromUpNext: true, capturePreviousPosition: false,
+              defersLoad: isLoadDeferred && !wasPlaying)
     }
 
     /// Stops like the end of Up Next.
@@ -1095,6 +1204,8 @@ final class PlaybackController {
         current = nil
         observedDuration = nil
         duration = nil
+        isLoadDeferred = false
+        defaults.removeObject(forKey: Self.shownEpisodeKey)
         if !keepingPosition { position = 0 }
         state = .idle
         failure = nil
@@ -1139,7 +1250,7 @@ final class PlaybackController {
         shouldAutoplay = false
         statisticsCheckpoint()
         listeningStatistics.flush()
-        if let enginePosition = engine.currentPosition(), updatePosition(enginePosition) {
+        if !isLoadDeferred, let enginePosition = engine.currentPosition(), updatePosition(enginePosition) {
             hasUnpersistedListeningSample = true
         }
         engine.pause()
@@ -1227,7 +1338,10 @@ final class PlaybackController {
         guard current?.episodeID == change.episodeID else { return }
         if case .checkpoint = change.origin { return }
         // Marking the current episode played here completes it like an actual end: the queue moves on.
-        if change.origin == .localExplicit, change.newState.isPlayed, !change.oldState.isPlayed {
+        // One that is only shown moves on as well when it is finished elsewhere: Play would start it over, everywhere.
+        if change.origin == .localExplicit || isLoadDeferred, change.newState.isPlayed, !change.oldState.isPlayed {
+            // Finished elsewhere: the shared session changed then, not now.
+            if change.origin != .localExplicit { carryOverDate = change.newState.updatedAt }
             completeMarkedPlayed(change.episodeID)
             return
         }
@@ -1249,19 +1363,23 @@ final class PlaybackController {
             && change.newState.position != change.oldState.position
         guard pendingReplayGeneration != itemGeneration,
               changedPass || remotePausedCursorChanged else { return }
+        resetCursor(to: change.newState.position, resuming: state == .playing || state == .buffering)
+    }
+
+    /// Moves the current episode to where it was listened to elsewhere, which isn't listening here.
+    private func resetCursor(to requested: TimeInterval, resuming: Bool) {
         didReachEnd = false
-        let wasPlaying = state == .playing || state == .buffering
         statisticsCheckpoint()
         listeningStatistics.suspendForSeek()
-        engine.pause()
-        shouldAutoplay = wasPlaying
+        if !isLoadDeferred { engine.pause() }
+        shouldAutoplay = resuming
         state = .paused
-        let target = ProgressRules.clampedPosition(change.newState.position, duration: observedDuration)
+        let target = ProgressRules.clampedPosition(requested, duration: observedDuration)
         position = target
         clockRevision &+= 1
         publish()
         guard let identity else { return }
-        let generation = seekState.beginListeningReset(resumeAfterSeek: wasPlaying)
+        let generation = seekState.beginListeningReset(resumeAfterSeek: resuming)
         seekEngine(to: target, identity: identity, generation: generation)
     }
 
@@ -1588,7 +1706,7 @@ final class PlaybackController {
     /// Finds the length of the stream an episode timed on a file plays, then lets its timed artifacts apply if it
     /// matches. Until it is known nothing timed applies; a probe that fails leaves it so until the next item.
     private func resolveStreamSize(for source: PlaybackSource) {
-        guard !source.mediaURL.isFileURL, streamSizes.bytes(of: source.mediaURL) == nil,
+        guard !isLoadDeferred, !source.mediaURL.isFileURL, streamSizes.bytes(of: source.mediaURL) == nil,
               library.episode(id: source.episodeID)?.fileTimelineSize != nil, let identity else { return }
         let url = source.mediaURL
         streamSizeProbe?.cancel()
@@ -1778,11 +1896,11 @@ final class PlaybackController {
     /// While the item's session is still being found the engine has nothing to seek; the seek lands at once and the
     /// item starts there.
     private func seekEngine(to target: TimeInterval, identity: PlaybackIdentity, generation: UInt64) {
-        guard pendingItemPosition != nil else {
+        guard pendingItemPosition != nil || isLoadDeferred else {
             engine.seek(to: target, identity: identity, seekGeneration: generation)
             return
         }
-        pendingItemPosition = target
+        if !isLoadDeferred { pendingItemPosition = target }
         receive(.seekCompleted(identity, seekGeneration: generation, position: target, succeeded: true))
     }
 

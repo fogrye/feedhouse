@@ -2,6 +2,27 @@ import BackgroundTasks
 import UIKit
 import UserNotifications
 
+/// Time the system lets the app run in the background, given back once.
+@MainActor
+private final class BackgroundTime {
+    private var id = UIBackgroundTaskIdentifier.invalid
+
+    init(name: String, expired: @escaping @MainActor () -> Void) {
+        id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            MainActor.assumeIsolated {
+                expired()
+                self?.end()
+            }
+        }
+    }
+
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
+    }
+}
+
 @MainActor
 final class AppDelegate: NSObject, UIApplicationDelegate, @preconcurrency UNUserNotificationCenterDelegate {
     typealias RuntimeLoader = @MainActor () -> Task<AppRuntime, Error>
@@ -34,6 +55,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, @preconcurrency UNUser
         earlyResponses.removeAll()
         runtime.maintenance.onScheduleChanged = { [weak self] refresh, repair in
             self?.backgroundScheduler.scheduleBackgroundRequests(refresh: refresh, repair: repair)
+        }
+        runtime.maintenance.takeBackgroundTime = { expired in
+            let time = BackgroundTime(name: "FeedHouse pause", expired: expired)
+            return { time.end() }
         }
         forwardBackgroundEventsCompletion()
     }
@@ -170,7 +195,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, @preconcurrency UNUser
             do {
                 try await self.playbackController?.saveAndFlushForBackground()
             } catch {
-                self.endPlaybackTask(application)
+                // A newer save may hold the task by now.
+                if self.playbackTaskGeneration == generation { self.endPlaybackTask(application) }
                 await self.maintenance?.revokeBackgroundGrant(grantID)
                 return
             }

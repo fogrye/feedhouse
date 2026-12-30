@@ -1,4 +1,5 @@
 import CoreTransferable
+import FeedHouseCore
 import Foundation
 import UniformTypeIdentifiers
 
@@ -17,6 +18,15 @@ struct SubscriptionExport: Transferable {
 struct SubscriptionOPML {
     let podcasts: [StoredPodcast]
 
+    /// Podcasts the export leaves out, because no address other apps could read exists for them.
+    var leftOutCount: Int { podcasts.count { Self.portableAddress(of: $0) == nil } }
+
+    /// The publisher's feed address: a proxied one carries the account's token and never leaves the device. Nil for
+    /// a show only the proxy makes a feed of.
+    private static func portableAddress(of podcast: StoredPodcast) -> URL? {
+        ProxiedFeedURL.portable(podcast.requestedURL) ?? ProxiedFeedURL.portable(podcast.effectiveURL)
+    }
+
     func writeTemporaryFile() throws -> URL {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
             UUID().uuidString, isDirectory: true
@@ -31,8 +41,9 @@ struct SubscriptionOPML {
         var xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
         xml += "<opml version=\"2.0\">\n<head><title>FeedHouse Subscriptions</title></head>\n<body>\n"
         for podcast in podcasts {
+            guard let address = Self.portableAddress(of: podcast) else { continue }
             xml += "<outline type=\"rss\" text=\"\(Self.escape(podcast.title))\" xmlUrl=\""
-            xml += "\(Self.escape(podcast.requestedURL.absoluteString))\"/>\n"
+            xml += "\(Self.escape(address.absoluteString))\"/>\n"
         }
         xml += "</body>\n</opml>\n"
         return Data(xml.utf8)

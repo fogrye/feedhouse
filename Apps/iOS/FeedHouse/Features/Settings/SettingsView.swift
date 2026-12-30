@@ -8,7 +8,6 @@ struct SettingsView: View {
         self.onPlaybackDockScroll = onPlaybackDockScroll
     }
 
-    @Environment(LibraryStore.self) private var library
 
     @AppStorage(DurationDisplayStyle.storageKey)
     private var durationDisplayStyleRawValue = DurationDisplayStyle.hoursMinutesSeconds.rawValue
@@ -94,12 +93,7 @@ struct SettingsView: View {
                 .accessibilityIdentifier("settings.sync.gpodder")
             }
 
-            Section("Subscriptions") {
-                ShareLink(item: SubscriptionExport(library: library), preview: SharePreview("FeedHouse Subscriptions")) {
-                    Label("Export Subscriptions (OPML)", systemImage: "square.and.arrow.up")
-                }
-                .accessibilityIdentifier("settings.subscriptions.export")
-            }
+            SubscriptionExportSection()
 
             DownloadsSettingsSection()
 

@@ -90,6 +90,134 @@ final class AppMaintenanceCoordinatorTests: XCTestCase {
         XCTAssertEqual(stalePulls, freshPulls + 1, "Opening the app after a while must pull remote changes once")
     }
 
+    /// Listening is pulled again after 30 s, on its own; a pause that lasts sends it, one that doesn't sends nothing.
+    @MainActor
+    func testListeningAloneIsExchangedOnAReturnAndAfterAPauseThatLasts() async throws {
+        let library = try await LibraryStore.open(inMemory: true)
+        let transport = MaintenanceTransport()
+        let sync = try makeSyncService(library: library, transport: transport)
+        await sync.connect(serverURL: URL(string: "https://sync.example.com")!, username: "alice", secret: "secret")
+        let subscriptions = await transport.subscriptionPulls
+        var actions = await transport.actionPulls
+        var currentDate = Date().addingTimeInterval(AppMaintenanceCoordinator.foregroundListeningAge + 15)
+        let environment = MaintenanceEnvironment(monitorSystem: false)
+        environment.updatePower(.battery, lowPowerMode: false)
+        environment.updateNetwork(satisfied: true, constrained: false, expensive: false)
+        let coordinator = AppMaintenanceCoordinator(
+            library: library, sync: sync, feeds: FeedRefreshService(libraryStore: library),
+            environment: environment, now: { currentDate },
+            sleep: { try await Task.sleep(for: min($0, .milliseconds(50))) }
+        )
+        addTeardownBlock { await coordinator.stop() }
+        coordinator.start()
+        func pulls() async throws -> Int {
+            try await Task.sleep(for: .milliseconds(200))
+            await coordinator.waitUntilIdle()
+            let all = await transport.actionPulls
+            defer { actions = all }
+            return all - actions
+        }
+
+        coordinator.scenePhaseChanged(.active)
+        var count = try await pulls()
+        XCTAssertEqual(count, 1)
+
+        currentDate += 5
+        coordinator.listeningPaused()
+        coordinator.listeningResumed()
+        count = try await pulls()
+        XCTAssertEqual(count, 0)
+
+        // A subscription change waits for its schedule; the pause doesn't take it along.
+        coordinator.request(.subscriptions)
+        coordinator.listeningPaused()
+        count = try await pulls()
+        XCTAssertEqual(count, 1)
+        let after = await transport.subscriptionPulls
+        XCTAssertEqual(after, subscriptions)
+    }
+
+    /// Behind the lock screen a pause holds the system's time while it waits, then sends the position and nothing
+    /// else; one that is resumed in time (a navigation prompt) sends nothing. Leaving the app sends everything.
+    @MainActor
+    func testAPauseInTheBackgroundSendsListeningAloneAndOnlyIfItLasts() async throws {
+        let library = try await LibraryStore.open(inMemory: true)
+        let url = URL(string: "https://example.com/feed.xml")!
+        let transport = MaintenanceTransport()
+        let sync = try makeSyncService(library: library, transport: transport)
+        await sync.connect(serverURL: URL(string: "https://sync.example.com")!, username: "alice", secret: "secret")
+        _ = try await library.follow(Podcast(requestedURL: url, effectiveURL: url, title: "Example", episodes: []))
+        let fetches = FetchCounter()
+        let now = Date().addingTimeInterval(60)
+        let feeds = FeedRefreshService(libraryStore: library, now: { now }, fetch: { _, _, _ in
+            await fetches.increment()
+            return .notModified(FeedResponseMetadata(etag: "v1"))
+        })
+        let environment = MaintenanceEnvironment(monitorSystem: false)
+        environment.updateNetwork(satisfied: true, constrained: false, expensive: false)
+        let coordinator = AppMaintenanceCoordinator(
+            library: library, sync: sync, feeds: feeds, environment: environment, now: { now },
+            sleep: { try await Task.sleep(for: min($0, .milliseconds(100))) }
+        )
+        addTeardownBlock { await coordinator.stop() }
+        coordinator.start()
+        var (taken, released) = (0, 0)
+        coordinator.takeBackgroundTime = { _ in
+            taken += 1
+            return { released += 1 }
+        }
+        let pulls = await transport.actionPulls
+        let info = await transport.infoRequests
+        func settle() async throws {
+            try await Task.sleep(for: .milliseconds(300))
+            await coordinator.waitUntilIdle()
+        }
+
+        for _ in 0..<3 {
+            coordinator.listeningPaused()
+            coordinator.listeningResumed()
+        }
+        try await settle()
+        var pulled = await transport.actionPulls
+        XCTAssertEqual(pulled, pulls)
+        XCTAssertEqual(taken, 3)
+        XCTAssertEqual(released, 3)
+        XCTAssertEqual(environment.snapshot.execution, .suspended, "No grant is left")
+
+        coordinator.listeningPaused()
+        XCTAssertEqual(environment.snapshot.execution, .background)
+        try await settle()
+        pulled = await transport.actionPulls
+        XCTAssertEqual(pulled, pulls + 1)
+        XCTAssertEqual(released, 4)
+        XCTAssertEqual(environment.snapshot.execution, .suspended)
+        var asked = await transport.infoRequests
+        XCTAssertEqual(asked, info)
+        var fetched = await fetches.count
+        XCTAssertEqual(fetched, 0)
+
+        // The system takes its time back while the pause waits.
+        var expire: (@MainActor () -> Void)?
+        coordinator.takeBackgroundTime = { expired in
+            expire = expired
+            return { released += 1 }
+        }
+        coordinator.listeningPaused()
+        expire?()
+        try await settle()
+        pulled = await transport.actionPulls
+        XCTAssertEqual(pulled, pulls + 1)
+        XCTAssertEqual(released, 5)
+        XCTAssertEqual(environment.snapshot.execution, .suspended)
+
+        coordinator.flushBackgroundBoundary()
+        _ = await coordinator.runBackground(.short, deadline: now.addingTimeInterval(20))
+        asked = await transport.infoRequests
+        XCTAssertEqual(asked, info + 1)
+        fetched = await fetches.count
+        XCTAssertEqual(fetched, 1)
+    }
+
     @MainActor
     func testCursorlessExchangeAdvancesCadenceWithoutRecordingImportSuccess() async throws {
         let library = try await LibraryStore.open(inMemory: true)
@@ -282,6 +410,7 @@ private actor MaintenanceTransport: GPodderTransport {
     private(set) var fullActionPulls = 0
     private(set) var subscriptionPulls = 0
     private(set) var actionUploads = 0
+    private(set) var actionPulls = 0
     private let cursorless: Bool
     init(cursorless: Bool = false) { self.cursorless = cursorless }
     func testConnection() async throws -> GPodderServerKind { .standard }
@@ -296,6 +425,7 @@ private actor MaintenanceTransport: GPodderTransport {
         .init(rewrites: [], serverTimestamp: 1)
     }
     func pullEpisodeActions(query: GPodderEpisodeActionQuery) async throws -> GPodderEpisodeActionPullResult {
+        actionPulls += 1
         if query == .full { fullActionPulls += 1 }
         return .init(actions: [], serverTimestamp: cursorless ? nil : 1)
     }
@@ -304,7 +434,11 @@ private actor MaintenanceTransport: GPodderTransport {
         return .init(rewrites: [], serverTimestamp: 1)
     }
     func logout() async {}
-    func feedhouseInfo() async throws -> FeedHouseServerInfo? { nil }
+    private(set) var infoRequests = 0
+    func feedhouseInfo() async throws -> FeedHouseServerInfo? {
+        infoRequests += 1
+        return nil
+    }
     func feedhouseUpdates(since: Int) async throws -> FeedHouseUpdates { throw GPodderError.malformedResponse }
     func feedhousePriority(_ episodes: [ProxyPriorityEpisode]) async throws {}
     func feedhouseQueue(device: String) async throws -> ProxyQueue { throw GPodderError.http(404) }

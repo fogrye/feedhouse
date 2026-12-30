@@ -1,3 +1,4 @@
+import FeedHouseCore
 import SwiftUI
 
 /// Lists reports saved by `CrashReporter`. Removing this screen leaves collection intact.
@@ -82,7 +83,7 @@ private struct CrashReportDetailView: View {
         .navigationTitle(report.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ShareLink(item: report.detail) { Image(systemName: "square.and.arrow.up") }
+            ShareLink(item: ProxiedFeedURL.redacted(report.detail)) { Image(systemName: "square.and.arrow.up") }
         }
     }
 }

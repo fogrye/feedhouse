@@ -10,6 +10,8 @@ struct SyncExchangeRequest: Sendable {
     let deadline: Date
     let requestTimeout: TimeInterval
     var manual = false
+    /// A pause or a return to the app: positions are exchanged without the proxy's extras (updates, Up Next).
+    var listeningOnly = false
 }
 
 struct SyncExchangeOutcome: Sendable {
@@ -20,7 +22,8 @@ struct SyncExchangeOutcome: Sendable {
 /// Owns scheduling opportunities. A BG launch is a finite execution grant, not a new worker.
 @MainActor
 final class AppMaintenanceCoordinator {
-    enum GrantWork { case short, repair }
+    /// `listening` exchanges positions alone: no feeds, no subscriptions.
+    enum GrantWork { case short, repair, listening }
     private let library: LibraryStore
     private let sync: GPodderSyncService
     private let feeds: FeedRefreshService
@@ -36,10 +39,21 @@ final class AppMaintenanceCoordinator {
     private var runningWork = 0
     private var idleWaiters: [CheckedContinuation<Void, Never>] = []
     private var grants: [UUID: (work: GrantWork, deadline: Date)] = [:]
-    private var pendingUrgent: Date?
+    /// Per domain: a pause hurries listening, not a subscription change waiting for its schedule.
+    private var pendingUrgent: [GPodderSyncDomain: Date] = [:]
     private var nextRepairAttemptAt: Date?
     private var pendingDomains: Set<GPodderSyncDomain> = []
-    private var nextAutomaticExchange: Date?
+    /// Kept per domain: a pause exchanges listening alone, which must not put off the subscriptions.
+    private var nextAutomaticExchange: [GPodderSyncDomain: Date] = [:]
+    private var pausePush: Task<Void, Never>?
+    /// The next exchange was asked for by a pause or a return to the app, and nothing since asked for more.
+    private var wantsListeningOnly = false
+    /// Asks the system for time in the background, calling the closure when it runs out; the result gives it back.
+    var takeBackgroundTime: (@MainActor (_ expired: @escaping @MainActor () -> Void) -> @MainActor () -> Void)?
+    /// The system's time held for pauses while the app isn't in front, by grant: at most one waits, and one before it
+    /// may still be sending.
+    private var backgroundPauses: [UUID: @MainActor () -> Void] = [:]
+    private var waitingPause: UUID?
     private(set) var nextRefreshDate: Date?
     private(set) var nextRepairDate: Date?
     var onScheduleChanged: (@MainActor (Date?, Date?) -> Void)?
@@ -70,6 +84,7 @@ final class AppMaintenanceCoordinator {
         scheduleRevision &+= 1
         timer?.cancel()
         timer = nil
+        listeningResumed()
         let feedTask = self.feedTask
         let exchangeTask = self.exchangeTask
         self.feedTask = nil
@@ -99,18 +114,80 @@ final class AppMaintenanceCoordinator {
                   let statuses = try? await library.syncDomainStatuses() else { return }
             let date = now()
             let stale = statuses.filter { status in
-                status.errorCode != "authentication"
-                    && (status.lastSuccessfulAt.map { date.timeIntervalSince($0) >= Self.foregroundSyncAge } ?? true)
+                let age = status.domain == .playback ? Self.foregroundListeningAge : Self.foregroundSyncAge
+                return status.errorCode != "authentication"
+                    && (status.lastSuccessfulAt.map { date.timeIntervalSince($0) >= age } ?? true)
             }.map(\.domain)
             guard !stale.isEmpty else { return }
             Diagnostics.log(.schedule, "foreground sync requested: \(stale.map(\.rawValue).sorted().joined(separator: ", "))")
+            if pendingUrgent.isEmpty { wantsListeningOnly = stale == [.playback] }
             pendingDomains.formUnion(stale)
-            pendingUrgent = min(pendingUrgent ?? date, date)
+            for domain in stale { pendingUrgent[domain] = min(pendingUrgent[domain] ?? date, date) }
             opportunity()
         }
     }
 
     static let foregroundSyncAge: TimeInterval = 120
+    /// Listening goes stale sooner: the player carries over what was just heard on another one.
+    static let foregroundListeningAge: TimeInterval = 30
+
+    /// A pause that lasts sends its position, so another player can carry on from it. Nothing is sent when playback
+    /// goes on within the delay.
+    func listeningPaused() {
+        listeningResumed()
+        // Behind the lock screen nothing runs once audio stops, so the wait itself needs a grant. A navigation
+        // prompt or a quick tap on the headphones ends it before anything is sent.
+        var held: (id: UUID, deadline: Date)?
+        if environment.snapshot.execution != .foreground, let takeBackgroundTime {
+            let id = UUID()
+            let deadline = now().addingTimeInterval(20)
+            backgroundPauses[id] = takeBackgroundTime { [weak self] in self?.endBackgroundPause(id) }
+            waitingPause = id
+            beginBackgroundGrant(id, deadline: deadline)
+            held = (id, deadline)
+        }
+        pausePush = Task { @MainActor [weak self, sleep] in
+            try? await sleep(.seconds(3))
+            guard !Task.isCancelled, let self else { return }
+            self.pausePush = nil
+            self.waitingPause = nil
+            self.requestListeningUrgently(listeningOnly: true)
+            guard let held else { return }
+            _ = await self.runBackground(.listening, deadline: held.deadline, id: held.id)
+            self.endBackgroundPause(held.id)
+        }
+    }
+
+    /// Playback goes on, or the app sends everything: a pause still waiting sends nothing. One already sending
+    /// finishes.
+    func listeningResumed() {
+        guard let pausePush else { return }
+        pausePush.cancel()
+        self.pausePush = nil
+        if let waitingPause { endBackgroundPause(waitingPause) }
+    }
+
+    private func endBackgroundPause(_ id: UUID) {
+        guard let release = backgroundPauses.removeValue(forKey: id) else { return }
+        if waitingPause == id {
+            waitingPause = nil
+            pausePush?.cancel()
+            pausePush = nil
+        }
+        spawn { [weak self] in
+            await self?.revokeBackgroundGrant(id)
+            release()
+        }
+    }
+
+    /// Everything else waiting goes along unless this is `listeningOnly`.
+    private func requestListeningUrgently(listeningOnly: Bool) {
+        // Never narrows an urgent exchange already asked for.
+        wantsListeningOnly = listeningOnly && (pendingUrgent.isEmpty || wantsListeningOnly)
+        pendingDomains.insert(.playback)
+        for domain in listeningOnly ? [.playback] : pendingDomains { pendingUrgent[domain] = now() }
+        opportunity()
+    }
 
     func sceneChanged(active: Bool) {
         environment.setSceneActive(active)
@@ -138,10 +215,16 @@ final class AppMaintenanceCoordinator {
         opportunity()
     }
 
+    /// Leaving the app sends the position now, and everything else waiting with it.
     func flushBackgroundBoundary() {
-        pendingDomains.insert(.playback)
-        pendingUrgent = now()
-        opportunity()
+        listeningResumed()
+        requestListeningUrgently(listeningOnly: false)
+    }
+
+    /// Whether the exchange about to start for `domains` is listening alone; asked once per exchange.
+    private func takesListeningOnly(_ domains: Set<GPodderSyncDomain>) -> Bool {
+        defer { wantsListeningOnly = false }
+        return wantsListeningOnly && domains == [.playback]
     }
 
     /// Used by BG refresh/processing; returns false on expiry or unfinished requested work.
@@ -255,9 +338,9 @@ final class AppMaintenanceCoordinator {
         let dates = automaticDomainDates(statuses: statuses, at: date)
         let eligible = Set(dates.keys)
         if account != nil {
-            // A domain excluded from automatic exchange (authentication) must not pin `pendingUrgent`.
+            // A domain excluded from automatic exchange (authentication) must not stay urgent.
             pendingDomains.formIntersection(eligible)
-            if pendingDomains.isEmpty { pendingUrgent = nil }
+            pendingUrgent = pendingUrgent.filter { eligible.contains($0.key) }
         }
         let incremental = account == nil ? nil : eligible.compactMap { dates[$0] }.min()
         let retry = statuses.compactMap(\.retryAt).max()
@@ -308,12 +391,16 @@ final class AppMaintenanceCoordinator {
             guard !domains.isEmpty else { return }
             Diagnostics.log(.schedule, "incremental exchange started: \(domains.map(\.rawValue).sorted().joined(separator: ", "))")
             pendingDomains.subtract(domains)
-            if pendingDomains.isEmpty { pendingUrgent = nil }
-            nextAutomaticExchange = date.addingTimeInterval(environment.snapshot.exchangeInterval)
+            for domain in domains {
+                pendingUrgent[domain] = nil
+                nextAutomaticExchange[domain] = date.addingTimeInterval(environment.snapshot.exchangeInterval)
+            }
+            let listeningOnly = takesListeningOnly(domains)
             startExchange { _ in
                 SyncExchangeRequest(
                     generation: account?.generation, kind: .incremental,
-                    dueDomains: domains, deadline: deadline, requestTimeout: requestTimeout
+                    dueDomains: domains, deadline: deadline, requestTimeout: requestTimeout,
+                    listeningOnly: listeningOnly
                 )
             }
         }
@@ -345,8 +432,8 @@ final class AppMaintenanceCoordinator {
         Dictionary(uniqueKeysWithValues: statuses.compactMap { status -> (GPodderSyncDomain, Date)? in
             guard status.errorCode != "authentication" else { return nil }
             let cadence = status.lastSuccessfulAt?.addingTimeInterval(environment.snapshot.exchangeInterval) ?? date
-            let desired = pendingDomains.contains(status.domain) && pendingUrgent != nil
-                ? pendingUrgent! : max(cadence, nextAutomaticExchange ?? .distantPast)
+            let desired = pendingUrgent[status.domain]
+                ?? max(cadence, nextAutomaticExchange[status.domain] ?? .distantPast)
             return (status.domain, max(desired, status.retryAt ?? .distantPast))
         })
     }
@@ -357,7 +444,8 @@ final class AppMaintenanceCoordinator {
         let feedDue = await feeds.nextEligibleDate().map { $0 <= now() } ?? false
         guard environment.snapshot.networkSatisfied else { return account == nil && !feedDue }
         // RSS is not dependent on account authentication or remote exchange health.
-        async let feedResult = feeds.refreshDueFeeds(reason: .scheduled, deadline: deadline)
+        async let feedResult = work == .listening
+            ? nil : feeds.refreshDueFeeds(reason: .scheduled, deadline: deadline)
         var remoteSucceeded = true
         if let account {
             let statuses = (try? await library.syncDomainStatuses()) ?? []
@@ -370,16 +458,19 @@ final class AppMaintenanceCoordinator {
                 && (nextRepairAttemptAt ?? .distantPast) <= date
             let domains: Set<GPodderSyncDomain> = work == .repair
                 ? (repairDue && dates.count == 2 ? [.subscriptions, .playback] : [])
-                : due
+                : work == .listening ? due.intersection([.playback]) : due
             if !domains.isEmpty {
                 pendingDomains.subtract(domains)
-                if pendingDomains.isEmpty { pendingUrgent = nil }
-                nextAutomaticExchange = date.addingTimeInterval(environment.snapshot.exchangeInterval)
+                for domain in domains {
+                    pendingUrgent[domain] = nil
+                    nextAutomaticExchange[domain] = date.addingTimeInterval(environment.snapshot.exchangeInterval)
+                }
                 if work == .repair { nextRepairAttemptAt = date.addingTimeInterval(60) }
                 let request = SyncExchangeRequest(
                     generation: account.generation, kind: work == .repair ? .full : .incremental,
                     dueDomains: domains, deadline: deadline,
-                    requestTimeout: work == .repair ? 60 : 10
+                    requestTimeout: work == .repair ? 60 : 10,
+                    listeningOnly: work != .repair && takesListeningOnly(domains)
                 )
                 let outcome = await sync.exchange(request: request)
                 remoteSucceeded = work == .repair ? outcome.didCompleteFullRepair :
@@ -388,7 +479,7 @@ final class AppMaintenanceCoordinator {
         }
         let feedsOutcome = await feedResult
         opportunity()
-        return remoteSucceeded && feedsOutcome.failed == 0 && !feedsOutcome.cancelled
+        return remoteSucceeded && feedsOutcome.map { $0.failed == 0 && !$0.cancelled } ?? true
     }
 
     private func activeDeadline() -> Date? {

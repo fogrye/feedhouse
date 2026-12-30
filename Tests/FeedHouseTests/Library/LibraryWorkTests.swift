@@ -52,6 +52,64 @@ final class LibraryWorkTests: XCTestCase {
         XCTAssertLessThan(work.savedModels, 40)
     }
 
+    /// Moving the paused episode to where it went on elsewhere is one row, and none when it is already there.
+    @MainActor
+    func testMovingTheSessionWritesOneRowOnce() async throws {
+        let (store, feedID) = try await library(episodes: 300)
+        let episodeID = EpisodeID(feedID: feedID, guid: "e3")
+        _ = try await store.selectPlaybackEpisode(episodeID)
+        await store.resetWork()
+
+        try await store.moveSession(of: episodeID, to: 120)
+        let moved = await store.work()
+        XCTAssertEqual(store.session.position, 120)
+        XCTAssertEqual(moved.snapshotRebuilds, 0)
+        XCTAssertEqual(moved.savedModels, 1)
+
+        await store.resetWork()
+        try await store.moveSession(of: episodeID, to: 120)
+        try await store.moveSession(of: EpisodeID(feedID: feedID, guid: "e4"), to: 60)
+        let again = await store.work()
+        XCTAssertEqual(again.savedModels, 0)
+        XCTAssertEqual(store.session.position, 120)
+    }
+
+    /// Many finished episodes newer than the started one don't hide it, and are read a page at a time, not one by one.
+    @MainActor
+    func testFindingTheNewestRemotePlayFetchesAFixedNumberOfTimes() async throws {
+        let (store, feedID) = try await library(episodes: 200)
+        let generation = UUID()
+        _ = try await store.commitSyncBaseline(
+            configuration: GPodderConfiguration(serverURL: URL(string: "https://sync.example.com")!, username: "u",
+                                                deviceID: "phone"),
+            generation: generation, credentialKey: "account.\(generation.uuidString).secret",
+            serverKindRaw: GPodderServerKind.standard.rawValue, actionCursorSupported: true,
+            subscriptions: GPodderSubscriptionPullResult(add: [], remove: [], timestamp: 1),
+            actions: GPodderEpisodeActionPullResult(actions: [], serverTimestamp: 1), activeEpisodeID: nil, at: start
+        )
+        let time = Int(start.timeIntervalSince1970)
+        try await store.commitRemoteEpisodeActions(
+            (0..<150).map { index in
+                GPodderEpisodeAction(
+                    podcast: "https://example.com/big.xml", episode: "https://example.com/big/e\(index).mp3",
+                    guid: "e\(index)", action: "play", timestamp: time - index,
+                    position: index == 149 ? 100 : 600, started: 0, total: 600
+                )
+            },
+            cursor: 2, responseServerTime: start, pulledAt: start, isFullPull: false, activeEpisodeID: nil,
+            expectedGeneration: generation
+        )
+        await store.resetWork()
+
+        let play = try await store.newestRemotePlay(after: start.addingTimeInterval(-3_600))
+
+        XCTAssertEqual(play?.episodeID, EpisodeID(feedID: feedID, guid: "e149"))
+        let work = await store.work()
+        // The account, this device's newest play, and two pages of actions with their episodes.
+        XCTAssertLessThanOrEqual(work.fetchCalls, 6)
+        XCTAssertLessThanOrEqual(work.episodeRowsFetched, 2)
+    }
+
     @MainActor
     func testRefreshThatAddsAnEpisodeWritesOnlyTheNewRow() async throws {
         let (store, feedID) = try await library(episodes: 300)
@@ -750,11 +808,115 @@ final class LibraryWorkTests: XCTestCase {
 
     // MARK: Connecting to a FeedHouse sync proxy
 
-    private func proxied(_ original: String) -> URL {
+    private func proxied(_ original: String, host: String = "proxy.example.com", token: String = "token_1") -> URL {
         let encoded = Data(original.utf8).base64EncodedString()
             .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: "=", with: "")
-        return URL(string: "https://proxy.example.com/u/token_1/feed/\(encoded).xml")!
+        return URL(string: "https://\(host)/u/\(token)/feed/\(encoded).xml")!
+    }
+
+    /// The old account's token must not reach another server, in any upload.
+    @MainActor
+    func testConnectingToAnotherServerSendsNothingOfTheOldProxy() async throws {
+        let store = try await LibraryStore.open(inMemory: true)
+        let feedID = try await listenedShow(store)
+        let original = URL(string: "https://example.com/show.xml")!
+        let guid = store.podcasts.first?.podcastGUID
+        try await baseline(store, generation: UUID(), subscriptions: [proxied(original.absoluteString)], actions: [])
+        // A show only the old proxy has, listened to as well.
+        let channel = proxied("https://www.youtube.com/channel/UC1")
+        let audio = URL(string: "https://proxy.example.com/u/token_1/audio/aHR0cHM6Ly95LmV4YW1wbGUvdg.m4a")!
+        let tube = try await store.follow(Podcast(
+            requestedURL: channel, effectiveURL: channel, title: "Tube",
+            episodes: [Episode(guid: "v1", title: "V", enclosureURL: audio, publicationDate: start, duration: 600)]
+        ), at: start)
+        let tubeID = EpisodeID(feedID: try XCTUnwrap(tube.newFeedID), guid: "v1")
+        try await store.setPlayed(tubeID, isPlayed: true)
+
+        let generation = UUID()
+        try await baseline(store, generation: generation, subscriptions: [], actions: [])
+        try await store.recordDownload(episodeID: tubeID, relativePath: "d/v1", byteCount: 1)
+        try await store.setPlayed(tubeID, isPlayed: false)
+
+        XCTAssertEqual(store.podcast(feedID: feedID)?.effectiveURL, original)
+        XCTAssertEqual(store.podcast(feedID: feedID)?.podcastGUID, guid)
+        XCTAssertTrue(try XCTUnwrap(store.episode(id: EpisodeID(feedID: feedID, guid: "e1"))).isPlayed)
+        for (domain, expected) in [(GPodderSyncDomain.subscriptions, "example.com/show.xml"),
+                                   (.playback, "example.com/show/e1.mp3")] {
+            let captured = try await store.captureSyncBatch(domain: domain, limit: 100, expectedGeneration: generation)
+            let body = String(decoding: try XCTUnwrap(captured).body, as: UTF8.self)
+                .replacingOccurrences(of: "\\/", with: "/")
+            XCTAssertTrue(body.contains(expected), body)
+            for secret in ["proxy.example.com", "token_1", "youtube", "/u/"] {
+                XCTAssertFalse(body.contains(secret), "\(domain) carries \(secret)")
+            }
+        }
+    }
+
+    /// The proxy replaces the account's token: every feed comes back under a new address and the old one goes.
+    @MainActor
+    func testANewTokenMovesPodcastsWithoutLosingListeningOrFollowing() async throws {
+        let original = "https://example.com/show.xml"
+        let (old, new) = (proxied(original), proxied(original, token: "token_2"))
+        for separately in [false, true] {
+            let store = try await LibraryStore.open(inMemory: true)
+            let feedID = try await listenedShow(store)
+            let generation = UUID()
+            try await baseline(store, generation: generation, subscriptions: [old], actions: [])
+            _ = try await store.commitRemoteSubscriptions(
+                additions: [new], removals: separately ? [] : [old], cursor: 2, pulledAt: start,
+                expectedGeneration: generation
+            )
+            if separately {
+                _ = try await store.commitRemoteSubscriptions(
+                    additions: [], removals: [old], cursor: 3, pulledAt: start, expectedGeneration: generation
+                )
+            }
+            XCTAssertEqual(store.podcasts.map(\.feedID), [feedID])
+            XCTAssertEqual(store.podcasts.first?.effectiveURL, new)
+            XCTAssertEqual(store.allEpisodes.count, 3)
+            XCTAssertTrue(try XCTUnwrap(store.episode(id: EpisodeID(feedID: feedID, guid: "e1"))).isPlayed)
+            XCTAssertEqual(store.episode(id: EpisodeID(feedID: feedID, guid: "e2"))?.progress, 30)
+            let upload = try await store.captureSyncBatch(
+                domain: .subscriptions, limit: 100, expectedGeneration: generation
+            )
+            XCTAssertNil(upload)
+        }
+    }
+
+    /// Unfollowed on another device after the token changed, before this one heard of the new address.
+    @MainActor
+    func testAnUnfollowUnderANewTokenIsFollowedHere() async throws {
+        let original = "https://example.com/show.xml"
+        let store = try await LibraryStore.open(inMemory: true)
+        let feedID = try await listenedShow(store)
+        let generation = UUID()
+        try await baseline(store, generation: generation, subscriptions: [proxied(original)], actions: [])
+        _ = try await store.commitRemoteSubscriptions(
+            additions: [], removals: [proxied(original, token: "token_2")], cursor: 2, pulledAt: start,
+            expectedGeneration: generation
+        )
+        XCTAssertTrue(store.podcasts.isEmpty)
+        XCTAssertNotNil(store.unfollowedPodcasts[feedID])
+    }
+
+    /// Minutes are shown as integers, so a length no integer holds crashed every screen that listed the episode.
+    @MainActor
+    func testAnImpossibleDurationIsUnknown() async throws {
+        let store = try await LibraryStore.open(inMemory: true)
+        let url = URL(string: "https://example.com/odd.xml")!
+        let followed = try await store.follow(Podcast(
+            requestedURL: url, effectiveURL: url, title: "Odd",
+            episodes: [Episode(guid: "e0", title: "E", enclosureURL: URL(string: "https://example.com/odd/e0.mp3")!,
+                               publicationDate: start, duration: 1e300)]
+        ), at: start)
+        let id = EpisodeID(feedID: try XCTUnwrap(followed.newFeedID), guid: "e0")
+        XCTAssertNil(store.episode(id: id)?.duration)
+        let changed = try await store.applyProxyArtifacts([
+            ProxyEpisodeArtifacts(feed: url.absoluteString, guid: "e0", duration: 1e300)
+        ])
+        XCTAssertEqual(changed, 0)
+        XCTAssertNil(store.episode(id: id)?.duration)
     }
 
     @MainActor

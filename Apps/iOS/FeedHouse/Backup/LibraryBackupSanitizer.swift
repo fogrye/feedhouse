@@ -8,6 +8,8 @@ import SwiftData
 /// - the gPodder account and its sync bookkeeping, since the device ID and keychain credentials belong here
 /// - notification delivery records, since alerts already shown here aren't another device's
 /// - the sleep timer and per-device feed retry backoff
+/// - the account token in a FeedHouse proxy's addresses: feeds go back to the publisher's, and what the proxy made
+///   (transcripts, chapters, segments) comes again from its updates once the account is connected
 ///
 /// Uses the current schema's record types; update them together with `LibraryDatabase` on a schema change.
 enum LibraryBackupSanitizer {
@@ -35,7 +37,22 @@ enum LibraryBackupSanitizer {
             episode.downloadRelativePath = nil
             episode.downloadByteCount = nil
         }
+        for alias in try context.fetch(FetchDescriptor<SchemaV6.StoredURLAliasRecord>())
+        where carriesToken(alias.normalizedURL) {
+            context.delete(alias)
+        }
+        for episode in try context.fetch(FetchDescriptor<EpisodeRecord>()) { removeToken(from: episode) }
         for podcast in try context.fetch(FetchDescriptor<PodcastRecord>()) {
+            if carriesToken(podcast.requestedURL) || carriesToken(podcast.effectiveURL) {
+                // Without a stored guid the identity would follow the address.
+                if podcast.podcastGUID == nil, let address = URL(string: podcast.effectiveURL) {
+                    podcast.podcastGUID = PodcastGUID.derived(from: address)
+                }
+                podcast.requestedURL = tokenless(podcast.requestedURL)
+                podcast.effectiveURL = tokenless(podcast.effectiveURL)
+                podcast.etag = nil
+                podcast.lastModified = nil
+            }
             podcast.nextFeedAttemptAt = nil
             podcast.lastFeedAttemptAt = nil
             podcast.feedFailureCount = 0
@@ -46,6 +63,29 @@ enum LibraryBackupSanitizer {
             playback.sleepEndEpisodeKey = nil
         }
         try context.save()
+    }
+
+    private static func carriesToken(_ address: String?) -> Bool {
+        address.flatMap(URL.init(string:)).map(ProxiedFeedURL.carriesToken) ?? false
+    }
+
+    /// The address behind a proxied one, or the proxied one cut before its token when that can't be read.
+    private static func tokenless(_ address: String) -> String {
+        guard let url = URL(string: address), ProxiedFeedURL.carriesToken(url) else { return address }
+        let original = ProxiedFeedURL.original(of: url) ?? ProxiedFeedURL.originalAudio(of: url)
+        return original?.absoluteString ?? String(address[..<(address.range(of: "/u/")?.lowerBound ?? address.endIndex)])
+    }
+
+    private static func removeToken(from episode: EpisodeRecord) {
+        if carriesToken(episode.enclosureURL) { episode.enclosureURL = tokenless(episode.enclosureURL) }
+        if carriesToken(episode.artworkURL) { episode.artworkURL = nil }
+        let links = episode.transcriptsData.flatMap { try? JSONDecoder().decode([TranscriptLink].self, from: $0) } ?? []
+        let isTranscribed = links.contains { ProxiedFeedURL.carriesToken($0.url) }
+        guard isTranscribed || carriesToken(episode.chaptersURL) || carriesToken(episode.segmentsURL) else { return }
+        if isTranscribed { episode.transcriptsData = nil }
+        if carriesToken(episode.chaptersURL) { episode.chaptersURL = nil }
+        if carriesToken(episode.segmentsURL) { episode.segmentsURL = nil }
+        episode.fileTimelineSize = nil
     }
 
     /// This device's downloads recorded in a store, so a restore can keep them.

@@ -728,6 +728,12 @@ enum PlaybackCheckpointReason: Equatable, Sendable {
     case periodic, pause, background, switchEpisode, seek, ended
 }
 
+/// Listening another player reported through sync, newer than anything listened to here.
+struct RemotePlay: Equatable, Sendable {
+    let episodeID: EpisodeID
+    let date: Date
+}
+
 struct PlaybackCheckpoint: Sendable {
     let token: PlaybackSessionToken
     let position: TimeInterval

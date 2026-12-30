@@ -679,7 +679,7 @@ private final class SequenceApp {
             try await receiveCompanionUpdate(id(ref), position: position)
         case let .watchSession(ref, upNext):
             startsFromUpNext = false
-            controller.adoptSession(current: id(ref), upcoming: upNext.map(id))
+            controller.adoptSession(current: id(ref), upcoming: upNext.map(id), changedAt: clock.now)
         case let .serverSubscription(show, subscribed):
             syncCursor += 1
             _ = try await store.commitRemoteSubscriptions(
