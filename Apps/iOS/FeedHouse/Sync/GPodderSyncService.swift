@@ -3,7 +3,7 @@ import CryptoKit
 import Observation
 import FeedHouseCore
 
-protocol GPodderTransport: Sendable {
+protocol GPodderTransport: ProxyQueueTransport {
     func testConnection() async throws -> GPodderServerKind
     func pullCurrentSubscriptions() async throws -> GPodderSubscriptionPullResult
     func pullSubscriptions(since: Int) async throws -> GPodderSubscriptionPullResult
@@ -12,7 +12,7 @@ protocol GPodderTransport: Sendable {
     func pushEpisodeActions(body: Data) async throws -> GPodderEpisodeActionPushResult
     func feedhouseInfo() async throws -> FeedHouseServerInfo?
     func feedhouseUpdates(since: Int) async throws -> FeedHouseUpdates
-    func feedhousePriority(_ episodes: [ProxyPriorityEpisode]) async throws -> [ProxyPriorityResult]
+    func feedhousePriority(_ episodes: [ProxyPriorityEpisode]) async throws
     func feedhouseMismatch(_ report: ProxyMismatchReport) async throws
     func logout() async
 }
@@ -49,8 +49,6 @@ final class GPodderSyncService {
     private(set) var errorMessage: String?
     /// Set when the server identified itself as a FeedHouse proxy; nil for any other server.
     private(set) var feedHouseServer: FeedHouseServerInfo?
-    /// The proxy's verdict on each Up Next row it was told about, by episode (ready, queued, unsupported, unknown).
-    private(set) var priorityStatuses: [EpisodeID: String] = [:]
     @ObservationIgnored private var priorityTask: Task<Void, Never>?
     @ObservationIgnored private var priorityObservation: Int?
     @ObservationIgnored private var priorityEpoch = 0
@@ -59,6 +57,8 @@ final class GPodderSyncService {
     @ObservationIgnored private var reportedMismatches: Set<String> = []
     @ObservationIgnored private var skipNextInfoCheck = false
     @ObservationIgnored private let priorityDebounce: Duration
+    /// Up Next with the FeedHouse server's web player; it takes the priority post's place where the server has it.
+    @ObservationIgnored let queueSync: ProxyQueueSync
 
     init(
         libraryStore: LibraryStore,
@@ -76,6 +76,7 @@ final class GPodderSyncService {
         self.transportFactory = transportFactory
         self.now = now
         self.priorityDebounce = priorityDebounce
+        queueSync = ProxyQueueSync(library: libraryStore, controller: playbackController, stateStore: stateStore)
     }
 
 #if DEBUG
@@ -203,7 +204,7 @@ final class GPodderSyncService {
                 service.lastSuccessfulSync = account.lastSuccessfulSync
                 service.isConfigured = true
                 service.feedHouseServer = nil
-                service.priorityStatuses = [:]
+                service.queueSync.disconnect()
                 if fetchedInfo {
                     service.skipNextInfoCheck = true
                     await service.storeServerInfo(proxyInfo, generation: account.generation)
@@ -224,6 +225,8 @@ final class GPodderSyncService {
 
     func disconnect() async {
         await serializeAccountOperation { service in
+            // A poll after the sign-out would sign in again.
+            service.queueSync.disconnect()
             await service.cancelSync()
             if let transport = service.transport {
                 await Self.bestEffortLogout(transport)
@@ -292,6 +295,7 @@ final class GPodderSyncService {
         let running = pump
         let id = pumpID
         running?.cancel()
+        queueSync.cancel()
         _ = await running?.value
         if pumpID == id { pump = nil; pumpID = nil }
         isSyncingSubscriptions = false
@@ -374,6 +378,8 @@ final class GPodderSyncService {
                     await recordFailure(error, domain: domain, generation: account.generation)
                 }
             }
+            // Last: a short background grant is for the listening progress first.
+            if !Task.isCancelled, now() < request.deadline { await queueSync.sync(manual: request.manual) }
             Diagnostics.log(.sync, "\(request.kind)\(request.manual ? " (manual)" : "") exchange: "
                 + "requested \(Self.names(domains)) · imported \(Self.names(imported)) · completed \(Self.names(completed.intersection(domains)))")
             if let statuses = try? await libraryStore.syncDomainStatuses() {
@@ -656,10 +662,10 @@ final class GPodderSyncService {
         lastSuccessfulSync = nil
         isConfigured = false
         feedHouseServer = nil
-        priorityStatuses = [:]
         priorityObservation = nil
         priorityTask?.cancel()
         priorityTask = nil
+        queueSync.disconnect()
     }
 
     // MARK: FeedHouse proxy
@@ -689,8 +695,13 @@ final class GPodderSyncService {
 
     private func applyServerInfo(_ info: FeedHouseServerInfo?) {
         if feedHouseServer != info { feedHouseServer = info }
-        if info == nil { priorityStatuses = [:] }
-        if info?.supports("priority") == true {
+        if info?.supports("queue") == true, let transport, let configuration, let accountGeneration {
+            queueSync.connect(transport, device: configuration.deviceID, generation: accountGeneration,
+                              syncsGroups: info?.supports("groups") == true)
+        } else {
+            queueSync.disconnect()
+        }
+        if postsPriority {
             guard priorityObservation == nil else { return }
             priorityEpoch &+= 1
             priorityObservation = priorityEpoch
@@ -731,17 +742,17 @@ final class GPodderSyncService {
         }
     }
 
-    /// The first ten rows of Up Next as the proxy wants them, with the episodes they came from.
-    private func priorityRows() -> [(id: EpisodeID, row: ProxyPriorityEpisode)] {
-        var rows: [(id: EpisodeID, row: ProxyPriorityEpisode)] = []
+    /// The first ten rows of Up Next as the proxy wants them.
+    private func priorityRows() -> [ProxyPriorityEpisode] {
+        var rows: [ProxyPriorityEpisode] = []
         for id in libraryStore.session.queue {
             guard rows.count < Self.priorityLimit else { break }
             guard let podcast = libraryStore.podcast(feedID: id.feedID),
                   let episode = libraryStore.episode(id: id) else { continue }
-            rows.append((id, ProxyPriorityEpisode(
+            rows.append(ProxyPriorityEpisode(
                 feed: podcast.effectiveURL.absoluteString, guid: id.guid,
                 enclosure: episode.enclosureURL.absoluteString
-            )))
+            ))
         }
         return rows
     }
@@ -773,29 +784,28 @@ final class GPodderSyncService {
 
     private static let priorityLimit = 10
 
+    /// The queue snapshot carries the same rows, so a server that takes it isn't told twice.
+    private var postsPriority: Bool {
+        guard let feedHouseServer else { return false }
+        return feedHouseServer.supports("priority") && !feedHouseServer.supports("queue")
+    }
+
     /// Posts Up Next's head when it differs from what the proxy was last told. Failures are silent: the next
     /// sync or Up Next change tries again.
     private func postPriority() async {
         guard let transport, let generation = accountGeneration,
-              feedHouseServer?.supports("priority") == true, !isPostingPriority else { return }
+              postsPriority, !isPostingPriority else { return }
         isPostingPriority = true
         defer { isPostingPriority = false }
         let rows = priorityRows()
-        let digest = Data(rows.map { "\($0.row.feed)\n\($0.row.guid)\n\($0.row.enclosure)" }
-            .joined(separator: "\n\n").utf8)
+        let digest = Data(rows.map { "\($0.feed)\n\($0.guid)\n\($0.enclosure)" }.joined(separator: "\n\n").utf8)
         let key = SHA256.hash(data: digest).map { String(format: "%02x", $0) }.joined()
         var state = await stateStore.proxyState(for: generation)
         guard state.postedDigest != key else { return }
-        guard let results = try? await transport.feedhousePriority(rows.map(\.row)),
-              accountGeneration == generation else { return }
+        guard (try? await transport.feedhousePriority(rows)) != nil, accountGeneration == generation else { return }
         state = await stateStore.proxyState(for: generation)
         state.postedDigest = key
         await stateStore.saveProxyState(state)
-        var statuses: [EpisodeID: String] = [:]
-        for result in results {
-            if let match = rows.first(where: { $0.id.guid == result.guid }) { statuses[match.id] = result.status }
-        }
-        priorityStatuses = statuses
     }
 
     /// Up Next changes are posted at most once per debounce window; no polling.

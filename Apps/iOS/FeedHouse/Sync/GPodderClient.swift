@@ -47,6 +47,8 @@ actor GPodderClient {
     private var detectedAPI: API?
     private var sessionCookie: String?
     private var isDeviceRegistered = false
+    /// The sign-in under way, shared by every request that needs one: servers count sign-ins.
+    private var signIn: Task<Void, any Error>?
     private let deviceCaption: String
     init(
         configuration: GPodderConfiguration,
@@ -151,21 +153,43 @@ actor GPodderClient {
         return updates
     }
 
-    func feedhousePriority(_ episodes: [ProxyPriorityEpisode]) async throws -> [ProxyPriorityResult] {
+    func feedhousePriority(_ episodes: [ProxyPriorityEpisode]) async throws {
         let api = try await detectAPI()
         guard api == .standard else { throw GPodderError.malformedResponse }
         try await ensureAuthenticated(for: api)
         struct Body: Encodable { let episodes: [ProxyPriorityEpisode] }
-        struct Response: Decodable { let episodes: [ProxyPriorityResult] }
-        let data = try await post(
+        _ = try await post(
             feedhouseURL(["priority", "\(configuration.username).json"]),
             body: JSONEncoder().encode(Body(episodes: episodes))
         )
-        guard let response = try? JSONDecoder().decode(Response.self, from: data) else {
+    }
+    func feedhouseQueue(device: String) async throws -> ProxyQueue {
+        let api = try await detectAPI()
+        guard api == .standard else { throw GPodderError.malformedResponse }
+        try await ensureAuthenticated(for: api)
+        let data = try await get(feedhouseURL(
+            ["queue", "\(configuration.username).json"], queryItems: [URLQueryItem(name: "device", value: device)]
+        ))
+        guard let queue = try? JSONDecoder().decode(ProxyQueue.self, from: data) else {
             throw GPodderError.malformedResponse
         }
-        return response.episodes
+        return queue
     }
+
+    /// Throws `GPodderError.http(409)` when another device owns Up Next.
+    func feedhousePostQueue(_ snapshot: ProxyQueuePost) async throws -> ProxyQueueAnswer {
+        let api = try await detectAPI()
+        guard api == .standard else { throw GPodderError.malformedResponse }
+        try await ensureAuthenticated(for: api)
+        let data = try await post(
+            feedhouseURL(["queue", "\(configuration.username).json"]), body: JSONEncoder().encode(snapshot)
+        )
+        guard let answer = try? JSONDecoder().decode(ProxyQueueAnswer.self, from: data) else {
+            throw GPodderError.malformedResponse
+        }
+        return answer
+    }
+
     /// Tells the proxy the audio played was not the file it analysed. 204 is recorded; 404 (nothing analysed for the
     /// episode) and 400 are answers to drop, not failures.
     func feedhouseMismatch(_ report: ProxyMismatchReport) async throws {
@@ -209,17 +233,54 @@ actor GPodderClient {
     }
     private func ensureAuthenticated(for api: API) async throws {
         guard api == .standard else { return }
-        if sessionCookie == nil {
-            let body = try JSONEncoder().encode(Login(username: configuration.username, password: password))
-            let result = try await request(loginURL(), method: "POST", body: body)
-            guard let cookie = result.response.value(forHTTPHeaderField: "Set-Cookie")?
-                .split(separator: ";", maxSplits: 1).first, !cookie.isEmpty else {
-                throw GPodderError.malformedResponse
+        while sessionCookie == nil || !isDeviceRegistered {
+            try Task.checkCancellation()
+            let task = signIn ?? Task {
+                defer { signIn = nil }
+                try await openSession()
             }
-            sessionCookie = String(cookie)
+            signIn = task
+            do {
+                try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+            } catch let error where Self.isCancellation(error) && !Task.isCancelled {
+                // Another request that shared it was cancelled, not this one.
+                continue
+            }
         }
-        guard !isDeviceRegistered else { return }
-        _ = try await post(deviceURL(), body: JSONEncoder().encode(Device(caption: deviceCaption, type: "mobile")))
+    }
+
+    private static func isCancellation(_ error: any Error) -> Bool {
+        error is CancellationError || (error as? URLError)?.code == .cancelled
+    }
+
+    /// Signs in when there is no session, then registers this device. A session left from before may have expired:
+    /// it is replaced once.
+    private func openSession() async throws {
+        let isReused = sessionCookie != nil
+        if !isReused { try await logIn() }
+        do {
+            try await registerDevice()
+        } catch GPodderError.authentication where isReused {
+            sessionCookie = nil
+            try await logIn()
+            try await registerDevice()
+        }
+    }
+
+    private func logIn() async throws {
+        let body = try JSONEncoder().encode(Login(username: configuration.username, password: password))
+        let result = try await request(loginURL(), method: "POST", body: body)
+        guard let cookie = result.response.value(forHTTPHeaderField: "Set-Cookie")?
+            .split(separator: ";", maxSplits: 1).first, !cookie.isEmpty else {
+            throw GPodderError.malformedResponse
+        }
+        sessionCookie = String(cookie)
+    }
+
+    private func registerDevice() async throws {
+        let body = try JSONEncoder().encode(Device(caption: deviceCaption, type: "mobile"))
+        // Part of signing in, so a refusal must not start (and wait for) another sign-in.
+        _ = try await request(deviceURL(), method: "POST", body: body, renewsSession: false)
         isDeviceRegistered = true
     }
 
@@ -416,9 +477,11 @@ private extension GPodderClient {
     func request(
         _ url: URL,
         method: String,
-        body: Data? = nil
+        body: Data? = nil,
+        renewsSession: Bool = true
     ) async throws -> (data: Data, response: HTTPURLResponse) {
-        let usedCookie = sessionCookie != nil
+        let cookie = sessionCookie
+        let usedCookie = cookie != nil
         let request = makeRequest(
             url, method: method, body: body,
             credential: sessionCookie ?? basicAuthorization, header: usedCookie ? "Cookie" : "Authorization"
@@ -429,15 +492,18 @@ private extension GPodderClient {
             do {
                 return try validatedResponse(response, data: data)
             } catch GPodderError.authentication {
-                guard usedCookie, let http = response as? HTTPURLResponse,
+                guard usedCookie, renewsSession, let http = response as? HTTPURLResponse,
                       http.statusCode == 401 ||
                         ((300 ... 399).contains(http.statusCode) &&
                          http.value(forHTTPHeaderField: "Location").flatMap {
                             URL(string: $0, relativeTo: http.url)?.absoluteURL
                          }.map(Self.isLoginURL) == true)
                 else { throw GPodderError.authentication }
-                sessionCookie = nil
-                isDeviceRegistered = false
+                // Another request may have renewed the session while this one was refused.
+                if sessionCookie == cookie {
+                    sessionCookie = nil
+                    isDeviceRegistered = false
+                }
                 try await ensureAuthenticated(for: .standard)
                 return try await requestOnce(url, method: method, body: body)
             }

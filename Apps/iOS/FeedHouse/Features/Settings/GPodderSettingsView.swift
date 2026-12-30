@@ -159,6 +159,20 @@ struct GPodderSettingsView: View {
                 Text("Full Repair re-reads the whole server history. It also runs automatically while charging.")
             }
 
+            if sync.queueSync.isOwner == false {
+                Section {
+                    Button("Use This iPhone’s Up Next") {
+                        Task { await sync.queueSync.takeOver() }
+                    }
+                    .accessibilityIdentifier("sync.queue.takeOver")
+                    .disabled(sync.queueSync.isTakingOver)
+                } footer: {
+                    Text(sync.queueSync.takeoverFailed
+                        ? "Couldn’t reach the server. Try again."
+                        : "The web player shows Up Next from another device. Switch it to this iPhone’s.")
+                }
+            }
+
             Section {
                 Button("Change Server") {
                     viewModel.changeServer(configuration)
@@ -211,7 +225,7 @@ struct GPodderSettingsView: View {
     }
 
     private static func featureSummary(_ capabilities: Set<String>) -> String {
-        let names = [("transcripts", "Transcripts"), ("chapters", "Chapters"), ("segments", "Ads")]
+        let names = [("transcripts", "Transcripts"), ("chapters", "Chapters"), ("segments", "Ads"), ("queue", "Up Next")]
             .filter { capabilities.contains($0.0) }
             .map(\.1)
         return names.isEmpty ? "Connected" : names.joined(separator: ", ")

@@ -202,7 +202,6 @@ final class GPodderSyncServiceTests: XCTestCase {
         XCTAssertEqual(posts[0].map(\.guid), (0..<10).map { "g\($0)" })
         XCTAssertEqual(posts[0][0].feed, url.absoluteString)
         XCTAssertEqual(posts[0][0].enclosure, "https://example.com/0.mp3")
-        XCTAssertEqual(service.priorityStatuses[ids[0]], "queued")
 
         await service.syncNow()
         posts = await transport.priorityPosts
@@ -221,6 +220,35 @@ final class GPodderSyncServiceTests: XCTestCase {
         await service.syncNow()
         posts = await transport.priorityPosts
         XCTAssertEqual(posts.last?.count, 0)
+    }
+
+    @MainActor
+    func testAServerThatSyncsUpNextGetsSnapshotsInsteadOfPriorityPosts() async throws {
+        let url = URL(string: "https://example.com/show.xml")!
+        let library = try await openLibrary()
+        let feedID = try await library.followNew(Podcast(
+            requestedURL: url, effectiveURL: url, title: "show",
+            episodes: [Episode(guid: "g1", title: "One", enclosureURL: URL(string: "https://example.com/1.mp3")!,
+                               duration: 60)]
+        ))
+        let episode = EpisodeID(feedID: feedID, guid: "g1")
+        try await library.setQueue([episode])
+        let transport = RecordingTransport(
+            current: .init(add: [url.absoluteString], remove: [], timestamp: 1),
+            fullActions: .init(actions: [], serverTimestamp: 2)
+        )
+        await transport.serveProxy(FeedHouseServerInfo(version: "v", capabilities: ["priority", "queue"]))
+        let service = makeService(library, TransportFactoryBox(transport))
+        await connect(service)
+
+        let priority = await transport.priorityPosts
+        let queue = await transport.queuePosts
+        XCTAssertTrue(priority.isEmpty)
+        XCTAssertEqual(queue.map { $0.episodes.map(\.guid) }, [["g1"]])
+        XCTAssertEqual(queue.first?.device, service.configuration?.deviceID)
+
+        await service.disconnect()
+        XCTAssertNil(service.queueSync.isOwner)
     }
 
     @MainActor
@@ -576,9 +604,12 @@ private actor RecordingTransport: GPodderTransport {
         updateSinces.append(since)
         return updates
     }
-    func feedhousePriority(_ episodes: [ProxyPriorityEpisode]) async throws -> [ProxyPriorityResult] {
-        priorityPosts.append(episodes)
-        return episodes.map { ProxyPriorityResult(guid: $0.guid, status: "queued") }
+    func feedhousePriority(_ episodes: [ProxyPriorityEpisode]) async throws { priorityPosts.append(episodes) }
+    private(set) var queuePosts: [ProxyQueuePost] = []
+    func feedhouseQueue(device: String) async throws -> ProxyQueue { ProxyQueue(epoch: "a", owner: true, ops: []) }
+    func feedhousePostQueue(_ post: ProxyQueuePost) async throws -> ProxyQueueAnswer {
+        queuePosts.append(post)
+        return ProxyQueueAnswer(epoch: "a", ops: [])
     }
     func feedhouseMismatch(_ report: ProxyMismatchReport) async throws {
         mismatchPosts.append(report)

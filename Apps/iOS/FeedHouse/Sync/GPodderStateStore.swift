@@ -177,6 +177,16 @@ struct GPodderProxyState: Codable, Equatable, Sendable {
     var postedDigest: String?
 }
 
+/// Where this phone is in the FeedHouse web player's Up Next edits, for one account generation.
+struct ProxyQueueState: Codable, Equatable, Sendable {
+    var generation: String
+    var epoch: String?
+    /// The newest op replayed here, within `epoch`.
+    var applied = 0
+    /// Digest of the last snapshot the server took, with the `applied` it carried.
+    var postedDigest: String?
+}
+
 actor GPodderStateStore {
     private enum Key {
         static let serverURL = "gpodder.serverURL"
@@ -192,6 +202,7 @@ actor GPodderStateStore {
         static let journalGeneration = "gpodder.journalGeneration"
         static let disconnectJournalGeneration = "gpodder.disconnectJournalGeneration"
         static let proxyState = "gpodder.proxyState"
+        static let queueState = "gpodder.queueState"
     }
 
     private let defaults: UserDefaults
@@ -321,6 +332,22 @@ actor GPodderStateStore {
 
     func clearProxyState() {
         defaults.removeObject(forKey: Key.proxyState)
+        defaults.removeObject(forKey: Key.queueState)
+    }
+
+    /// Kept apart from `proxyState`, which a sync pass reads and writes back whole while Up Next syncs.
+    func queueState(for generation: UUID) -> ProxyQueueState {
+        if let data = defaults.data(forKey: Key.queueState),
+           let state = try? JSONDecoder().decode(ProxyQueueState.self, from: data),
+           state.generation == generation.uuidString {
+            return state
+        }
+        return ProxyQueueState(generation: generation.uuidString)
+    }
+
+    func saveQueueState(_ state: ProxyQueueState) {
+        guard let data = try? JSONEncoder().encode(state) else { return }
+        defaults.set(data, forKey: Key.queueState)
     }
 
     private func proxyState(forRaw generation: String) -> GPodderProxyState? {

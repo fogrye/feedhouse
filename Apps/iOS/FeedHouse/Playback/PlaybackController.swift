@@ -75,6 +75,9 @@ final class PlaybackController {
             queueOrdering?.queueChanged(current: queue.current, upcoming: queue.upcoming)
         }
     }
+    /// Up Next as it plays, ahead of what the library has saved.
+    var upcoming: [EpisodeID] { queue.upcoming }
+    var currentEpisodeID: EpisodeID? { queue.current }
     private var itemGeneration: UInt64 = 0
     private var seekState = PlaybackSeekState()
     private var state: TransportState = .idle {
@@ -511,6 +514,27 @@ final class PlaybackController {
         queue = QueueRules.move(from: source, to: destination, in: queue)
         persist()
         publish()
+    }
+
+    /// Moves `episodeID` directly ahead of `target`, or to the end without one. Landing first is Play Next, which
+    /// an active plan honours; elsewhere the plan may put it back.
+    func moveQueue(_ episodeID: EpisodeID, before target: EpisodeID?) {
+        guard queue.upcoming.contains(episodeID), target != episodeID else { return }
+        let others = queue.upcoming.filter { $0 != episodeID }
+        guard let destination = target.map({ others.firstIndex(of: $0) }) ?? others.count else { return }
+        if destination > 0 {
+            moveQueue(episodeID, toPositionOf: queue.upcoming[destination])
+        } else if queue.upcoming.first != episodeID {
+            playNext(episodeID)
+        }
+    }
+
+    /// Another player started or finished `episodeID`: it leaves Up Next and isn't brought back, but unlike a
+    /// removal a catch-up it was the row of goes on.
+    func removePlayedElsewhere(_ episodeID: EpisodeID) {
+        guard queue.upcoming.contains(episodeID) else { return }
+        queueOrdering?.playedElsewhere(episodeID)
+        withdrawFromQueue([episodeID])
     }
 
     func clearQueue() {

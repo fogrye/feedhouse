@@ -114,6 +114,7 @@ final class AppMaintenanceCoordinator {
 
     func sceneChanged(active: Bool) {
         environment.setSceneActive(active)
+        sync.queueSync.setActive(active)
         if !environment.snapshot.mayExecute {
             spawn { await self.cancelUnownedWork() }
         }

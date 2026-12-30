@@ -28,6 +28,10 @@ protocol QueueOrdering: AnyObject {
     /// The listener removed these from Up Next (Remove, Clear Up Next). Called before they leave.
     func listenerRemoved(_ episodeIDs: [EpisodeID])
 
+    /// Another player started or finished `episodeID`, which is about to leave Up Next: no source brings it back,
+    /// and a catch-up it was the row of moves on.
+    func playedElsewhere(_ episodeID: EpisodeID)
+
     /// Next Episode left the playing episode, which goes nowhere.
     func skipped(_ episodeID: EpisodeID)
 

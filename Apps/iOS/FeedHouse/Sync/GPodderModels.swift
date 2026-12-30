@@ -120,9 +120,79 @@ struct ProxyMismatchReport: Codable, Equatable, Sendable {
     let url: String?
 }
 
-struct ProxyPriorityResult: Decodable, Equatable, Sendable {
+/// An Up Next edit made in the FeedHouse server's web player.
+struct ProxyQueueOp: Decodable, Equatable, Sendable {
+    struct Target: Decodable, Equatable, Sendable {
+        let feed: String
+        let guid: String
+    }
+
+    /// Rises within an epoch and is never reused there.
+    let id: Int
+    /// `next`, `append`, `remove`, `move`, `plan` or a `group.` edit; an unknown one is counted as applied and
+    /// changes nothing.
+    let op: String
+    var feed: String?
+    var guid: String?
+    /// `move`: the episode to land ahead of; nil moves to the end.
+    var before: Target?
+    /// `remove`: `played` when the web player started or finished the episode, `listener` for a removal.
+    var reason: String?
+    /// `group.`: the group's UUID; the web player picks it for `group.create`.
+    var group: String?
+    var name: String?
+    /// `group.create`: the feeds it starts with.
+    var podcasts: [String]?
+    /// `plan`: every selected group, in play order.
+    var groups: [String]?
+}
+
+struct ProxyQueueEpisode: Encodable, Equatable, Sendable {
+    let feed: String
     let guid: String
-    let status: String
+    let enclosure: String
+    /// The plan group it plays in; nil for Playing Next and everything else.
+    var group: String?
+}
+
+struct ProxyGroup: Encodable, Equatable, Sendable {
+    let id: String
+    let name: String
+    let pinned: Bool
+    /// Followed podcasts only.
+    let podcasts: [String]
+    /// The start of what the group would play now; `count` and `remaining` (seconds) cover all of it.
+    let lineup: [ProxyQueueEpisode]
+    let count: Int
+    var remaining: Int
+}
+
+struct ProxyPlan: Encodable, Equatable, Sendable {
+    let groups: [String]
+}
+
+struct ProxyQueue: Decodable, Equatable, Sendable {
+    let epoch: String
+    /// Whether this device may post Up Next; true as well while no device owns it.
+    let owner: Bool
+    let ops: [ProxyQueueOp]
+}
+
+struct ProxyQueuePost: Encodable, Equatable, Sendable {
+    let device: String
+    let epoch: String?
+    let applied: Int
+    let episodes: [ProxyQueueEpisode]
+    /// Nil for a server that doesn't sync groups.
+    var groups: [ProxyGroup]?
+    let plan: ProxyPlan?
+    /// Sent only when the listener asked for this device to take Up Next over.
+    var takeover: Bool?
+}
+
+struct ProxyQueueAnswer: Decodable, Equatable, Sendable {
+    let epoch: String
+    let ops: [ProxyQueueOp]
 }
 
 enum GPodderEpisodeActionQuery: Equatable, Sendable {

@@ -313,6 +313,19 @@ final class GPodderClientTests: XCTestCase {
         XCTAssertEqual(afterSetup.count, 3)
         XCTAssertTrue(afterSetup.allSatisfy { $0.cookie == "sessionid=test-session" })
     }
+    /// Launch starts the first exchange and the Up Next poll together.
+    func testRequestsMadeTogetherShareOneSignIn() async throws {
+        GPodderURLProtocol.configure(.feedhouse)
+        let client = makeClient()
+        async let info = client.feedhouseInfo()
+        async let updates = client.feedhouseUpdates(since: 1)
+        async let more = client.feedhouseUpdates(since: 2)
+        _ = try await (info, updates, more)
+        let requests = GPodderURLProtocol.requests
+        XCTAssertEqual(requests.filter { $0.path == "/api/2/auth/alice/login.json" }.count, 1)
+        XCTAssertEqual(requests.filter { $0.path == "/api/2/devices/alice/phone.json" }.count, 1)
+    }
+
     func testFeedHouseInfoDecodesCapabilitiesAndIgnoresUnknownOnes() async throws {
         GPodderURLProtocol.configure(.feedhouse)
         let info = try await makeClient().feedhouseInfo()
@@ -373,10 +386,9 @@ final class GPodderClientTests: XCTestCase {
         XCTAssertEqual(request.path, "/api/feedhouse/v1/updates/alice.json")
         XCTAssertEqual(request.query, "since=5")
 
-        let statuses = try await client.feedhousePriority([
+        try await client.feedhousePriority([
             ProxyPriorityEpisode(feed: "https://p.example/f.xml", guid: "g1", enclosure: "https://e.example/1.mp3")
         ])
-        XCTAssertEqual(statuses, [ProxyPriorityResult(guid: "g1", status: "ready")])
         let post = try XCTUnwrap(GPodderURLProtocol.requests.last)
         XCTAssertEqual(post.path, "/api/feedhouse/v1/priority/alice.json")
         XCTAssertEqual(post.method, "POST")

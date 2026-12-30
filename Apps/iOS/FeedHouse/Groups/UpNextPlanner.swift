@@ -54,6 +54,9 @@ final class UpNextPlanner: QueueOrdering {
     /// Every group's lineup summary; recomputed when the groups, plan, queue, playing episode or the episodes
     /// involved change.
     private(set) var summaries: [UUID: GroupPlaySummary] = [:]
+    /// The start of every group's lineup, recomputed with `summaries`, for the FeedHouse server's web player.
+    private(set) var lineupHeads: [UUID: [EpisodeID]] = [:]
+    private static let lineupHeadLimit = 50
     /// The plan group the playing episode comes from, for the mini player's "from <Group>".
     private(set) var playingFromGroupName: String?
     /// The same group's ID, for attributing listening time to it.
@@ -127,6 +130,7 @@ final class UpNextPlanner: QueueOrdering {
             }
         }
         if derived.summaries != summaries { summaries = derived.summaries }
+        if derived.lineupHeads != lineupHeads { lineupHeads = derived.lineupHeads }
         if derived.playingFromGroupName != playingFromGroupName { playingFromGroupName = derived.playingFromGroupName }
         if derived.playingFromGroupID != playingFromGroupID { playingFromGroupID = derived.playingFromGroupID }
         savings?.prepare(queued)
@@ -240,6 +244,22 @@ final class UpNextPlanner: QueueOrdering {
         groups.setPlan(plan)
         reconcile()
         return previous.groupIDs.isEmpty ? nil : previous
+    }
+
+    /// Makes `ids` the plan's groups, in that order, as selecting and deselecting them one by one would: a group that
+    /// joins queues what it would play, one that leaves hands its episodes to the listener. Unknown groups are left out.
+    func setPlanGroups(_ ids: [UUID]) {
+        var seen = Set<UUID>()
+        let wanted = ids.filter { groups.group(id: $0) != nil && seen.insert($0).inserted }
+        var plan = groups.plan
+        let current = plan.groupIDs
+        guard wanted != current else { return }
+        releaseEpisodes(of: Set(current).subtracting(wanted), in: &plan)
+        let lineups = wanted.filter { !current.contains($0) }.flatMap { lineup(for: $0) }
+        plan.groupIDs = wanted
+        groups.setPlan(plan)
+        queueAutomatically(lineups)
+        reconcile()
     }
 
     /// Hands what `groupIDs` hold in Up Next, and the playing episode they own, to the listener: deselecting a group
@@ -428,6 +448,14 @@ final class UpNextPlanner: QueueOrdering {
         let removed = Set(episodeIDs)
         plan.catchUps.removeAll { catchUp in catchUp.episodeID.map(removed.contains) ?? false }
         if plan != groups.plan { groups.setPlan(plan) }
+    }
+
+    func playedElsewhere(_ episodeID: EpisodeID) {
+        var plan = groups.plan
+        guard !plan.removedEpisodeIDs.contains(episodeID) else { return }
+        // Until its position arrives the episode still looks new, and a source would bring it back.
+        plan.removedEpisodeIDs.append(episodeID)
+        groups.setPlan(plan)
     }
 
     func skipped(_ episodeID: EpisodeID) {
@@ -819,15 +847,18 @@ final class UpNextPlanner: QueueOrdering {
     /// The inputs of `summaries`, `playingFromGroupName` and `playingFromGroupID`, read under observation tracking
     /// in `refresh`. The name and the ID come from the same owner lookup.
     private func derive() -> (
-        summaries: [UUID: GroupPlaySummary], playingFromGroupName: String?, playingFromGroupID: UUID?
+        summaries: [UUID: GroupPlaySummary], lineupHeads: [UUID: [EpisodeID]],
+        playingFromGroupName: String?, playingFromGroupID: UUID?
     ) {
         let followed = Followed(library.podcasts)
         let queued = Self.byFeed(queuedEpisodes())
         let playing = player?.playback.identity?.episodeID
         let date = now()
         var summaries = [UUID: GroupPlaySummary](minimumCapacity: groups.groups.count)
+        var lineupHeads = [UUID: [EpisodeID]](minimumCapacity: groups.groups.count)
         for group in groups.groups {
             let episodes = lineup(of: group, followed: followed, queued: queued, playing: playing, date: date)
+            lineupHeads[group.id] = Array(episodes.prefix(Self.lineupHeadLimit))
             summaries[group.id] = GroupPlaySummary(
                 count: episodes.count,
                 remaining: remainingDuration(of: episodes),
@@ -840,7 +871,7 @@ final class UpNextPlanner: QueueOrdering {
             let playingCandidate = candidate(playing, followed: followed, unplayed: true)
             playingFrom = Self.owner(of: playingCandidate, in: planned, date: date)
         }
-        return (summaries, playingFrom?.name, playingFrom?.id)
+        return (summaries, lineupHeads, playingFrom?.name, playingFrom?.id)
     }
 
     /// The first plan group that holds the candidate's podcast and admits the episode.

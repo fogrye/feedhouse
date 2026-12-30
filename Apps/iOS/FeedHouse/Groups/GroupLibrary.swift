@@ -69,10 +69,11 @@ final class GroupLibrary {
 
     /// The new group, or nil while the stored groups can't be read: nothing is written then.
     @discardableResult
-    func createGroup(name: String, podcastGUIDs: [String]) -> PodcastGroup? {
+    func createGroup(id: UUID = UUID(), name: String, podcastGUIDs: [String]) -> PodcastGroup? {
         guard !groupsAreReadOnly else { return nil }
         var seen = Set<String>()
         let group = PodcastGroup(
+            id: id,
             name: name.trimmingCharacters(in: .whitespacesAndNewlines),
             podcastGUIDs: podcastGUIDs.filter { seen.insert($0).inserted }
         )
