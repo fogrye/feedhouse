@@ -58,6 +58,20 @@ final class WatchLocalPlaybackUITests: WatchUITestCase, @unchecked Sendable {
         screenshot("Local playback without phone")
     }
 
+    /// The whole button takes the tap, not only its glyph: a finger landing near the edge must still skip.
+    @MainActor
+    func testSkipButtonsTakeTapsNearTheirEdge() {
+        launch(flags: ["--watch-offline"])
+        tap("watch.nowPlaying")
+        assertPlaying(false)
+        waitForElapsed(near: 30, accuracy: 1, "The offline session opens paused at its saved position")
+        let edge = CGVector(dx: 0.1, dy: 0.1)
+        app.buttons["watch.player.forward"].coordinate(withNormalizedOffset: edge).tap()
+        waitForElapsed(near: 60, accuracy: 1, "A tap near the forward button's edge skips 30 s")
+        app.buttons["watch.player.backward"].coordinate(withNormalizedOffset: edge).tap()
+        waitForElapsed(near: 45, accuracy: 1, "A tap near the back button's edge skips 15 s")
+    }
+
     @MainActor
     func testDigitalCrownKeepsPlaybackActionsFixed() {
         launch()

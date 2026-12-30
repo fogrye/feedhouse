@@ -196,8 +196,11 @@ struct WatchPlayerView: View {
             Button {
                 Task { await playback.skip(-15) }
             } label: {
+                // A plain button takes taps only where its label draws, so without the shape a finger beside the
+                // glyph, still on the circle, does nothing.
                 Image(systemName: "gobackward.15").font(.system(size: compact ? 24 : 28))
                     .frame(width: skipSize, height: skipSize)
+                    .contentShape(Rectangle())
             }
             .background(WatchStyle.platter, in: Circle())
             .accessibilityLabel("Skip back 15 seconds")
@@ -213,6 +216,7 @@ struct WatchPlayerView: View {
                         .font(.system(size: compact ? 24 : 28))
                         .contentTransition(.symbolEffect(.replace))
                         .frame(width: primarySize, height: primarySize)
+                        .contentShape(Rectangle())
                 }
                 // Always On: a dimmed fill with an outline instead of the solid accent disc.
                 .background(WatchStyle.primary.opacity(isLuminanceReduced ? 0.6 : 1), in: Circle())
@@ -232,6 +236,7 @@ struct WatchPlayerView: View {
             } label: {
                 Image(systemName: "goforward.30").font(.system(size: compact ? 24 : 28))
                     .frame(width: skipSize, height: skipSize)
+                    .contentShape(Rectangle())
             }
             .background(WatchStyle.platter, in: Circle())
             .accessibilityLabel("Skip forward 30 seconds")
