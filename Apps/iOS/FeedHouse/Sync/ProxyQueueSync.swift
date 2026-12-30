@@ -40,6 +40,7 @@ final class ProxyQueueSync {
     @ObservationIgnored private let stateStore: GPodderStateStore
     @ObservationIgnored private let debounce: Duration
     @ObservationIgnored private let pollInterval: Duration
+    @ObservationIgnored private let firstBackoff: TimeInterval
     @ObservationIgnored private let now: GPodderClock
     @ObservationIgnored private var groups: GroupLibrary?
     @ObservationIgnored private var planner: UpNextPlanner?
@@ -62,13 +63,18 @@ final class ProxyQueueSync {
     @ObservationIgnored private var needsSignIn = false
     @ObservationIgnored private var failureCount = 0
     @ObservationIgnored private var retryAt: Date?
+    /// A snapshot the server hasn't taken: in the background nothing else would try again.
+    @ObservationIgnored private var hasUnposted = false
+    @ObservationIgnored private var retry: Task<Void, Never>?
 
     private static let snapshotLimit = 500
 
     init(
         library: LibraryStore, controller: PlaybackController, stateStore: GPodderStateStore,
-        debounce: Duration = .seconds(3), pollInterval: Duration = .seconds(30), now: @escaping GPodderClock = Date.init
+        debounce: Duration = .seconds(3), pollInterval: Duration = .seconds(30), firstBackoff: TimeInterval = 30,
+        now: @escaping GPodderClock = Date.init
     ) {
+        self.firstBackoff = firstBackoff
         self.library = library
         self.controller = controller
         self.stateStore = stateStore
@@ -87,10 +93,10 @@ final class ProxyQueueSync {
     /// account only updates how it is reached.
     func connect(_ transport: any ProxyQueueTransport, device: String, generation: UUID, syncsGroups: Bool) {
         if let link, link.generation == generation {
+            // Unlocking the phone can bring a new client with the same credentials, so what the server refused or
+            // asked to wait for still stands.
             self.link?.syncsGroups = syncsGroups
-            guard link.transport as AnyObject !== transport as AnyObject else { return }
             self.link?.transport = transport
-            clearFailures()
             return
         }
         disconnect()
@@ -107,6 +113,7 @@ final class ProxyQueueSync {
         poll = nil
         cancel()
         clearFailures()
+        hasUnposted = false
         replayed = nil
         lastWatched = nil
         if isOwner != nil { isOwner = nil }
@@ -117,6 +124,8 @@ final class ProxyQueueSync {
     func cancel() {
         debounced?.cancel()
         debounced = nil
+        retry?.cancel()
+        retry = nil
         isStale = false
         guard let running else { return }
         running.cancel()
@@ -128,7 +137,10 @@ final class ProxyQueueSync {
     func setActive(_ active: Bool) {
         guard active != isActive else { return }
         isActive = active
-        if active { startPolling() } else { poll?.cancel(); poll = nil }
+        if active { return startPolling() }
+        poll?.cancel()
+        poll = nil
+        if let retryAt { scheduleRetry(at: retryAt) }
     }
 
     /// The listener makes this phone the one whose Up Next the web player shows.
@@ -229,12 +241,26 @@ final class ProxyQueueSync {
             return
         }
         failureCount += 1
-        // Without a connection there is no server to spare, and the listener may be back online any moment.
-        let longest: TimeInterval = if case GPodderError.transport = error { 300 } else { 3_600 }
-        let backoff = min(longest, 30 * pow(2, Double(min(7, failureCount - 1))))
+        // At most five minutes, so Up Next is live again soon after the server is.
+        let backoff = min(300, firstBackoff * pow(2, Double(min(7, failureCount - 1))))
         var next = now().addingTimeInterval(backoff)
         if case GPodderError.retryAfter(_, let date) = error { next = max(next, date) }
         retryAt = next
+        scheduleRetry(at: next)
+    }
+
+    /// Polling retries in the foreground; in the background a snapshot that wasn't taken gets its own retry.
+    private func scheduleRetry(at date: Date) {
+        retry?.cancel()
+        retry = nil
+        guard hasUnposted, !isActive else { return }
+        let delay = max(0, date.timeIntervalSince(now()))
+        retry = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, let self else { return }
+            self.retry = nil
+            await self.sync()
+        }
     }
 
     // MARK: One pass
@@ -274,6 +300,8 @@ final class ProxyQueueSync {
             await stateStore.saveQueueState(state)
             return
         }
+        // The queue is free again after another device had it: posting takes it, changed or not.
+        if remote.claimed == false { state.postedDigest = nil }
         try await apply(remote.ops, epoch: remote.epoch, state: &state, link: link)
         // The answer can carry edits made since the fetch; a few rounds settle them, the next pass takes the rest.
         for _ in 0..<3 {
@@ -286,9 +314,14 @@ final class ProxyQueueSync {
             // This snapshot covers every change up to here, the replayed edits' own included.
             lastWatched = watched()
             let digest = try Self.digest(post)
-            guard takeover || digest != state.postedDigest else { return }
+            guard takeover || digest != state.postedDigest else {
+                hasUnposted = false
+                return
+            }
             if takeover { post.takeover = true }
+            hasUnposted = true
             let answer = try await link.transport.feedhousePostQueue(post)
+            hasUnposted = false
             guard isCurrent(link) else { return }
             takeover = false
             if isOwner != true { isOwner = true }

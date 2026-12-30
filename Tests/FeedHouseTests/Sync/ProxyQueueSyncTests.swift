@@ -9,11 +9,11 @@ final class ProxyQueueSyncTests: XCTestCase {
     @MainActor
     private func makeSync(_ app: Harness, _ server: QueueServer, store: GPodderStateStore? = nil,
                           device: String = "phone", generation: UUID = UUID(),
-                          syncsGroups: Bool = false, poll: Duration = .seconds(30),
+                          syncsGroups: Bool = false, poll: Duration = .seconds(30), firstBackoff: TimeInterval = 30,
                           clock: TestClock = TestClock()) throws -> ProxyQueueSync {
         let sync = ProxyQueueSync(
             library: app.store, controller: app.controller, stateStore: try store ?? makeStateStore(),
-            debounce: .milliseconds(20), pollInterval: poll, now: { clock.date }
+            debounce: .milliseconds(20), pollInterval: poll, firstBackoff: firstBackoff, now: { clock.date }
         )
         sync.attach(groups: app.groups, planner: app.planner)
         sync.connect(server, device: device, generation: generation, syncsGroups: syncsGroups)
@@ -487,7 +487,7 @@ final class ProxyQueueSyncTests: XCTestCase {
     }
 
     @MainActor
-    func testANewTransportForTheSameAccountIsUsed() async throws {
+    func testANewTransportForTheSameAccountIsUsedButKeepsARefusedSignIn() async throws {
         let app = try await Harness.make(self)
         let (old, new) = (QueueServer(), QueueServer())
         let generation = UUID()
@@ -497,10 +497,66 @@ final class ProxyQueueSyncTests: XCTestCase {
 
         sync.connect(new, device: "phone", generation: generation, syncsGroups: false)
         await sync.sync()
+        var newGets = await new.gets
+        XCTAssertEqual(newGets, 0, "The same credentials would be refused again")
 
-        let (oldGets, newGets) = (await old.gets, await new.gets)
+        await sync.sync(manual: true)
+        let oldGets = await old.gets
+        newGets = await new.gets
         XCTAssertEqual(oldGets, 1)
         XCTAssertEqual(newGets, 1)
+    }
+
+    @MainActor
+    func testBackOffEndsWithinFiveMinutesOfALongOutage() async throws {
+        let app = try await Harness.make(self)
+        let clock = TestClock()
+        let server = QueueServer()
+        let sync = try makeSync(app, server, clock: clock)
+        await server.fail(gets: Array(repeating: .server(502), count: 10))
+        for _ in 0..<10 {
+            await sync.sync()
+            clock.date += 300
+        }
+        let gets = await server.gets
+        XCTAssertEqual(gets, 10)
+        await sync.sync()
+        XCTAssertEqual(sync.isOwner, true)
+    }
+
+    @MainActor
+    func testAPostThatFailedInTheBackgroundIsRetried() async throws {
+        let app = try await Harness.make(self)
+        app.player.addToQueue([app.tech[1]])
+        let server = QueueServer()
+        let sync = try makeSync(app, server, firstBackoff: 0.03, clock: TestClock(isLive: true))
+        await server.fail(posts: [.server(500), .server(500)])
+
+        await sync.sync()
+        for _ in 0..<200 {
+            if await !server.posts.isEmpty { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        let guids = await server.posts.map { $0.episodes.map(\.guid) }
+        XCTAssertEqual(guids, [["t1"]])
+        withExtendedLifetime(sync) {}
+    }
+
+    @MainActor
+    func testAFreedQueueIsTakenBackWithoutAChange() async throws {
+        let app = try await Harness.make(self)
+        app.player.addToQueue([app.tech[1]])
+        let server = QueueServer()
+        let sync = try makeSync(app, server)
+        await sync.sync()
+        await server.setOwner(nil)
+
+        await sync.sync()
+        await sync.sync()
+
+        let count = await server.posts.count
+        XCTAssertEqual(count, 2, "Taken back once, then unchanged")
     }
 
     @MainActor
@@ -544,7 +600,14 @@ final class ProxyQueueSyncTests: XCTestCase {
 
 /// Read and moved on the main actor only.
 private final class TestClock: @unchecked Sendable {
-    var date = Date(timeIntervalSince1970: 1_780_000_000)
+    private let isLive: Bool
+    private var fixed = Date(timeIntervalSince1970: 1_780_000_000)
+    var date: Date {
+        get { isLive ? Date() : fixed }
+        set { fixed = newValue }
+    }
+
+    init(isLive: Bool = false) { self.isLive = isLive }
 }
 
 private actor QueueServer: ProxyQueueTransport {
@@ -560,7 +623,7 @@ private actor QueueServer: ProxyQueueTransport {
 
     init(owner: String? = nil) { self.owner = owner }
 
-    func setOwner(_ device: String) { owner = device }
+    func setOwner(_ device: String?) { owner = device }
     func fail(gets: [GPodderError] = [], posts: [GPodderError] = []) {
         getFailures += gets
         postFailures += posts
@@ -586,7 +649,8 @@ private actor QueueServer: ProxyQueueTransport {
     func feedhouseQueue(device: String) async throws -> ProxyQueue {
         gets += 1
         if !getFailures.isEmpty { throw getFailures.removeFirst() }
-        return ProxyQueue(epoch: epoch, owner: owner == nil || owner == device, ops: owner == device ? pending : [])
+        return ProxyQueue(epoch: epoch, owner: owner == nil || owner == device, claimed: owner == device,
+                          ops: owner == device ? pending : [])
     }
 
     func feedhousePostQueue(_ post: ProxyQueuePost) async throws -> ProxyQueueAnswer {

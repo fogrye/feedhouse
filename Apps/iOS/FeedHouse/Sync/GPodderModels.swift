@@ -175,6 +175,8 @@ struct ProxyQueue: Decodable, Equatable, Sendable {
     let epoch: String
     /// Whether this device may post Up Next; true as well while no device owns it.
     let owner: Bool
+    /// Whether this device owns it now; nil from a server that doesn't say.
+    var claimed: Bool?
     let ops: [ProxyQueueOp]
 }
 
