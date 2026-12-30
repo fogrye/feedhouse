@@ -102,4 +102,23 @@ final class PlaybackPresentationTests: XCTestCase {
         let olderLabel = EpisodeRowPresentation.relativeDate(earlier, now: now, calendar: calendar)
         XCTAssertFalse(["Today", "Yesterday"].contains(olderLabel))
     }
+
+    func testLongOutputNamesAreCutToWholeWords() {
+        let expected = [
+            "AirPods Pro": "AirPods Pro",
+            "Yurii's AirPods Pro": "AirPods Pro",
+            "Yurii’s AirPods Pro (2nd generation)": "AirPods Pro",
+            "Yurii – AirPods Pro": "AirPods Pro",
+            "Yurii’s AirPods Pro - Find My": "AirPods Pro",
+            "Living Room HomePod mini": "Living Room",
+            "Kitchen & Dining Room": "Kitchen",
+            "Bose QuietComfort Ultra Headphones": "Bose",
+            "Навушники Юрія Кувшинова": "Навушники Юрія",
+            "SoundcoreLibertyAir2Pro": "Bluetooth",
+            "": "Bluetooth",
+        ]
+        for (name, title) in expected {
+            XCTAssertEqual(AudioOutput.shortTitle(name, kind: "Bluetooth"), title, name)
+        }
+    }
 }
