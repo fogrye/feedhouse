@@ -1,4 +1,5 @@
 import Foundation
+import FeedHouseCore
 // swiftlint:disable file_length
 
 /// The caption this phone shows on the server's device list, e.g. "FeedHouse on iPhone".
@@ -151,6 +152,43 @@ actor GPodderClient {
             throw GPodderError.malformedResponse
         }
         return updates
+    }
+
+    /// Shows one of the proxy's sources has for a name or a pasted link.
+    func feedhouseSearch(source: String, query: String) async throws -> [DirectoryPodcast] {
+        let api = try await detectAPI()
+        guard api == .standard else { throw GPodderError.malformedResponse }
+        try await ensureAuthenticated(for: api)
+        let data = try await get(feedhouseURL(
+            ["search", "\(configuration.username).json"],
+            queryItems: [
+                URLQueryItem(name: "source", value: source),
+                URLQueryItem(name: "q", value: query),
+                URLQueryItem(name: "limit", value: "25")
+            ]
+        ))
+        struct Response: Decodable {
+            struct Result: Decodable {
+                let feed: String?
+                let title: String?
+                let author: String?
+                let image: String?
+            }
+            let results: [Result]
+        }
+        guard let response = try? JSONDecoder().decode(Response.self, from: data) else {
+            throw GPodderError.malformedResponse
+        }
+        // The list on screen identifies rows by feed.
+        var feeds = Set<URL>()
+        return response.results.compactMap { result in
+            guard let feed = result.feed, Self.validAddress(feed), let url = URL(string: feed),
+                  let title = result.title, !title.isEmpty, feeds.insert(url).inserted
+            else { return nil }
+            return DirectoryPodcast(
+                title: title, author: result.author, artworkURL: result.image.flatMap(URL.init(string:)), feedURL: url
+            )
+        }
     }
 
     func feedhousePriority(_ episodes: [ProxyPriorityEpisode]) async throws {
@@ -458,6 +496,8 @@ private extension GPodderClient {
             throw GPodderError.invalidServerURL
         }
         components.queryItems = queryItems.isEmpty ? nil : queryItems
+        // URLComponents leaves "+" as it is, and the server would read it as a space.
+        components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         guard let url = components.url else {
             throw GPodderError.invalidServerURL
         }

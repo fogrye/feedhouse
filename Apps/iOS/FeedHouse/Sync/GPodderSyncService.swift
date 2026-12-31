@@ -12,6 +12,7 @@ protocol GPodderTransport: ProxyQueueTransport {
     func pushEpisodeActions(body: Data) async throws -> GPodderEpisodeActionPushResult
     func feedhouseInfo() async throws -> FeedHouseServerInfo?
     func feedhouseUpdates(since: Int) async throws -> FeedHouseUpdates
+    func feedhouseSearch(source: String, query: String) async throws -> [DirectoryPodcast]
     func feedhousePriority(_ episodes: [ProxyPriorityEpisode]) async throws
     func feedhouseMismatch(_ report: ProxyMismatchReport) async throws
     func logout() async
@@ -32,7 +33,7 @@ final class GPodderSyncService {
     @ObservationIgnored private let now: GPodderClock
     @ObservationIgnored private var transport: (any GPodderTransport)?
     @ObservationIgnored private var capabilities: GPodderServerKind?
-    @ObservationIgnored private var accountGeneration: UUID?
+    private var accountGeneration: UUID?
     @ObservationIgnored private var accountOperation: Task<Void, Never>?
     @ObservationIgnored private var pump: Task<SyncExchangeOutcome, Never>?
     @ObservationIgnored private var pumpID: UUID?
@@ -673,6 +674,20 @@ final class GPodderSyncService {
     }
 
     // MARK: FeedHouse proxy
+
+    /// The proxy's own catalogues; empty unless an account is connected to a server that can search them.
+    var searchSources: [ProxySearchSource] {
+        guard isConfigured, let feedHouseServer, feedHouseServer.supports("search") else { return [] }
+        return feedHouseServer.sources
+    }
+
+    var searchAccount: UUID? { accountGeneration }
+
+    /// One attempt: a refused sign-in is the caller's failure, never retried here.
+    func search(source: String, query: String) async throws -> [DirectoryPodcast] {
+        guard let transport else { throw GPodderError.authentication }
+        return try await transport.feedhouseSearch(source: source, query: query)
+    }
 
     /// Asks the server whether it is a FeedHouse proxy. A failure keeps what was known; it never fails a sync.
     private func refreshServerInfo(generation: UUID, transport: any GPodderTransport) async {

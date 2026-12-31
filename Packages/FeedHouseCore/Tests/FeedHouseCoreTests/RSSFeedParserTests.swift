@@ -52,6 +52,22 @@ final class RSSFeedParserTests: XCTestCase {
         XCTAssertEqual(podcast.episodes.map(\.segmentsURL), [URL(string: "https://example.com/a.json"), nil, nil])
     }
 
+    func testFeedHouseProviderIsReadFromTheChannel() throws {
+        let cases: [(String, String?)] = [
+            ("<feedhouse:provider> videos </feedhouse:provider>", "videos"),
+            ("<feedhouse:provider> </feedhouse:provider>", nil),
+            ("", nil)
+        ]
+        for (element, expected) in cases {
+            let feed = "<rss xmlns:feedhouse=\"https://feedhouse.app/ns/1.0\"><channel><title>Show</title>"
+                + element + "</channel></rss>"
+            guard case .success(let podcast) = RSSFeedParser().parse(
+                Data(feed.utf8), requestedURL: URL(string: "https://example.com/feed.xml")!
+            ) else { return XCTFail("Expected a valid podcast") }
+            XCTAssertEqual(podcast.provider, expected)
+        }
+    }
+
     func testPodcastChaptersURLIsReadPerItem() throws {
         let feed = """
         <rss xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Show</title>

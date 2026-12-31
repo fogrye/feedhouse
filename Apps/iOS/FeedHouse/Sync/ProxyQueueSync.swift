@@ -437,13 +437,23 @@ final class ProxyQueueSync {
             .prefix(Self.snapshotLimit))
     }
 
+    /// The podcast's feed as the connected server knows it. Nil for a show only another proxy has: what is left of
+    /// its address is a web page.
+    private static func feedAddress(_ podcast: StoredPodcast) -> String? {
+        let url = podcast.effectiveURL
+        guard ProxiedFeedURL.original(of: url) != nil
+            || (podcast.provider == nil && ProxiedFeedURL.portable(url) != nil) else { return nil }
+        return url.absoluteString
+    }
+
     private func row(_ id: EpisodeID, group: UUID? = nil) -> ProxyQueueEpisode? {
         guard let podcast = library.storedPodcast(feedID: id.feedID), let episode = library.episode(id: id),
+              let feed = Self.feedAddress(podcast),
               let enclosure = ProxiedFeedURL.rebased(episode.enclosureURL, onto: podcast.effectiveURL) else {
             return nil
         }
         return ProxyQueueEpisode(
-            feed: podcast.effectiveURL.absoluteString, guid: id.guid,
+            feed: feed, guid: id.guid,
             enclosure: enclosure.absoluteString, group: group.map(Self.wireID)
         )
     }
@@ -451,8 +461,12 @@ final class ProxyQueueSync {
     /// Every group in library order, from what the planner already worked out for the app's own lists.
     private func groupSnapshot() -> (groups: [ProxyGroup], plan: ProxyPlan)? {
         guard let groups, let planner else { return nil }
-        let feeds = Dictionary(library.podcasts.map { ($0.podcastGUID, $0.effectiveURL.absoluteString) },
-                               uniquingKeysWith: { first, _ in first })
+        let feeds = Dictionary(
+            library.podcasts.compactMap { podcast in
+                Self.feedAddress(podcast).map { (podcast.podcastGUID, $0) }
+            },
+            uniquingKeysWith: { first, _ in first }
+        )
         let shared = groups.groups.map { group in
             let summary = planner.summaries[group.id]
             return ProxyGroup(

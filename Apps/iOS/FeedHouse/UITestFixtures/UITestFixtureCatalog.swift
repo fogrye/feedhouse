@@ -753,6 +753,26 @@ private final class FixtureSaveDelayControl: @unchecked Sendable {
     }
 }
 
+/// Two sources beside the directory: one that finds a show, one that is down.
+@MainActor
+final class FixtureSearchSources: PodcastSearchSources {
+    static var requested: FixtureSearchSources? {
+        ProcessInfo.processInfo.arguments.contains("--feedhouse-search-sources") ? FixtureSearchSources() : nil
+    }
+
+    let searchAccount: UUID? = UUID()
+    let searchSources = [
+        ProxySearchSource(id: "video", name: "Video Channels"), ProxySearchSource(id: "archive", name: "Archive")
+    ]
+
+    func search(source: String, query _: String) async throws -> [DirectoryPodcast] {
+        guard source == "video", let feed = URL(string: "https://fixtures.feedhouse.example/video.xml") else {
+            throw URLError(.badServerResponse)
+        }
+        return [DirectoryPodcast(title: "Harbour Films", author: "Harbour", feedURL: feed)]
+    }
+}
+
 private final class FixtureURLProtocol: URLProtocol {
     private struct FixtureResponse {
         let status: Int
@@ -869,6 +889,8 @@ private final class FixtureURLProtocol: URLProtocol {
                     + "<item><guid>\(url.lastPathComponent)-001</guid><title>First episode</title>"
                     + "<enclosure url=\"https://fixtures.feedhouse.example/studio.mp3\"/></item></channel></rss>"
             )
+        case ("fixtures.feedhouse.example", .directorySearch) where url.path == "/page":
+            return FixtureResponse(status: 200, contentType: "text/html", body: "<html><body>A page</body></html>")
         case ("fixtures.feedhouse.example", .directorySearch),
              ("fixtures.feedhouse.example", .alreadyFollowing):
             return FixtureResponse(

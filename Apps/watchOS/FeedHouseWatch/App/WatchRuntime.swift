@@ -127,7 +127,7 @@ final class WatchRuntime {
         Podcast(requestedURL: podcast.requestedURL, effectiveURL: podcast.effectiveURL, title: podcast.title,
                 author: podcast.author, description: podcast.description, artworkURL: podcast.artworkURL,
                 websiteURL: podcast.websiteURL, categories: podcast.categories, copyright: podcast.copyright,
-                declaredGUID: podcast.declaredGUID, language: podcast.language,
+                declaredGUID: podcast.declaredGUID, language: podcast.language, provider: podcast.provider,
                 episodes: Array(podcast.episodes
                     .sorted { ($0.publicationDate ?? .distantPast) > ($1.publicationDate ?? .distantPast) }
                     .prefix(10)))

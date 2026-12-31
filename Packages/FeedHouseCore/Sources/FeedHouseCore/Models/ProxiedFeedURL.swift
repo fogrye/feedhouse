@@ -20,11 +20,11 @@ public enum ProxiedFeedURL {
         return decoded(text[..<dot], after: "/audio/")
     }
 
-    /// The publisher's feed address, for other apps, servers and devices; nil for a show only the proxy makes a feed
-    /// of, whose original is a web page, and for a proxied address that can't be read.
+    /// The address without the proxy, for other apps, servers and devices; nil for a proxied address that can't be
+    /// read. For a show with a provider it is a web page, not a feed.
     public static func portable(_ url: URL) -> URL? {
         let original = original(of: url) ?? url
-        return carriesToken(original) || isWebPage(original) ? nil : original
+        return carriesToken(original) ? nil : original
     }
 
     /// `url` as the proxy account behind `feed` serves it. A tokenless address stays as it is; one of another account,
@@ -42,12 +42,6 @@ public enum ProxiedFeedURL {
     private static func tokenEnd(in text: String, _ range: Range<String.Index>) -> String.Index {
         let token = text.index(range.lowerBound, offsetBy: 3)
         return text[token...].firstIndex(of: "/") ?? range.upperBound
-    }
-
-    /// The proxy's YouTube shows stand for a channel or playlist page. YouTube's own feeds are under `/feeds/`.
-    private static func isWebPage(_ url: URL) -> Bool {
-        guard let host = url.host?.lowercased() else { return false }
-        return (host == "youtube.com" || host.hasSuffix(".youtube.com")) && !url.path.hasPrefix("/feeds/")
     }
 
     private static func tokenRange(in text: String) -> Range<String.Index>? {

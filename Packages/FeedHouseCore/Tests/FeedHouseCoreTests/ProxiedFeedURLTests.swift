@@ -7,8 +7,6 @@ struct ProxiedFeedURLTests {
         let feed = "https://a.example/f.xml"
         #expect(ProxiedFeedURL.portable(proxied(feed)) == URL(string: feed))
         #expect(ProxiedFeedURL.portable(URL(string: feed)!) == URL(string: feed))
-        #expect(ProxiedFeedURL.portable(proxied("https://www.youtube.com/channel/UC1")) == nil)
-        #expect(ProxiedFeedURL.portable(proxied("https://www.youtube.com/feeds/videos.xml?channel_id=UC1")) != nil)
         #expect(ProxiedFeedURL.portable(URL(string: "https://p.example/u/t/feed/!!!.xml")!) == nil)
     }
 

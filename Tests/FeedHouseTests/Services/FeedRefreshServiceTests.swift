@@ -245,6 +245,70 @@ final class FeedRefreshServiceTests: XCTestCase {
         XCTAssertEqual(store.feedSchedules[feedID]?.lastCheckedAt, date)
     }
 
+    /// Its original address is a web page, so it is never fetched; a later feed without the marker clears it.
+    @MainActor
+    func testAProviderShowNeverFallsBackToItsOriginalAddress() async throws {
+        let store = try await LibraryStore.open(storeURL: directory.appendingPathComponent("library.store"))
+        let address = proxiedFeed(URL(string: "https://videos.example.com/channel/1")!)
+        let feed = Podcast(requestedURL: address, effectiveURL: address, title: "Channel",
+                           provider: "videos", episodes: [episode("original")])
+        let feedID = try await store.followNew(feed)
+        let recorder = FeedRequestRecorder()
+        let date = self.date
+        let service = FeedRefreshService(libraryStore: store, now: { date }, fetch: { url, validators, _ in
+            await recorder.record(validators, url: url)
+            return .failure(.httpStatus(503), nil)
+        })
+        let result = await service.refresh(feedID: feedID, reason: .manual)
+        XCTAssertEqual(result.failed, 1)
+        let urls = await recorder.urls
+        XCTAssertEqual(urls, [address])
+        XCTAssertNotNil(store.episode(id: EpisodeID(feedID: feedID, guid: "original")))
+
+        let unmarked = Podcast(requestedURL: address, effectiveURL: address, title: "Channel",
+                               episodes: feed.episodes)
+        let recovered = FeedRefreshService(libraryStore: store, now: { date }, fetch: { _, _, _ in
+            .modified(unmarked, FeedResponseMetadata())
+        })
+        _ = await recovered.refresh(feedID: feedID, reason: .manual)
+        XCTAssertNil(store.podcast(feedID: feedID)?.provider)
+    }
+
+    /// Back on its web page, as a restored backup or another account leaves it.
+    @MainActor
+    func testAProviderShowWithoutAProxiedAddressIsNotFetched() async throws {
+        let store = try await LibraryStore.open(storeURL: directory.appendingPathComponent("library.store"))
+        let address = proxiedFeed(URL(string: "https://videos.example.com/channel/1")!)
+        let feedID = try await store.followNew(Podcast(
+            requestedURL: address, effectiveURL: address, title: "Channel", provider: "videos",
+            episodes: [episode("original")]
+        ))
+        let generation = UUID()
+        let date = self.date
+        _ = try await store.commitSyncBaseline(
+            configuration: GPodderConfiguration(
+                serverURL: URL(string: "https://sync.example.com")!, username: "listener", deviceID: "phone"
+            ),
+            generation: generation, credentialKey: "account.\(generation.uuidString).secret",
+            serverKindRaw: "standard", actionCursorSupported: true,
+            subscriptions: GPodderSubscriptionPullResult(add: [], remove: [], timestamp: 1),
+            actions: GPodderEpisodeActionPullResult(actions: [], serverTimestamp: 1),
+            activeEpisodeID: nil, at: date
+        )
+        let recorder = FeedRequestRecorder()
+        let service = FeedRefreshService(libraryStore: store, now: { date }, fetch: { url, validators, _ in
+            await recorder.record(validators, url: url)
+            return .failure(.httpStatus(404), nil)
+        })
+        let result = await service.refresh(feedID: feedID, reason: .manual)
+        XCTAssertEqual(result.attempted, 0)
+        let count = await recorder.count
+        XCTAssertEqual(count, 0)
+        let next = await service.nextEligibleDate()
+        XCTAssertNil(next)
+        XCTAssertNotNil(store.episode(id: EpisodeID(feedID: feedID, guid: "original")))
+    }
+
     private func proxiedFeed(_ original: URL) -> URL {
         let encoded = Data(original.absoluteString.utf8).base64EncodedString()
             .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")

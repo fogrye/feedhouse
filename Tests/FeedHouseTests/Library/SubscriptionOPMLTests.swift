@@ -49,15 +49,18 @@ final class SubscriptionOPMLTests: XCTestCase {
                 copyright: nil
             )
         }
+        let sourced = StoredPodcast(
+            feedID: FeedID(rawValue: "Sourced"), requestedURL: proxied("https://videos.example.com/channel/1"),
+            effectiveURL: proxied("https://videos.example.com/channel/1"), title: "Sourced", author: nil,
+            description: nil, artworkURL: nil, websiteURL: nil, categories: [], copyright: nil, provider: "videos"
+        )
         let plain = URL(string: "https://example.org/rss")!
         let export = SubscriptionOPML(podcasts: [
             podcast("Plain", plain),
             podcast("Switched", plain, proxied("https://example.org/rss")),
             podcast("Proxied", proxied("https://example.com/feed?a=1&b=2")),
-            podcast("Channel", proxied("https://www.youtube.com/channel/UC123")),
-            podcast("Playlist", proxied("https://www.youtube.com/playlist?list=PL1")),
-            podcast("YouTube feed", proxied("https://www.youtube.com/feeds/videos.xml?channel_id=UC123")),
-            podcast("Unreadable", URL(string: "https://proxy.example/u/s3cret-token/feed/!!.xml")!)
+            podcast("Unreadable", URL(string: "https://proxy.example/u/s3cret-token/feed/!!.xml")!),
+            sourced
         ])
         let text = String(decoding: export.data(), as: UTF8.self)
         XCTAssertFalse(text.contains("/u/"))
@@ -68,10 +71,9 @@ final class SubscriptionOPMLTests: XCTestCase {
         parser.delegate = collector
         XCTAssertTrue(parser.parse())
         XCTAssertEqual(collector.outlines.map { $0["xmlUrl"] }, [
-            "https://example.org/rss", "https://example.org/rss", "https://example.com/feed?a=1&b=2",
-            "https://www.youtube.com/feeds/videos.xml?channel_id=UC123"
+            "https://example.org/rss", "https://example.org/rss", "https://example.com/feed?a=1&b=2"
         ])
-        XCTAssertEqual(export.leftOutCount, 3)
+        XCTAssertEqual(export.leftOutCount, 2)
     }
 
     @MainActor

@@ -1,6 +1,7 @@
 import Foundation
 import XCTest
 @testable import FeedHouse
+import FeedHouseCore
 // swiftlint:disable file_length
 // swiftlint:disable:next type_body_length
 final class GPodderClientTests: XCTestCase {
@@ -364,6 +365,45 @@ final class GPodderClientTests: XCTestCase {
         }
     }
 
+    func testFeedHouseInfoDropsSourcesWithoutAnIdOrName() {
+        let body = """
+        {"service":"feedhouse-proxy","sources":[{"id":"a","name":"A"},{"id":"b"},{"name":"C"},
+        {"id":"d","name":"D","hosts":["d.example"]}]}
+        """
+        XCTAssertEqual(
+            FeedHouseServerInfo.decode(Data(body.utf8))?.sources,
+            [ProxySearchSource(id: "a", name: "A"), ProxySearchSource(id: "d", name: "D", hosts: ["d.example"])]
+        )
+    }
+
+    func testSourceSearchEncodesAPastedLinkAndSkipsUnusableResults() async throws {
+        GPodderURLProtocol.configure(.feedhouse)
+        let link = "https://video.example/watch?v=a+b&list=c"
+        let results = try await makeClient().feedhouseSearch(source: "videos", query: link)
+
+        XCTAssertEqual(results, [DirectoryPodcast(title: "A", feedURL: URL(string: "https://p.example/a.xml")!)])
+        let request = try XCTUnwrap(GPodderURLProtocol.requests.last)
+        XCTAssertEqual(request.path, "/api/feedhouse/v1/search/alice.json")
+        XCTAssertFalse(request.url.absoluteString.contains("+"))
+        let items = URLComponents(url: request.url, resolvingAgainstBaseURL: false)?.queryItems
+        XCTAssertEqual(items, [
+            URLQueryItem(name: "source", value: "videos"), URLQueryItem(name: "q", value: link),
+            URLQueryItem(name: "limit", value: "25")
+        ])
+    }
+
+    func testSourceSearchFailuresAreErrors() async {
+        for status in [404, 502] {
+            GPodderURLProtocol.configure(.feedhouseSearchStatus(status))
+            do {
+                _ = try await makeClient().feedhouseSearch(source: "videos", query: "atlas")
+                XCTFail("\(status) is not an empty result")
+            } catch {
+                XCTAssertNotNil(error as? GPodderError)
+            }
+        }
+    }
+
     func testFeedHouseUpdatesAndPriorityRoutesAndLenientDecoding() async throws {
         GPodderURLProtocol.configure(.feedhouse)
         let client = makeClient()
@@ -661,6 +701,8 @@ private enum GPodderURLProtocolScenario: Sendable, Equatable {
     case foreignInfo
     /// A FeedHouse proxy whose mismatch route answers with this status.
     case feedhouseMismatch(Int)
+    /// A FeedHouse proxy whose search route answers with this status.
+    case feedhouseSearchStatus(Int)
 }
 
 private final class GPodderURLProtocol: URLProtocol {
@@ -783,6 +825,9 @@ private final class GPodderURLProtocol: URLProtocol {
         case .feedhouseMismatch(let status):
             if path == "/api/feedhouse/v1/mismatch/alice.json", request.httpMethod == "POST" { return .status(status) }
             return feedhouseResponse(for: path, method: request.httpMethod ?? "GET", query: query, foreign: false)
+        case .feedhouseSearchStatus(let status):
+            if path == "/api/feedhouse/v1/search/alice.json" { return .status(status) }
+            return feedhouseResponse(for: path, method: request.httpMethod ?? "GET", query: query, foreign: false)
         case .cancelled:
             return .status(500)
         }
@@ -880,6 +925,12 @@ private final class GPodderURLProtocol: URLProtocol {
             {"feed":"https://p.example/f.xml","guid":"g2"},
             {"feed":"https://p.example/f.xml","guid":"g3","timeline":"ad_free"},
             {"feed":"https://p.example/f.xml","guid":"g4","timeline":"file"}]}
+            """)
+        case "/api/feedhouse/v1/search/alice.json":
+            return .json("""
+            {"results":[{"feed":"https://p.example/a.xml","title":"A"},
+            {"feed":"ftp://p.example/b.xml","title":"B"},{"feed":"https://p.example/c.xml","title":""},
+            {"title":"D"}]}
             """)
         case "/api/feedhouse/v1/priority/alice.json" where method == "POST":
             return .json(#"{"episodes":[{"guid":"g1","status":"ready"}]}"#)

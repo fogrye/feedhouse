@@ -24,7 +24,8 @@ struct SubscriptionOPML {
     /// The publisher's feed address: a proxied one carries the account's token and never leaves the device. Nil for
     /// a show only the proxy makes a feed of.
     private static func portableAddress(of podcast: StoredPodcast) -> URL? {
-        ProxiedFeedURL.portable(podcast.requestedURL) ?? ProxiedFeedURL.portable(podcast.effectiveURL)
+        guard podcast.provider == nil else { return nil }
+        return ProxiedFeedURL.portable(podcast.requestedURL) ?? ProxiedFeedURL.portable(podcast.effectiveURL)
     }
 
     func writeTemporaryFile() throws -> URL {

@@ -16,6 +16,34 @@ final class AddPodcastUITests: FeedHouseUITestCase, @unchecked Sendable {
     }
 
     @MainActor
+    func testSourcesHaveTheirOwnSectionsAndKnowPastedLinks() {
+        app.launchArguments = ["--feedhouse-search-sources"]
+        launch(scenario: "directorySearch")
+        let search = openFindPodcasts(prompt: "Podcast name or link")
+        XCTAssertTrue(app.staticTexts["Search by name. RSS, Video Channels, and Archive links work too."].exists)
+        search.tap()
+        search.typeText("Atlas\n")
+
+        let result = app.buttons["source.video.result.harbour"]
+        XCTAssertTrue(result.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["directory.result.atlas"].exists)
+        XCTAssertTrue(app.staticTexts["search.source.video"].exists)
+        XCTAssertTrue(app.staticTexts["Archive isn’t available right now."].exists)
+        attachScreenshot(named: "Search with sources")
+        result.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["podcast.preview"].waitForExistence(timeout: 5))
+        app.navigationBars.buttons.firstMatch.tap()
+
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        search.buttons.firstMatch.tap()
+        search.typeText("https://fixtures.feedhouse.example/page\n")
+        XCTAssertTrue(result.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["directory.result.atlas"].exists)
+        attachScreenshot(named: "Pasted link a source knows")
+    }
+
+    @MainActor
     func testDirectorySearchShowsEpisodesAndWebsiteWithoutFeedSource() {
         launch(scenario: "directorySearch")
         let search = openFindPodcasts()
@@ -199,7 +227,7 @@ final class AddPodcastUITests: FeedHouseUITestCase, @unchecked Sendable {
     }
 
     @MainActor
-    private func openFindPodcasts() -> XCUIElement {
+    private func openFindPodcasts(prompt: String = "Podcast name or feed link") -> XCUIElement {
         let library = tab("Library")
         XCTAssertTrue(library.waitForExistence(timeout: 5))
         library.tap()
@@ -209,7 +237,7 @@ final class AddPodcastUITests: FeedHouseUITestCase, @unchecked Sendable {
         let add = app.buttons["library.addPodcast"]
         XCTAssertTrue(add.waitForExistence(timeout: 5))
         add.tap()
-        let search = app.searchFields["Podcast name or feed link"]
+        let search = app.searchFields[prompt]
         XCTAssertTrue(search.waitForExistence(timeout: 5))
         return search
     }

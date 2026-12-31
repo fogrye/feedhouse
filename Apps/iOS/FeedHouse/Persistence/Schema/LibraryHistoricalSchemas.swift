@@ -1,3 +1,4 @@
+import FeedHouseCore
 import Foundation
 import SwiftData
 
@@ -173,8 +174,21 @@ enum FeedHouseMigrationPlan: SchemaMigrationPlan {
     static let schemas: [any VersionedSchema.Type] = [
         SchemaV1.self, SchemaV2.self, SchemaV3.self, SchemaV4.self, SchemaV5.self, SchemaV6.self,
         SchemaV7.self, SchemaV8.self, SchemaV9.self, SchemaV10.self, SchemaV11.self, SchemaV12.self,
-        SchemaV13.self, SchemaV14.self
+        SchemaV13.self, SchemaV14.self, SchemaV15.self
     ]
+    /// Runs once, on the upgrade to V15: a proxied feed stored before the provider marker would answer 304 and
+    /// never bring it.
+    @Sendable private static func dropProxiedValidators(_ context: ModelContext) throws {
+        // swiftlint:disable:next library_fetch
+        let podcasts = try context.fetch(FetchDescriptor<SchemaV15.StoredPodcastRecord>())
+        for podcast in podcasts
+        where URL(string: podcast.effectiveURL).flatMap(ProxiedFeedURL.original(of:)) != nil {
+            podcast.etag = nil
+            podcast.lastModified = nil
+        }
+        try context.save()
+    }
+
     static let stages: [MigrationStage] = [
         .lightweight(fromVersion: SchemaV1.self, toVersion: SchemaV2.self),
         .lightweight(fromVersion: SchemaV2.self, toVersion: SchemaV3.self),
@@ -188,7 +202,11 @@ enum FeedHouseMigrationPlan: SchemaMigrationPlan {
         .lightweight(fromVersion: SchemaV10.self, toVersion: SchemaV11.self),
         .lightweight(fromVersion: SchemaV11.self, toVersion: SchemaV12.self),
         .lightweight(fromVersion: SchemaV12.self, toVersion: SchemaV13.self),
-        .lightweight(fromVersion: SchemaV13.self, toVersion: SchemaV14.self)
+        .lightweight(fromVersion: SchemaV13.self, toVersion: SchemaV14.self),
+        .custom(
+            fromVersion: SchemaV14.self, toVersion: SchemaV15.self, willMigrate: nil,
+            didMigrate: dropProxiedValidators
+        )
     ]
 }
 

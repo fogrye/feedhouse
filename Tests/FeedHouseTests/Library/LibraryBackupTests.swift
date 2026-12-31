@@ -199,7 +199,7 @@ final class LibraryBackupTests: XCTestCase {
         )).value
         await library.flushPersistence()
         // A gPodder account written the way the sync service stores it.
-        let schema = Schema(versionedSchema: SchemaV14.self)
+        let schema = Schema(versionedSchema: SchemaV15.self)
         let container = try ModelContainer(
             for: schema, migrationPlan: FeedHouseMigrationPlan.self,
             configurations: [ModelConfiguration("Seed", schema: schema, url: storeURL, cloudKitDatabase: .none)]
@@ -310,7 +310,7 @@ final class LibraryBackupTests: XCTestCase {
     }
 
     private func recordDownload(of episode: EpisodeID, path: String, inStoreAt url: URL) throws {
-        let schema = Schema(versionedSchema: SchemaV14.self)
+        let schema = Schema(versionedSchema: SchemaV15.self)
         let container = try ModelContainer(
             for: schema, migrationPlan: FeedHouseMigrationPlan.self,
             configurations: [ModelConfiguration("Seed", schema: schema, url: url, cloudKitDatabase: .none)]

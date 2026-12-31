@@ -209,6 +209,7 @@ private extension Podcast {
             requestedURL: requestedURL, effectiveURL: effectiveURL, title: title, author: author,
             description: includingPodcast ? nil : description, artworkURL: artworkURL, websiteURL: websiteURL,
             categories: categories, copyright: copyright, declaredGUID: declaredGUID, language: language,
+            provider: provider,
             episodes: episodes.map {
                 Episode(
                     guid: $0.guid, title: $0.title, author: $0.author, description: nil,

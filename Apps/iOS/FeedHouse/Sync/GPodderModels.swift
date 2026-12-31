@@ -11,17 +11,54 @@ enum GPodderServerKind: String, Codable, Equatable, Sendable {
     case nextcloud
 }
 
+/// A catalogue of shows that only the FeedHouse proxy has; search asks it beside the directory.
+struct ProxySearchSource: Codable, Equatable, Sendable, Identifiable {
+    let id: String
+    let name: String
+    /// Domains, subdomains included, whose links the source understands.
+    let hosts: [String]
+
+    init(id: String, name: String, hosts: [String] = []) {
+        self.id = id
+        self.name = name
+        self.hosts = hosts.filter { !$0.isEmpty }.map { $0.lowercased() }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try container.decode(String.self, forKey: .id), name: try container.decode(String.self, forKey: .name),
+            hosts: try container.decodeIfPresent([String].self, forKey: .hosts) ?? []
+        )
+    }
+
+    func understands(_ link: URL) -> Bool {
+        guard let host = link.host?.lowercased() else { return false }
+        return hosts.contains { host == $0 || host.hasSuffix("." + $0) }
+    }
+}
+
 /// What a FeedHouse proxy reports about itself at `/api/feedhouse/v1/info.json`.
 struct FeedHouseServerInfo: Codable, Equatable, Sendable {
     static let service = "feedhouse-proxy"
     let version: String?
     let capabilities: Set<String>
+    let sources: [ProxySearchSource]
 
     func supports(_ capability: String) -> Bool { capabilities.contains(capability) }
 
-    init(version: String?, capabilities: Set<String>) {
+    init(version: String?, capabilities: Set<String>, sources: [ProxySearchSource] = []) {
         self.version = version
         self.capabilities = capabilities
+        self.sources = sources
+    }
+
+    /// Info stored before the server had sources has no key for them.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        version = try container.decodeIfPresent(String.self, forKey: .version)
+        capabilities = try container.decode(Set<String>.self, forKey: .capabilities)
+        sources = try container.decodeIfPresent([ProxySearchSource].self, forKey: .sources) ?? []
     }
 
     /// Nil unless the body names the FeedHouse proxy; unknown capabilities are kept, never rejected.
@@ -30,9 +67,23 @@ struct FeedHouseServerInfo: Codable, Equatable, Sendable {
             let service: String?
             let version: String?
             let capabilities: [String]?
+            let sources: [Source]?
+        }
+        struct Source: Decodable {
+            let id: String?
+            let name: String?
+            let hosts: [String]?
         }
         guard let wire = try? JSONDecoder().decode(Wire.self, from: data), wire.service == service else { return nil }
-        return FeedHouseServerInfo(version: wire.version, capabilities: Set(wire.capabilities ?? []))
+        var ids = Set<String>()
+        let sources = (wire.sources ?? []).compactMap { source -> ProxySearchSource? in
+            guard let id = source.id, !id.isEmpty, let name = source.name, !name.isEmpty,
+                  ids.insert(id).inserted else { return nil }
+            return ProxySearchSource(id: id, name: name, hosts: source.hosts ?? [])
+        }
+        return FeedHouseServerInfo(
+            version: wire.version, capabilities: Set(wire.capabilities ?? []), sources: sources
+        )
     }
 }
 

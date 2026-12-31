@@ -215,6 +215,10 @@ final class AppRuntime {
         let cloudModel = CloudModelClient()
 #endif
         playbackController.onTimelineMismatch = { [weak syncService] in syncService?.reportTimelineMismatch($0) }
+        discoveryClients.sources = syncService
+#if DEBUG
+        if scenario != nil, let fixture = FixtureSearchSources.requested { discoveryClients.sources = fixture }
+#endif
         syncService.queueSync.attach(groups: groupLibrary, planner: upNextPlanner)
         let feedRefreshService = FeedRefreshService(libraryStore: libraryStore, rssClient: discoveryClients.rss)
         let notificationService = EpisodeNotificationService(libraryStore: libraryStore)

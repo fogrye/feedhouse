@@ -94,6 +94,7 @@ final class PreviewContext {
                               persistedCapabilities: capabilities)
             }
         )
+        clients.sources = sync
         self.library = library
         self.player = player
         self.groups = groups

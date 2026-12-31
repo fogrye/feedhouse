@@ -16,12 +16,15 @@ struct StoredPodcast: Equatable, Sendable {
     let podcastGUID: String
     /// When this iPhone followed it, when known; set only for follows after follow dates began to be recorded.
     let followedAt: Date?
+    /// The proxy source that alone has this show; nil for shows with a publisher's feed.
+    let provider: String?
     init(
         feedID: FeedID, requestedURL: URL, effectiveURL: URL, title: String,
         author: String?, description: String?, artworkURL: URL?, websiteURL: URL?,
         categories: [PodcastCategory], copyright: String?,
         podcastGUID: String? = nil,
-        followedAt: Date? = nil
+        followedAt: Date? = nil,
+        provider: String? = nil
     ) {
         self.feedID = feedID
         self.requestedURL = requestedURL
@@ -35,6 +38,7 @@ struct StoredPodcast: Equatable, Sendable {
         self.copyright = copyright
         self.podcastGUID = podcastGUID ?? PodcastGUID.derived(from: effectiveURL)
         self.followedAt = followedAt
+        self.provider = provider
     }
 }
 
@@ -676,6 +680,8 @@ struct FeedRefreshCandidate: Sendable {
     let feedID: FeedID
     let url: URL
     let validators: FeedRequestValidators
+    /// Only the proxy has the show: there is no publisher's feed to fall back to.
+    let isProxyOnly: Bool
 }
 
 enum LibraryStoreError: Error, Equatable {

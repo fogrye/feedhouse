@@ -230,6 +230,40 @@ final class ProxyQueueSyncTests: XCTestCase {
         XCTAssertEqual(shared.remaining, 200)
     }
 
+    /// A show only a proxy has is named by its proxied address, and not at all once that proxy is gone.
+    @MainActor
+    func testAShowOnlyAnotherProxyHasIsLeftOutOfItsGroup() async throws {
+        let app = try await Harness.make(self)
+        // https://video.example/c1 and /c2
+        let proxied = "https://proxy.example/u/t/feed/aHR0cHM6Ly92aWRlby5leGFtcGxlL2Mx.xml"
+        var guids = [app.tech.guid]
+        for address in [proxied, "https://proxy.example/u/t/feed/aHR0cHM6Ly92aWRlby5leGFtcGxlL2My.xml"] {
+            let url = try XCTUnwrap(URL(string: address))
+            let feedID = try await app.store.followNew(Podcast(
+                requestedURL: url, effectiveURL: url, title: address, provider: "video", episodes: []
+            ))
+            guids.append(try XCTUnwrap(app.store.storedPodcast(feedID: feedID)).podcastGUID)
+        }
+        // The connected server lists the first alone, so the second goes back to its web page.
+        let generation = UUID()
+        _ = try await app.store.commitSyncBaseline(
+            configuration: GPodderConfiguration(
+                serverURL: try XCTUnwrap(URL(string: "https://proxy.example")), username: "u", deviceID: "phone"
+            ),
+            generation: generation, credentialKey: "account.\(generation.uuidString).secret",
+            serverKindRaw: GPodderServerKind.standard.rawValue, actionCursorSupported: true,
+            subscriptions: GPodderSubscriptionPullResult(add: [proxied], remove: [], timestamp: 1),
+            actions: GPodderEpisodeActionPullResult(actions: [], serverTimestamp: 1), activeEpisodeID: nil, at: Date()
+        )
+        app.groups.createGroup(name: "Mixed", podcastGUIDs: guids)
+        app.planner.refresh()
+        let server = QueueServer()
+        await (try makeSync(app, server, syncsGroups: true)).sync()
+
+        let post = await server.posts.last
+        XCTAssertEqual(post?.groups?.first?.podcasts, ["https://example.com/tech.xml", proxied])
+    }
+
     @MainActor
     func testGroupEditsFromTheWebKeepWhatTheWebDoesNotKnowAndAnswerWithTheResult() async throws {
         let app = try await Harness.make(self)

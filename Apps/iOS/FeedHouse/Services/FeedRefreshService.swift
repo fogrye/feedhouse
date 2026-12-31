@@ -139,7 +139,8 @@ final class FeedRefreshService {
                                     requestDeadline, url: candidate.url, validators: candidate.validators,
                                     date: date, fetch: fetch
                                 )
-                                if Self.proxyIsUnreachable(outcome), let original = ProxiedFeedURL.original(of: candidate.url) {
+                                if !candidate.isProxyOnly, Self.proxyIsUnreachable(outcome),
+                                   let original = ProxiedFeedURL.original(of: candidate.url) {
                                     // The proxy is down: this attempt reads the original feed. The stored address stays.
                                     let fallbackDeadline = Date().addingTimeInterval(
                                         min(timeout, deadline.map { $0.timeIntervalSinceNow } ?? timeout)

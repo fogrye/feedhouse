@@ -15,7 +15,9 @@ struct AddPodcastView: View {
         clients: DiscoveryClients,
         onPlaybackDockScroll: @escaping @MainActor @Sendable (PlaybackDockScrollDirection) -> Void = { _ in }
     ) {
-        _viewModel = State(initialValue: AddPodcastViewModel(directoryClient: clients.directory, rssClient: clients.rss))
+        _viewModel = State(initialValue: AddPodcastViewModel(
+            directoryClient: clients.directory, rssClient: clients.rss, sources: clients.sources
+        ))
         self.onPlaybackDockScroll = onPlaybackDockScroll
     }
 
@@ -36,22 +38,26 @@ struct AddPodcastView: View {
                     PodcastDetailView(feedID: feedID, onPlaybackDockScroll: onPlaybackDockScroll)
                 }
             }
-            .onDisappear { viewModel.cancelSearch() }
+            .onDisappear { viewModel.viewDisappeared() }
+            // The account can change while another tab is showing.
+            .onAppear { viewModel.accountChanged() }
+            .onChange(of: viewModel.sourcesAccount) { viewModel.accountChanged() }
     }
 
     private var content: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                Text("Search by name. RSS links work too.")
+                Text(viewModel.introText)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 20)
                     .padding(.top, 4)
                     .padding(.bottom, 16)
-                if viewModel.loading, viewModel.showsSearchResult {
+                if viewModel.loadingFeed, viewModel.showsSearchResult || viewModel.searching {
                     loadingStatusCard
                 } else if let directoryOutcome = viewModel.directoryOutcome {
                     directoryContent(for: directoryOutcome)
+                    sourceContent(viewModel.sourceSections)
                 } else if let rssPodcast = viewModel.rssPodcast {
                     sectionTitle("Podcast from RSS Feed")
                     Button {
@@ -67,10 +73,32 @@ struct AddPodcastView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("rss.result")
-                } else if viewModel.loading {
+                } else if viewModel.searching {
+                    loadingStatusCard
+                    if let feedFailure = viewModel.feedFailure {
+                        feedFailureCard(feedFailure)
+                            .padding(.top, 16)
+                    }
+                    // Only answers: the card above already says a search is running.
+                    sourceContent(viewModel.sourceSections.filter { $0.state != .loading })
+                } else if viewModel.showsLinkResults {
+                    if let feedFailure = viewModel.feedFailure {
+                        feedFailureCard(feedFailure)
+                    }
+                    sourceContent(viewModel.sourceSections)
+                } else if viewModel.loadingFeed {
                     loadingStatusCard
                 } else if let feedFailure = viewModel.feedFailure {
                     feedFailureCard(feedFailure)
+                } else if !viewModel.failedLinkSources.isEmpty {
+                    statusCard(
+                        title: "Couldn’t Load Link",
+                        systemImage: "exclamationmark.triangle",
+                        message: viewModel.failedLinkMessage,
+                        action: viewModel.canRetryFailedLink
+                            ? ("Try Again", { viewModel.retryFeed(in: libraryStore) })
+                            : nil
+                    )
                 } else if !isSearchPresented {
                     // A focused, empty field leaves the screen to the keyboard.
                     recentSearchesContent
@@ -84,7 +112,7 @@ struct AddPodcastView: View {
             text: $viewModel.query,
             isPresented: $isSearchPresented,
             placement: .navigationBarDrawer(displayMode: .always),
-            prompt: "Podcast name or feed link"
+            prompt: Text(viewModel.searchPrompt)
         )
         .textInputAutocapitalization(.never)
         .submitLabel(.search)
@@ -221,20 +249,18 @@ struct AddPodcastView: View {
         case .success(let podcasts):
             sectionTitle("Podcasts")
             podcastList(podcasts, identifier: viewModel.resultIdentifier(for:))
-            if let feedFailure = viewModel.feedFailure {
-                feedFailureCard(feedFailure)
-                    .padding(.top, 16)
-            }
         case .noResults:
-            statusCard(
-                title: "No Podcasts Found",
-                systemImage: "magnifyingglass",
-                message: "Try a different search.",
-                action: ("Change Search", {
-                    viewModel.changeSearch()
-                    isSearchPresented = true
-                })
-            )
+            if !viewModel.awaitsSources {
+                statusCard(
+                    title: "No Podcasts Found",
+                    systemImage: "magnifyingglass",
+                    message: "Try a different search.",
+                    action: ("Change Search", {
+                        viewModel.changeSearch()
+                        isSearchPresented = true
+                    })
+                )
+            }
         case .failure(let failure):
             statusCard(
                 title: "Couldn’t Search Podcasts",
@@ -243,6 +269,49 @@ struct AddPodcastView: View {
                 action: ("Try Again", { viewModel.searchByName() })
             )
         }
+        if let feedFailure = viewModel.feedFailure {
+            feedFailureCard(feedFailure)
+                .padding(.top, 16)
+        }
+    }
+
+    private func sourceContent(_ sections: [AddPodcastViewModel.SourceSection]) -> some View {
+        ForEach(sections) { section in
+            if section.state != .noResults {
+                sectionTitle(section.source.name)
+                    .accessibilityIdentifier("search.source.\(section.id)")
+            }
+            switch section.state {
+            case .loading:
+                ProgressView()
+                    .controlSize(.small)
+                    .padding(.horizontal, 20)
+                    .accessibilityLabel("Searching \(section.source.name)")
+            case .results(let podcasts):
+                podcastList(podcasts, identifier: { viewModel.resultIdentifier(for: $0, source: section.source) })
+            case .failed, .interrupted:
+                sourceProblem(section)
+            case .noResults:
+                EmptyView()
+            }
+        }
+    }
+
+    private func sourceProblem(_ section: AddPodcastViewModel.SourceSection) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let message = viewModel.sourceMessage(for: section) {
+                Text(message)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            if viewModel.canRetrySource(section) {
+                Button("Try Again") { viewModel.retrySource(section.id) }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .accessibilityIdentifier("search.source.\(section.id).retry")
+            }
+        }
+        .padding(.horizontal, 20)
     }
 
     private func podcastList(

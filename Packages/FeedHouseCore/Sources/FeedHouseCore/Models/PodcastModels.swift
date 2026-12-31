@@ -28,6 +28,8 @@ public struct Podcast: Codable, Hashable, Sendable {
     public let declaredGUID: String?
     /// The channel's `<language>`, lowercased (for example `en-us`).
     public let language: String?
+    /// The proxy source that alone has this show (`<feedhouse:provider>`); its original address is a web page.
+    public let provider: String?
     public let episodes: [Episode]
 
     /// The podcast's identity across devices: its declared guid, or the one derived from its feed URL.
@@ -47,6 +49,7 @@ public struct Podcast: Codable, Hashable, Sendable {
         copyright: String? = nil,
         declaredGUID: String? = nil,
         language: String? = nil,
+        provider: String? = nil,
         episodes: [Episode]
     ) {
         self.requestedURL = requestedURL
@@ -61,11 +64,12 @@ public struct Podcast: Codable, Hashable, Sendable {
         self.copyright = copyright
         self.declaredGUID = PodcastGUID.declared(declaredGUID)
         self.language = language
+        self.provider = provider
     }
 
     private enum CodingKeys: String, CodingKey {
         case requestedURL, effectiveURL, title, author, description, artworkURL, websiteURL, episodes, categories, copyright
-        case declaredGUID, language
+        case declaredGUID, language, provider
     }
 
     public init(from decoder: Decoder) throws {
@@ -82,6 +86,7 @@ public struct Podcast: Codable, Hashable, Sendable {
         copyright = try container.decodeIfPresent(String.self, forKey: .copyright)
         declaredGUID = try container.decodeIfPresent(String.self, forKey: .declaredGUID)
         language = try container.decodeIfPresent(String.self, forKey: .language)
+        provider = try container.decodeIfPresent(String.self, forKey: .provider)
     }
 
 }

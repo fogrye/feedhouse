@@ -413,6 +413,7 @@ private actor ScriptedTransport: GPodderTransport {
     func logout() async {}
     func feedhouseInfo() async throws -> FeedHouseServerInfo? { nil }
     func feedhouseUpdates(since: Int) async throws -> FeedHouseUpdates { throw GPodderError.malformedResponse }
+    func feedhouseSearch(source: String, query: String) async throws -> [DirectoryPodcast] { [] }
     func feedhousePriority(_ episodes: [ProxyPriorityEpisode]) async throws {}
     func feedhouseQueue(device: String) async throws -> ProxyQueue { throw GPodderError.http(404) }
     func feedhousePostQueue(_ post: ProxyQueuePost) async throws -> ProxyQueueAnswer { throw GPodderError.http(404) }

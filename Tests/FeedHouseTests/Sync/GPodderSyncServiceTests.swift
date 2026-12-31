@@ -176,6 +176,36 @@ final class GPodderSyncServiceTests: XCTestCase {
         XCTAssertNil(cleared.updatesCursor)
     }
 
+    @MainActor
+    func testSearchSourcesNeedTheCapabilityAndAConnectedAccount() async throws {
+        let library = try await openLibrary()
+        let transport = RecordingTransport(
+            current: .init(add: [], remove: [], timestamp: 1), fullActions: .init(actions: [], serverTimestamp: 2)
+        )
+        let source = ProxySearchSource(id: "videos", name: "Videos")
+        await transport.serveProxy(FeedHouseServerInfo(version: "1", capabilities: [], sources: [source]))
+        let service = makeService(library, TransportFactoryBox(transport))
+        XCTAssertEqual(service.searchSources, [])
+        await connect(service)
+        XCTAssertEqual(service.searchSources, [], "The server can't search them")
+
+        await transport.serveProxy(FeedHouseServerInfo(version: "2", capabilities: ["search"], sources: [source]))
+        await service.syncNow()
+        XCTAssertEqual(service.searchSources, [source])
+        _ = try await service.search(source: source.id, query: "atlas")
+        let searches = await transport.searches
+        XCTAssertEqual(searches, ["videos"])
+
+        await service.disconnect()
+        XCTAssertEqual(service.searchSources, [])
+    }
+
+    func testStoredServerInfoWithoutSourcesStillDecodes() throws {
+        let stored = Data(#"{"version":"abc","capabilities":["updates"]}"#.utf8)
+        let info = try JSONDecoder().decode(FeedHouseServerInfo.self, from: stored)
+        XCTAssertEqual(info, FeedHouseServerInfo(version: "abc", capabilities: ["updates"]))
+    }
+
     /// The cursor is stored, so one that can't be used crashed every launch.
     @MainActor
     func testAnImpossibleUpdatesTimestampStartsOver() async throws {
@@ -634,6 +664,11 @@ private actor RecordingTransport: GPodderTransport {
     func feedhouseUpdates(since: Int) async throws -> FeedHouseUpdates {
         updateSinces.append(since)
         return updates
+    }
+    private(set) var searches: [String] = []
+    func feedhouseSearch(source: String, query: String) async throws -> [DirectoryPodcast] {
+        searches.append(source)
+        return []
     }
     func feedhousePriority(_ episodes: [ProxyPriorityEpisode]) async throws { priorityPosts.append(episodes) }
     private(set) var queuePosts: [ProxyQueuePost] = []

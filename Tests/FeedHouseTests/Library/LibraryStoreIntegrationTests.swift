@@ -370,6 +370,65 @@ final class LibraryStoreIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testV14StoreOpensUnderV15KeepingPodcastsAndTakingTheProvider() async throws {
+        let url = URL(string: "https://example.com/v14.xml")!
+        let original = Data("https://videos.example.com/channel/1".utf8).base64EncodedString()
+            .replacingOccurrences(of: "=", with: "")
+        let proxied = URL(string: "https://proxy.example.com/u/token/feed/\(original).xml")!
+        do {
+            let schema = Schema(versionedSchema: SchemaV14.self)
+            let configuration = ModelConfiguration("Library", schema: schema, url: storeURL, cloudKitDatabase: .none)
+            let container = try ModelContainer(for: schema, configurations: [configuration])
+            let context = ModelContext(container)
+            let plain = SchemaV8.StoredPodcastRecord(
+                feedID: "v14-feed", requestedURL: url.absoluteString, effectiveURL: url.absoluteString,
+                title: "Retained Podcast", author: nil, podcastDescription: nil, artworkURL: nil, followedOrder: 0
+            )
+            plain.etag = "plain"
+            context.insert(plain)
+            let channel = SchemaV8.StoredPodcastRecord(
+                feedID: "v14-channel", requestedURL: proxied.absoluteString, effectiveURL: proxied.absoluteString,
+                title: "Channel", author: nil, podcastDescription: nil, artworkURL: nil, followedOrder: 1
+            )
+            channel.etag = "stale"
+            channel.lastModified = "Mon, 01 Jan 2024 00:00:00 GMT"
+            context.insert(channel)
+            let episode = SchemaV14.StoredEpisodeRecord()
+            episode.stableID = "8:v14-feede1"
+            episode.feedID = "v14-feed"
+            episode.guid = "e1"
+            episode.title = "Retained episode"
+            episode.enclosureURL = "https://example.com/v14/e1.mp3"
+            episode.progress = 9
+            context.insert(episode)
+            try context.save()
+        }
+
+        let migrated = try await LibraryStore.open(storeURL: storeURL)
+        let podcast = try XCTUnwrap(migrated.podcasts.first { $0.effectiveURL == url })
+        XCTAssertEqual(podcast.title, "Retained Podcast")
+        XCTAssertNil(podcast.provider)
+        XCTAssertEqual(migrated.allEpisodes.first?.progress, 9)
+        let upgraded = try await migrated.feedRefreshCandidates(now: Date())
+        let validators = Dictionary(uniqueKeysWithValues: upgraded.map { ($0.url, $0.validators) })
+        XCTAssertEqual(validators[url]?.etag, "plain")
+        XCTAssertNil(validators[proxied]?.etag)
+        XCTAssertNil(validators[proxied]?.lastModified)
+        _ = try await migrated.commitFeedRefresh(
+            feedID: FeedID(rawValue: "v14-channel"),
+            outcome: .modified(Podcast(
+                requestedURL: proxied, effectiveURL: proxied, title: "Channel", provider: "videos", episodes: []
+            ), FeedResponseMetadata(etag: "new")),
+            at: Date(), alertsAuthorized: false
+        )
+        let reopened = try await LibraryStore.open(storeURL: storeURL)
+        XCTAssertEqual(reopened.podcast(feedID: FeedID(rawValue: "v14-channel"))?.provider, "videos")
+        // The validators are dropped on the upgrade alone.
+        let later = try await reopened.feedRefreshCandidates(now: Date(), force: true)
+        XCTAssertEqual(later.first { $0.url == proxied }?.validators.etag, "new")
+    }
+
+    @MainActor
     func testHistoricalV5StoreMigratesFromPreV6BinaryFixture() async throws {
         let fixture = try XCTUnwrap(
             Bundle(for: LibraryStoreIntegrationTests.self)
