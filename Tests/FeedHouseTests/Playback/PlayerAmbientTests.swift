@@ -1,3 +1,4 @@
+import FeedHouseCore
 import SwiftUI
 import UIKit
 import XCTest
@@ -43,6 +44,40 @@ final class PlayerAmbientTests: XCTestCase {
                 let rendered = pixel(in: image, x: 20, y: row)
                 // Rendering rounds to 8 bits per channel, so allow one step.
                 XCTAssertTrue(zip(rendered, channels(hex)).allSatisfy { abs($0 - $1) <= 1 }, "\(scheme) \(row): \(rendered) vs \(hex)")
+            }
+        }
+    }
+
+    /// A wide or tall cover fills the square and stays inside it, so it matches the square the player morph flies.
+    @MainActor
+    func testNonSquareArtworkStaysInsideItsFrame() throws {
+        for size in [CGSize(width: 160, height: 90), CGSize(width: 90, height: 160)] {
+            let cover = UIGraphicsImageRenderer(size: size).image { context in
+                UIColor.red.setFill()
+                context.fill(CGRect(origin: .zero, size: size))
+            }
+            let prepared = PreparedSnapshot(
+                input: PlayerPreparedInput(
+                    identity: PlaybackIdentity(
+                        episodeID: EpisodeID(feedID: FeedID(rawValue: "feed"), guid: "episode"), itemGeneration: 1
+                    ),
+                    title: "Episode", podcastTitle: "Show", author: nil, publicationDate: nil, duration: nil,
+                    artworkURL: nil, chapters: []
+                ),
+                artwork: cover, palette: .fallback, revision: 1
+            )
+            let renderer = ImageRenderer(
+                content: PreparedArtworkView(prepared: prepared, cornerRadius: 8)
+                    .frame(width: 40, height: 40)
+                    .frame(width: 120, height: 120)
+            )
+            renderer.scale = 1
+            let image = try XCTUnwrap(renderer.cgImage)
+            XCTAssertGreaterThan(pixel(in: image, x: 60, y: 60)[0], 200, "\(size) fills the center")
+            XCTAssertGreaterThan(pixel(in: image, x: 60, y: 42)[0], 200, "\(size) reaches the top edge")
+            XCTAssertGreaterThan(pixel(in: image, x: 42, y: 60)[0], 200, "\(size) reaches the leading edge")
+            for (x, y) in [(36, 60), (84, 60), (60, 36), (60, 84), (40, 40)] {
+                XCTAssertEqual(pixel(in: image, x: x, y: y), [0, 0, 0], "\(size) spills to \(x), \(y)")
             }
         }
     }

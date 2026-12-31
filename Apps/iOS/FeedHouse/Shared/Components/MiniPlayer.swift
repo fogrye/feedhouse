@@ -308,25 +308,26 @@ struct PreparedArtworkView: View {
     let cornerRadius: CGFloat
 
     var body: some View {
-        ZStack {
-            Rectangle()
-                .fill(prepared.palette.background.color)
-
-            if let artwork = prepared.artwork {
-                Image(uiImage: artwork)
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                Image(systemName: "photo")
-                    .font(.title2)
-                    .foregroundStyle(prepared.palette.foreground.color)
+        // The image is an overlay so it can't size the view: a filled wide cover would otherwise
+        // spill out of its frame and jump to the morph's square proxy.
+        Rectangle()
+            .fill(prepared.palette.background.color)
+            .overlay {
+                if let artwork = prepared.artwork {
+                    Image(uiImage: artwork)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    Image(systemName: "photo")
+                        .font(.title2)
+                        .foregroundStyle(prepared.palette.foreground.color)
+                }
             }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(prepared.artwork == nil ? "Artwork unavailable" : "\(prepared.title) artwork")
-        .accessibilityValue(prepared.artwork == nil ? "Unavailable" : "Available")
-        .accessibilityIdentifier(prepared.artwork == nil ? "artwork.placeholder" : "artwork.cover")
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(prepared.artwork == nil ? "Artwork unavailable" : "\(prepared.title) artwork")
+            .accessibilityValue(prepared.artwork == nil ? "Unavailable" : "Available")
+            .accessibilityIdentifier(prepared.artwork == nil ? "artwork.placeholder" : "artwork.cover")
     }
 }
 
